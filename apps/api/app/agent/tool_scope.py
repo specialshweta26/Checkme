@@ -64,7 +64,7 @@ GROUPS: dict[str, tuple[re.Pattern, str, re.Pattern]] = {
         re.compile(r"^workflow_(templates|list|runs|run|create|update)$"),
         "create, change, run or check workflows (multi-step agent automations with triggers)",
         re.compile(r"\b(workflows?|pipelines?|automat\w*|templates?|every (?:day|morning|week|weekday|monday|hour)|"
-                   r"weekdays?|daily|weekly|webhook|trigger\w*|multi-?step|run it|runs?)\b", re.I),  # fmt: skip
+                   r"weekdays?|daily|weekly|webhook|trigger\w*|multi-?step|run it|runs?|per|each|follow-?ups?|routines?)\b", re.I),  # fmt: skip
     ),
     "skill_authoring": (
         re.compile(r"^(skill_create|skill_update|skill_delete|save_skill|start_teaching|stop_teaching)$"),

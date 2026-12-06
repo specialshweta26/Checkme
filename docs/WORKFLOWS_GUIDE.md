@@ -6,6 +6,19 @@ output, so you can see what each agent did.
 
 This guide is for people using Lumio. For the design and the API, see [AGENT_BUILDER.md](AGENT_BUILDER.md).
 
+## Workflows, routines and triggers: which is which
+
+| | Workflow | Routine | Trigger (automation) |
+| --- | --- | --- | --- |
+| **What it is** | Several steps or agents, run as one piece of work | One instruction to one agent on a schedule | One agent reacting to an event |
+| **Example** | Every weekday at 9, find overdue invoices and draft one follow-up per vendor | Every Monday, summarise last week's sales emails | When mail from @supplier.com arrives, file the invoice |
+| **Starts** | By hand, schedule, webhook, mail, meeting or page change | Schedule | Mail, meeting, page change or webhook event |
+| **Where to find it** | Profile → **Workflows** | Profile → **Routines** | Profile → **Routines** (triggers list) |
+| **Run history** | Each step's output, tools and conversation | Each run's result | The agent's conversation |
+
+There is no separate Automations page: triggers are listed on the Routines page. If you ask in chat for repeated work
+with several steps or one piece per item, the agent proposes a workflow.
+
 ## Before you start
 
 - Sign in to Lumio on the web or in the desktop app. Both have the same Workflows page.

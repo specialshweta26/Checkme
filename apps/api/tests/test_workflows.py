@@ -664,3 +664,12 @@ async def test_a_decision_with_text_after_the_json_still_parses(monkeypatch):
     monkeypatch.setattr(llm, "chat_complete", fake_complete)
     monkeypatch.setattr(llm_gateway, "enter", enter)
     assert await runner.make_decider("u")([{"role": "user", "content": "x"}]) == {"action": "finish", "reason": "done"}
+
+
+def test_recurring_per_item_requests_load_the_workflow_tools():
+    from app.agent.tool_scope import GROUPS
+
+    _, _, signal = GROUPS["workflows"]
+    for text in ("very weekday at 9, check overdue invoices and draft one follow-up per vendor",
+                 "each morning summarise tickets for the lead", "change my routine"):
+        assert signal.search(text), text
