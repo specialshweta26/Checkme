@@ -5186,7 +5186,7 @@ button.wf-card:hover { border-color: var(--line-strong); background: var(--lift)
 }
 .wf-name:hover, .wf-name:focus { border-color: var(--field-border); background: var(--field); }
 .wf-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-sm); color: var(--muted); }
-.wf-desc, .wf-field input, .wf-field textarea {
+.wf-desc, .wf-field input:not([type="checkbox"]):not([type="radio"]), .wf-field textarea {
   width: 100%; box-sizing: border-box; font: inherit; font-size: var(--text-sm); padding: 8px 10px; color: var(--text);
   background: var(--field); border: 1px solid var(--field-border); border-radius: var(--radius-control);
 }
@@ -5303,3 +5303,26 @@ button.wf-card:hover { border-color: var(--line-strong); background: var(--lift)
 .wf-counts { font-size: var(--text-xs); }
 .wf-menu { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .wf-summary { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-2); text-decoration: none; color: inherit; }
+
+/* Layout polish for the builder on phones and desktops */
+.wf-hint { font-size: var(--text-xs); }
+.wf-section > p.faint, .wf-section p.faint, .wf-section p.muted { font-size: var(--text-sm); margin: 0; }
+.wf-adv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--space-2) var(--space-3); align-items: end; }
+.wf-adv-wide { grid-column: span 2; }
+.wf-adv-narrow { max-width: 280px; }
+.wf-check > span { line-height: 1.35; }
+.wf-items summary { list-style: none; display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; padding: 4px 0; }
+.wf-items summary::-webkit-details-marker { display: none; }
+.wf-item-name { font-weight: var(--weight-semibold); min-width: 0; overflow-wrap: anywhere; }
+.wf-item-link { margin-left: auto; }
+.wf-json { white-space: pre-wrap; word-break: break-word; font-size: var(--text-xs); max-height: 360px; overflow: auto; }
+@media (max-width: 640px) {
+  .wf-modes { grid-template-columns: 1fr 1fr; }
+  .wf-modebtn span { font-size: var(--text-xs); }
+  .wf-adv-wide { grid-column: auto; }
+  .wf-adv-narrow { max-width: none; }
+  .wf-item-link { margin-left: 0; }
+}
+.wf-page { grid-template-columns: minmax(0, 1fr); }
+.wf-page > * { min-width: 0; }
+.wf-page .routines-hero-actions { flex-wrap: wrap; }

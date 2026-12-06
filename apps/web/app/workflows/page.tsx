@@ -1377,15 +1377,13 @@ function RunItem({
                         <li key={it.id}>
                           <details>
                             <summary>
-                              <StatusBadge status={it.status} /> {it.name}
-                              {it.duration_ms != null ? <span className="faint"> · {secs(it.duration_ms)}</span> : null}
+                              <StatusBadge status={it.status} />
+                              <span className="wf-item-name">{it.name}</span>
+                              {it.duration_ms != null ? <span className="faint">{secs(it.duration_ms)}</span> : null}
                               {it.session_id ? (
-                                <>
-                                  {" · "}
-                                  <a className="link-btn" href={chatHref({ agent: it.agent_id || a?.id, conversation: it.session_id })}>
-                                    Open conversation
-                                  </a>
-                                </>
+                                <a className="link-btn wf-item-link" href={chatHref({ agent: it.agent_id || a?.id, conversation: it.session_id })}>
+                                  Open conversation
+                                </a>
                               ) : null}
                             </summary>
                             {it.error ? <p className="err">{it.error}</p> : null}
@@ -1400,9 +1398,9 @@ function RunItem({
                     </ul>
                   ) : null}
                   {open && full && s.data !== undefined && s.data !== null && !(s.items && s.items.length) ? (
-                    <details className="wf-run-input">
+                    <details className="wf-run-input" open>
                       <summary>Structured output (JSON)</summary>
-                      <pre>{JSON.stringify(s.data, null, 2)}</pre>
+                      <pre className="wf-json">{JSON.stringify(s.data, null, 2)}</pre>
                     </details>
                   ) : null}
                   {s.decisions && s.decisions.length ? (
@@ -1418,7 +1416,7 @@ function RunItem({
                   ) : null}
                   {s.error ? <p className="err">{s.error}</p> : null}
                   {s.status === "needs_approval" ? <p className="muted">An action is waiting for your approval in this step's conversation.</p> : null}
-                  {open && full && s.output && !(s.items && s.items.length) ? (
+                  {open && full && s.output && !(s.items && s.items.length) && (s.data === undefined || s.data === null) ? (
                     <div className="wf-output">
                       <Markdown text={s.output} />
                     </div>
@@ -1533,39 +1531,64 @@ function AdvancedEditor({ step, first, onChange }: { step: WorkflowStep; first: 
       <div className="wf-scope">
         <div className="wf-scope-group">
           <strong>Run this step only if</strong>
-          <div className="wf-form-grid">
-            <Select
-              label="Condition"
-              value={cond?.type || "always"}
-              onChange={(v) => onChange({ condition: v === "always" ? null : { type: v as any, value: cond?.value || "", path: cond?.path, op: cond?.op || "not_empty" } })}
-              options={[
-                { value: "always", label: "Always run" },
-                { value: "contains", label: `Text: ${against} contains…` },
-                { value: "not_contains", label: `Text: ${against} doesn't contain…` },
-                { value: "field", label: `Field: a JSON field in ${against}…` },
-                { value: "judge", label: "Judged: a quick model check of a question" },
-              ]}
-            />
+          <span className="faint wf-hint">Checked against {against}.</span>
+          <div className="wf-adv-grid">
+            <div className="wf-field">
+              <span>Check</span>
+              <Select
+                label="Condition"
+                value={cond?.type || "always"}
+                onChange={(v) => onChange({ condition: v === "always" ? null : { type: v as any, value: cond?.value || "", path: cond?.path, op: cond?.op || "not_empty" } })}
+                options={[
+                  { value: "always", label: "Always run" },
+                  { value: "contains", label: "Text contains…" },
+                  { value: "not_contains", label: "Text doesn't contain…" },
+                  { value: "field", label: "A JSON field…" },
+                  { value: "judge", label: "A quick model check" },
+                ]}
+              />
+            </div>
             {cond && cond.type === "field" ? (
               <>
-                <input aria-label="Field path" placeholder="field, e.g. overdue or totals.count" value={cond.path || ""} onChange={(e) => onChange({ condition: { ...cond, path: e.target.value } })} />
-                <Select
-                  label="Operator"
-                  value={cond.op || "not_empty"}
-                  onChange={(v) => onChange({ condition: { ...cond, op: v } })}
-                  options={["not_empty", "empty", "exists", "==", "!=", ">", ">=", "<", "<="].map((o) => ({ value: o, label: o.replace("_", " ") }))}
-                />
+                <label className="wf-field">
+                  <span>Field</span>
+                  <input placeholder="e.g. overdue or totals.count" value={cond.path || ""} onChange={(e) => onChange({ condition: { ...cond, path: e.target.value } })} />
+                </label>
+                <div className="wf-field">
+                  <span>Is</span>
+                  <Select
+                    label="Operator"
+                    value={cond.op || "not_empty"}
+                    onChange={(v) => onChange({ condition: { ...cond, op: v } })}
+                    options={[
+                      { value: "not_empty", label: "not empty" },
+                      { value: "empty", label: "empty" },
+                      { value: "exists", label: "present" },
+                      { value: "==", label: "equal to" },
+                      { value: "!=", label: "not equal to" },
+                      { value: ">", label: "more than" },
+                      { value: ">=", label: "at least" },
+                      { value: "<", label: "less than" },
+                      { value: "<=", label: "at most" },
+                    ]}
+                  />
+                </div>
                 {["exists", "empty", "not_empty"].includes(cond.op || "") ? null : (
-                  <input aria-label="Value" placeholder="value" value={cond.value || ""} onChange={(e) => onChange({ condition: { ...cond, value: e.target.value } })} />
+                  <label className="wf-field">
+                    <span>Value</span>
+                    <input placeholder="e.g. 0" value={cond.value || ""} onChange={(e) => onChange({ condition: { ...cond, value: e.target.value } })} />
+                  </label>
                 )}
               </>
             ) : cond ? (
-              <input
-                aria-label="Condition text"
-                placeholder={cond.type === "judge" ? "e.g. Did it find any overdue invoices?" : "text to look for"}
-                value={cond.value || ""}
-                onChange={(e) => onChange({ condition: { ...cond, value: e.target.value } })}
-              />
+              <label className="wf-field wf-adv-wide">
+                <span>{cond.type === "judge" ? "Question" : "Text"}</span>
+                <input
+                  placeholder={cond.type === "judge" ? "e.g. Did it find any overdue invoices?" : "text to look for"}
+                  value={cond.value || ""}
+                  onChange={(e) => onChange({ condition: { ...cond, value: e.target.value } })}
+                />
+              </label>
             ) : null}
           </div>
         </div>
@@ -1577,25 +1600,28 @@ function AdvancedEditor({ step, first, onChange }: { step: WorkflowStep; first: 
               checked={!!fe}
               onChange={(e) => onChange({ for_each: e.target.checked ? { from: first ? "input" : "previous", path: "", max: 20, concurrency: 3 } : null })}
             />
-            <strong>Run once per item</strong> (up to 20, a few at a time)
+            <span>
+              <strong>Run once per item</strong> <span className="faint">(up to 20, a few at a time)</span>
+            </span>
           </label>
           {fe ? (
-            <div className="wf-form-grid">
-              <Select
-                label="Items from"
-                value={fe.from}
-                onChange={(v) => onChange({ for_each: { ...fe, from: v as any } })}
-                options={[
-                  ...(first ? [] : [{ value: "previous", label: "the previous step's output" }]),
-                  { value: "input", label: "the run's input" },
-                ]}
-              />
-              <input
-                aria-label="List path"
-                placeholder="JSON list path, e.g. overdue (empty: one item per line)"
-                value={fe.path || ""}
-                onChange={(e) => onChange({ for_each: { ...fe, path: e.target.value } })}
-              />
+            <div className="wf-adv-grid">
+              <div className="wf-field">
+                <span>Items from</span>
+                <Select
+                  label="Items from"
+                  value={fe.from}
+                  onChange={(v) => onChange({ for_each: { ...fe, from: v as any } })}
+                  options={[
+                    ...(first ? [] : [{ value: "previous", label: "Previous step's output" }]),
+                    { value: "input", label: "The run's input" },
+                  ]}
+                />
+              </div>
+              <label className="wf-field">
+                <span>List field (empty: one item per line)</span>
+                <input placeholder="e.g. overdue" value={fe.path || ""} onChange={(e) => onChange({ for_each: { ...fe, path: e.target.value } })} />
+              </label>
             </div>
           ) : null}
         </div>
@@ -1625,10 +1651,11 @@ function AdvancedEditor({ step, first, onChange }: { step: WorkflowStep; first: 
               }
             }}
           />
-          {schemaError ? <p className="err">{schemaError}</p> : <span className="faint">The step must reply with matching JSON; the next step gets the JSON.</span>}
+          {schemaError ? <p className="err">{schemaError}</p> : <span className="faint wf-hint">The step must reply with matching JSON; the next step gets the JSON.</span>}
         </div>
 
-        <div className="wf-scope-group">
+        <div className="wf-scope-group wf-field wf-adv-narrow">
+          <span>If it fails</span>
           <Select
             label="Retry"
             value={String(step.retry?.attempts || 1)}
