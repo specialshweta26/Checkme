@@ -247,7 +247,7 @@ The Meetings page (docs/MEETINGS.md) listens to a meeting without a bot joining 
 - **Notes:** ending the meeting writes a summary, decisions, action items with owners, and open questions.
 - **Calendar:** upcoming events from the built-in Gmail and Outlook connectors and any Composio calendar, with Join call links, a Now badge, and a brief on request. A calendar that can't be read says why.
 
-- **Desktop app (0.1.48+):** the computer's own sound, captured natively (ScreenCaptureKit on macOS 13+, WASAPI loopback on Windows) and mixed with the microphone, so any call app is heard with headphones. The page polls the samples and records them like a browser tab.
+- **Desktop app (0.1.51+):** the computer's own sound, captured natively (ScreenCaptureKit on macOS 13+, WASAPI loopback on Windows) and mixed with the microphone, so any call app is heard with headphones. The page polls the samples and records them like a browser tab.
 
 Not yet built: a reminder when a calendar meeting starts, and sending action items to agents.
 
