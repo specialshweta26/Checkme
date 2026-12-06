@@ -108,9 +108,20 @@ change goes through approval.
 | Tests | `apps/api/tests/test_workflows.py` |
 | Builder page | `apps/web/app/workflows/page.tsx` (Profile → Workflows) |
 
+## Live test (6 December 2026, production)
+
+Both workflows were created from templates on the builder page and run with made-up public data:
+
+| Workflow | Mode | Result |
+| --- | --- | --- |
+| Invoice and PO reconciliation | sequential: Extract → Match → Exceptions | Succeeded in 21.6 s (12.5 s, 5.1 s and 4.0 s). Each step got the previous step's table. The exceptions report found the $10.00 unit-price variance on INV-77, the 2 extra brackets ($15.00) on INV-81, and INV-90 with no PO. |
+| Social post drafting | parallel: LinkedIn, X thread and Instagram → Merge | Succeeded in 10.0 s. The three branches started within 1 ms of each other and took about 4.3 s each. The merge step returned one consistent draft per channel. |
+
+Run history showed every step's status, time, output and a link to its conversation.
+
 ## Phases
 
-1. **Done: workflows, phase 1.**
+1. **Done (PR 321), live-tested: workflows, phase 1.**
    - Single, sequential and parallel-with-merge modes.
    - Manual, schedule and webhook triggers.
    - Run history with per-step output.

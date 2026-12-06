@@ -138,8 +138,11 @@ export default function WorkflowsPage() {
     setOpenId(p.id);
     setOpenRun(p.run);
     getMe()
-      .then(setMe)
-      .catch(() => (window.location.href = "/login?next=/workflows"));
+      .then((user) => {
+        if (!user) window.location.replace("/login");
+        else setMe(user);
+      })
+      .catch(() => window.location.replace("/login"));
     loadWorkspace()
       .then((w) => setAgents((w.agents || []).filter((a: WorkspaceAgent) => !a.archived)))
       .catch(() => undefined);
