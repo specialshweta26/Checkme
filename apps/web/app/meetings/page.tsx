@@ -1,0 +1,942 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AppShell } from "../components/AppShell";
+import { Markdown } from "../components/Markdown";
+import { getMe, isLumioDesktop, relativeTime, type Me } from "../lib";
+import {
+  askMeeting,
+  deleteMeeting,
+  endMeeting,
+  getMeeting,
+  listMeetings,
+  meetingsStatus,
+  notesMarkdown,
+  prepareBrief,
+  renameMeeting,
+  rewriteNotes,
+  startMeeting,
+  upcomingMeetings,
+  uploadClip,
+  type Asked,
+  type CalendarEvent,
+  type Meeting,
+  type MeetingRow,
+} from "./api";
+
+// Meetings (docs/MEETINGS.md): Lumio listens through the phone's microphone or, in Chrome on a computer, the call's tab
+// audio. It records in ~20-second clips, uploads each, and the transcript grows as they come back. Ask a question in
+// the side box or say "Lumio, …?" out loud; answers show only here. Ending writes the notes.
+
+const CLIP_MS = 20_000;
+
+function pickType(): string {
+  const types = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"];
+  try {
+    return types.find((t) => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(t)) || "";
+  } catch {
+    return "";
+  }
+}
+
+const isPhone = () => typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+const canRecord = () => typeof window !== "undefined" && !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined";
+const canShareTab = () => typeof window !== "undefined" && !!navigator.mediaDevices?.getDisplayMedia && !isPhone();
+
+function clock(total: number) {
+  const s = Math.max(0, Math.floor(total));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = String(s % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${String(m).padStart(2, "0")}:${ss}`;
+}
+
+function duration(seconds: number) {
+  if (!seconds) return "";
+  const m = Math.round(seconds / 60);
+  return m < 60 ? `${Math.max(1, m)} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+type Upload = { blob: Blob; seq: number; at: number; seconds: number; tries: number };
+
+/** Records a stream in standalone clips (each is a whole file the server can transcribe) and uploads them in order. */
+function useClipRecorder(onClip: (r: Awaited<ReturnType<typeof uploadClip>>) => void, onFatal: (msg: string) => void) {
+  const state = useRef({ running: false, seq: 0, startedAt: 0, meetingId: "", stream: null as MediaStream | null, cleanup: [] as (() => void)[] });
+  const rec = useRef<MediaRecorder | null>(null);
+  const queue = useRef<Upload[]>([]);
+  const sending = useRef(false);
+  const [pending, setPending] = useState(0);
+  const [failing, setFailing] = useState("");
+
+  const pump = useCallback(async () => {
+    if (sending.current) return;
+    sending.current = true;
+    while (queue.current.length) {
+      const item = queue.current[0];
+      try {
+        const out = await uploadClip(state.current.meetingId, item.blob, item.seq, item.at, item.seconds);
+        queue.current.shift();
+        setFailing("");
+        onClip(out);
+      } catch (e: any) {
+        item.tries += 1;
+        if (e?.retry === false || item.tries >= 6) {
+          queue.current.shift();
+          if (e?.retry === false) onFatal(e.message);
+          else setFailing("A clip couldn't be uploaded after several tries and was skipped.");
+        } else {
+          setFailing("Connection trouble. Retrying…");
+          await new Promise((r) => setTimeout(r, Math.min(15000, 1500 * 2 ** item.tries)));
+        }
+      }
+      setPending(queue.current.length);
+    }
+    sending.current = false;
+  }, [onClip, onFatal]);
+
+  const nextClip = useCallback(() => {
+    const s = state.current;
+    if (!s.running || !s.stream) return;
+    const type = pickType();
+    let r: MediaRecorder;
+    try {
+      r = new MediaRecorder(s.stream, type ? { mimeType: type, audioBitsPerSecond: 32000 } : undefined);
+    } catch {
+      onFatal("This browser can't record audio.");
+      return;
+    }
+    const parts: Blob[] = [];
+    const began = Date.now();
+    const seq = s.seq++;
+    const at = (began - s.startedAt) / 1000;
+    r.ondataavailable = (e) => e.data.size && parts.push(e.data);
+    r.onstop = () => {
+      const blob = new Blob(parts, { type: (r.mimeType || type || "audio/webm").split(";")[0] });
+      if (blob.size > 0) {
+        queue.current.push({ blob, seq, at, seconds: (Date.now() - began) / 1000, tries: 0 });
+        setPending(queue.current.length);
+        void pump();
+      }
+      if (state.current.running) nextClip();
+    };
+    rec.current = r;
+    r.start();
+    window.setTimeout(() => r.state !== "inactive" && r.stop(), CLIP_MS);
+  }, [onFatal, pump]);
+
+  const begin = useCallback(
+    (meetingId: string, stream: MediaStream, cleanup: (() => void)[], startOffset = 0, firstSeq = 0) => {
+      state.current = { running: true, seq: firstSeq, startedAt: Date.now() - startOffset * 1000, meetingId, stream, cleanup };
+      nextClip();
+    },
+    [nextClip],
+  );
+
+  /** Stop recording; resolves once every clip is uploaded (or given up on). */
+  const finish = useCallback(async () => {
+    const s = state.current;
+    s.running = false;
+    await new Promise<void>((resolve) => {
+      const r = rec.current;
+      if (r && r.state !== "inactive") {
+        r.addEventListener("stop", () => resolve(), { once: true });
+        r.stop();
+      } else resolve();
+    });
+    s.stream?.getTracks().forEach((t) => t.stop());
+    s.cleanup.forEach((fn) => fn());
+    s.cleanup = [];
+    for (let i = 0; i < 240 && (queue.current.length || sending.current); i++) await new Promise((r) => setTimeout(r, 250));
+  }, []);
+
+  return { begin, finish, pending, failing, running: () => state.current.running, elapsed: () => (Date.now() - state.current.startedAt) / 1000 };
+}
+
+/** Keep the screen on while recording (a locked phone stops the microphone). */
+function useWakeLock(active: boolean) {
+  useEffect(() => {
+    if (!active || !("wakeLock" in navigator)) return;
+    let lock: any = null;
+    const get = () =>
+      (navigator as any).wakeLock
+        .request("screen")
+        .then((l: any) => (lock = l))
+        .catch(() => undefined);
+    void get();
+    const onVis = () => document.visibilityState === "visible" && void get();
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      lock?.release?.().catch?.(() => undefined);
+    };
+  }, [active]);
+}
+
+async function openStream(source: "mic" | "tab"): Promise<{ stream: MediaStream; cleanup: (() => void)[]; note: string }> {
+  const micOpts = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
+  if (source === "mic") {
+    const stream = await navigator.mediaDevices.getUserMedia(micOpts);
+    return { stream, cleanup: [], note: "" };
+  }
+  // The call's tab audio (both sides of a web call), mixed with the microphone when allowed.
+  const display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true } as DisplayMediaStreamOptions);
+  if (!display.getAudioTracks().length) {
+    display.getTracks().forEach((t) => t.stop());
+    throw new Error("No tab audio was shared. Share the call's tab and tick “Share tab audio”.");
+  }
+  const ctx = new AudioContext();
+  const out = ctx.createMediaStreamDestination();
+  ctx.createMediaStreamSource(new MediaStream(display.getAudioTracks())).connect(out);
+  let mic: MediaStream | null = null;
+  let note = "";
+  try {
+    mic = await navigator.mediaDevices.getUserMedia(micOpts);
+    ctx.createMediaStreamSource(mic).connect(out);
+  } catch {
+    note = "Your microphone isn't included, so only the other side of the call is transcribed.";
+  }
+  const cleanup = [
+    () => display.getTracks().forEach((t) => t.stop()),
+    () => mic?.getTracks().forEach((t) => t.stop()),
+    () => void ctx.close().catch(() => undefined),
+  ];
+  return { stream: out.stream, cleanup, note };
+}
+
+export default function MeetingsPage() {
+  const [me, setMe] = useState<Me | null>(null);
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [rows, setRows] = useState<MeetingRow[]>([]);
+  const [events, setEvents] = useState<CalendarEvent[] | null>(null);
+  const [calendar, setCalendar] = useState(true);
+  const [open, setOpen] = useState<Meeting | null>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState("");
+
+  const refresh = useCallback(async () => {
+    try {
+      setRows((await listMeetings()).meetings);
+    } catch (e: any) {
+      setError(e.message);
+    }
+  }, []);
+
+  const loadUpcoming = useCallback(async () => {
+    try {
+      const out = await upcomingMeetings();
+      setEvents(out.events);
+      setCalendar(out.calendar_connected);
+    } catch {
+      setEvents([]);
+    }
+  }, []);
+
+  const openMeeting = useCallback(async (id: string) => {
+    setError("");
+    try {
+      setOpen(await getMeeting(id));
+      window.history.replaceState(null, "", `/meetings?m=${encodeURIComponent(id)}`);
+    } catch (e: any) {
+      setError(e.message);
+    }
+  }, []);
+
+  const close = useCallback(() => {
+    setOpen(null);
+    window.history.replaceState(null, "", "/meetings");
+    void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    getMe().then(setMe).catch(() => setMe(null));
+    meetingsStatus().then((s) => setEnabled(s.enabled));
+    void refresh();
+    void loadUpcoming();
+    const id = new URLSearchParams(window.location.search).get("m");
+    if (id) void openMeeting(id);
+  }, [refresh, loadUpcoming, openMeeting]);
+
+  async function prepare(e: CalendarEvent) {
+    setBusy(`prep:${e.event_id || e.title}`);
+    setError("");
+    try {
+      const m = await prepareBrief(e);
+      setOpen(m);
+      window.history.replaceState(null, "", `/meetings?m=${m.id}`);
+      void loadUpcoming();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  if (open && open.status !== "done") {
+    return (
+      <AppShell me={me} current="meetings">
+        <div className="page">
+          <LiveMeeting
+            meeting={open}
+            enabled={!!enabled}
+            onBack={close}
+            onDone={(m) => {
+              setOpen(m);
+              setNotice(m.notes_error || "Notes are ready.");
+              void refresh();
+            }}
+          />
+        </div>
+      </AppShell>
+    );
+  }
+
+  return (
+    <AppShell me={me} current="meetings">
+      <div className="page">
+        <div className="tasks-page meetings-page">
+          {open ? (
+            <MeetingNotes
+              meeting={open}
+              onBack={close}
+              onChange={setOpen}
+              onDeleted={() => {
+                setNotice("Meeting deleted.");
+                close();
+              }}
+            />
+          ) : (
+            <>
+              <div className="page-hero">
+                <div>
+                  <span className="eyebrow">Workspace</span>
+                  <h1>Meetings</h1>
+                  <p className="muted">
+                    Lumio listens, keeps a live transcript, answers your questions privately during the meeting, and writes the notes. No bot joins
+                    the call.
+                  </p>
+                </div>
+              </div>
+              {notice ? <p className="notice">{notice}</p> : null}
+              {error ? <p className="error">{error}</p> : null}
+
+              <StartCard enabled={enabled} onStarted={(m) => setOpen(m)} />
+
+              <section className="meet-section" aria-labelledby="meet-upcoming">
+                <div className="meet-section-head">
+                  <h2 id="meet-upcoming">Coming up</h2>
+                  <span className="muted">Next 36 hours</span>
+                </div>
+                {events === null ? (
+                  <p className="muted">Reading your calendar…</p>
+                ) : !calendar ? (
+                  <div className="card meet-empty">
+                    <p>Connect Google or Outlook to see upcoming meetings and get a brief before each one.</p>
+                    <a className="btn secondary small" href="/connectors">
+                      Connect a calendar
+                    </a>
+                  </div>
+                ) : events.length === 0 ? (
+                  <p className="muted">Nothing on your calendar in the next 36 hours.</p>
+                ) : (
+                  <ul className="meet-list">
+                    {events.map((e) => (
+                      <li key={`${e.connector_id}:${e.event_id || e.title}`} className="card meet-row">
+                        <div className="meet-row-main">
+                          <span className="meet-row-title">{e.title}</span>
+                          <span className="muted meet-row-sub">
+                            {e.start}
+                            {e.attendee_count ? ` · ${e.attendee_count} invited` : ""}
+                            {e.calendar ? ` · ${e.calendar}` : ""}
+                          </span>
+                        </div>
+                        <div className="meet-row-actions">
+                          {e.meeting_id ? (
+                            <button type="button" className="btn small" onClick={() => void openMeeting(e.meeting_id as string)}>
+                              Open brief
+                            </button>
+                          ) : (
+                            <button type="button" className="btn secondary small" disabled={!!busy} onClick={() => void prepare(e)}>
+                              {busy === `prep:${e.event_id || e.title}` ? "Preparing…" : "Prepare brief"}
+                            </button>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              <section className="meet-section" aria-labelledby="meet-past">
+                <div className="meet-section-head">
+                  <h2 id="meet-past">Your meetings</h2>
+                </div>
+                {rows.filter((r) => r.status !== "planned").length === 0 ? (
+                  <p className="muted">Meetings you record show up here with their notes.</p>
+                ) : (
+                  <ul className="meet-list">
+                    {rows
+                      .filter((r) => r.status !== "planned")
+                      .map((r) => (
+                        <li key={r.id}>
+                          <button type="button" className="card meet-row meet-row-btn" onClick={() => void openMeeting(r.id)}>
+                            <div className="meet-row-main">
+                              <span className="meet-row-title">
+                                {r.title}
+                                {r.status === "recording" ? <span className="meet-badge live">Recording</span> : null}
+                              </span>
+                              <span className="muted meet-row-sub">
+                                {relativeTime(r.started_at || r.created_at || undefined)}
+                                {r.seconds ? ` · ${duration(r.seconds)}` : ""}
+                                {r.source === "tab" ? " · call tab" : r.source === "mic" ? " · microphone" : ""}
+                              </span>
+                              {r.summary ? <span className="meet-row-summary">{r.summary}</span> : null}
+                            </div>
+                          </button>
+                        </li>
+                      ))}
+                  </ul>
+                )}
+              </section>
+            </>
+          )}
+        </div>
+      </div>
+    </AppShell>
+  );
+}
+
+function StartCard({ enabled, onStarted }: { enabled: boolean | null; onStarted: (m: Meeting) => void }) {
+  const [title, setTitle] = useState("");
+  const [source, setSource] = useState<"mic" | "tab">("mic");
+  const [tabOk, setTabOk] = useState(false);
+  const [recordOk, setRecordOk] = useState(true);
+  const [desktop, setDesktop] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    setTabOk(canShareTab());
+    setRecordOk(canRecord());
+    setDesktop(isLumioDesktop());
+  }, []);
+
+  if (enabled === false) {
+    return <div className="card meet-empty">Transcription isn't set up on this server yet.</div>;
+  }
+  if (desktop) {
+    return (
+      <div className="card meet-empty">
+        Recording meetings in the desktop app comes with a desktop update. For now, open Lumio in Chrome on this computer, or on your phone.
+      </div>
+    );
+  }
+  if (!recordOk) {
+    return <div className="card meet-empty">This browser can't record audio. Use Chrome, Edge or Safari.</div>;
+  }
+  return (
+    <section className="card meet-start" aria-labelledby="meet-start-title">
+      <h2 id="meet-start-title">Start listening</h2>
+      <label className="meet-field">
+        <span>Meeting name</span>
+        <input value={title} placeholder="e.g. Weekly sales review" maxLength={300} onChange={(e) => setTitle(e.target.value)} />
+      </label>
+      <fieldset className="meet-sources">
+        <legend>Listen through</legend>
+        <label className={`meet-source${source === "mic" ? " on" : ""}`}>
+          <input type="radio" name="source" checked={source === "mic"} onChange={() => setSource("mic")} />
+          <span>
+            <strong>This device's microphone</strong>
+            <span className="muted">For in-person meetings, or a call on another device's speaker. Keep this screen open.</span>
+          </span>
+        </label>
+        {tabOk ? (
+          <label className={`meet-source${source === "tab" ? " on" : ""}`}>
+            <input type="radio" name="source" checked={source === "tab"} onChange={() => setSource("tab")} />
+            <span>
+              <strong>A call in this browser</strong>
+              <span className="muted">Google Meet, Zoom or Teams in another tab. Hears both sides, even with headphones.</span>
+            </span>
+          </label>
+        ) : null}
+      </fieldset>
+      {error ? <p className="error">{error}</p> : null}
+      <PendingStart title={title} source={source} busy={busy} setBusy={setBusy} setError={setError} onStarted={onStarted} />
+    </section>
+  );
+}
+
+/** The consent check and the Start button. Recording only starts after the user confirms everyone knows. */
+function PendingStart({
+  title,
+  source,
+  meetingId,
+  busy,
+  setBusy,
+  setError,
+  onStarted,
+}: {
+  title: string;
+  source: "mic" | "tab";
+  meetingId?: string;
+  busy: boolean;
+  setBusy: (b: boolean) => void;
+  setError: (s: string) => void;
+  onStarted: (m: Meeting) => void;
+}) {
+  const [consent, setConsent] = useState(false);
+  return (
+    <>
+      <label className="meet-consent">
+        <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
+        <span>Everyone in this meeting knows it's being transcribed.</span>
+      </label>
+      <div className="meet-start-actions">
+        <button
+          type="button"
+          className="btn"
+          disabled={!consent || busy}
+          onClick={async () => {
+            setBusy(true);
+            setError("");
+            try {
+              const m = await startMeeting({ title, source, consent: true, meeting_id: meetingId });
+              onStarted({ ...m, source } as Meeting);
+            } catch (e: any) {
+              setError(e.message);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          {busy ? "Starting…" : "Start listening"}
+        </button>
+      </div>
+    </>
+  );
+}
+
+function LiveMeeting({ meeting, enabled, onBack, onDone }: { meeting: Meeting; enabled: boolean; onBack: () => void; onDone: (m: Meeting) => void }) {
+  const [m, setM] = useState<Meeting>(meeting);
+  const [live, setLive] = useState(false);
+  const [elapsed, setElapsed] = useState(meeting.seconds || 0);
+  const [error, setError] = useState("");
+  const [note, setNote] = useState("");
+  const [ending, setEnding] = useState(false);
+  const [question, setQuestion] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [source, setSource] = useState<"mic" | "tab">(meeting.source === "tab" ? "tab" : "mic");
+  const [tabOk, setTabOk] = useState(false);
+  const [hidden, setHidden] = useState(false);
+  const transcriptEnd = useRef<HTMLDivElement>(null);
+  const answersEnd = useRef<HTMLDivElement>(null);
+  const planned = m.status === "planned";
+
+  const onClip = useCallback((r: { segment: any; asked: Asked | null; seconds: number }) => {
+    setM((cur) => ({
+      ...cur,
+      transcript: r.segment ? [...cur.transcript.filter((s) => s.seq !== r.segment.seq), r.segment].sort((a, b) => a.seq - b.seq) : cur.transcript,
+      questions: r.asked ? [...cur.questions, r.asked] : cur.questions,
+    }));
+  }, []);
+  const onFatal = useCallback((msg: string) => setError(msg), []);
+  const rec = useClipRecorder(onClip, onFatal);
+  useWakeLock(live);
+
+  useEffect(() => setTabOk(canShareTab()), []);
+  useEffect(() => {
+    if (!live) return;
+    const t = window.setInterval(() => setElapsed(rec.elapsed()), 1000);
+    return () => window.clearInterval(t);
+  }, [live, rec]);
+  useEffect(() => transcriptEnd.current?.scrollIntoView({ block: "nearest" }), [m.transcript.length]);
+  useEffect(() => answersEnd.current?.scrollIntoView({ block: "nearest" }), [m.questions.length]);
+  useEffect(() => {
+    const onVis = () => setHidden(document.visibilityState === "hidden");
+    document.addEventListener("visibilitychange", onVis);
+    const warn = (e: BeforeUnloadEvent) => {
+      if (rec.running()) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("beforeunload", warn);
+    };
+  }, [rec]);
+
+  async function listen(current: Meeting) {
+    setError("");
+    setNote("");
+    try {
+      const { stream, cleanup, note } = await openStream(current.source === "tab" ? "tab" : "mic");
+      setNote(note);
+      stream.getAudioTracks().forEach((t) => t.addEventListener("ended", () => rec.running() && void stop()));
+      const nextSeq = current.transcript.reduce((n, s) => Math.max(n, s.seq + 1), 0);
+      rec.begin(current.id, stream, cleanup, current.seconds || 0, nextSeq);
+      setLive(true);
+    } catch (e: any) {
+      const name = e?.name || "";
+      setError(
+        name === "NotAllowedError"
+          ? current.source === "tab"
+            ? "Sharing was cancelled. Pick the call's tab and tick “Share tab audio”."
+            : "Allow the microphone to start listening."
+          : e?.message || "Couldn't start recording.",
+      );
+    }
+  }
+
+  async function stop() {
+    setEnding(true);
+    setLive(false);
+    await rec.finish();
+    try {
+      onDone(await endMeeting(m.id));
+    } catch (e: any) {
+      setError(e.message);
+      setEnding(false);
+    }
+  }
+
+  async function ask(e: React.FormEvent) {
+    e.preventDefault();
+    const q = question.trim();
+    if (!q) return;
+    setAsking(true);
+    setQuestion("");
+    try {
+      const a = await askMeeting(m.id, q);
+      setM((cur) => ({ ...cur, questions: [...cur.questions, a] }));
+    } catch (err: any) {
+      setError(err.message);
+      setQuestion(q);
+    } finally {
+      setAsking(false);
+    }
+  }
+
+  // A meeting that was recording when the page was left: offer to continue or end it.
+  const stale = m.status === "recording" && !live && !ending;
+
+  return (
+    <div className="meet-live">
+      <div className="meet-live-head">
+        <button type="button" className="btn secondary small" onClick={onBack} disabled={live || ending}>
+          ← Meetings
+        </button>
+        <div className="meet-live-title">
+          <h1>{m.title}</h1>
+          <span className="muted">
+            {live ? (
+              <>
+                <span className="meet-dot" aria-hidden /> Listening · {clock(elapsed)}
+                {rec.pending ? ` · ${rec.pending} clip${rec.pending > 1 ? "s" : ""} uploading` : ""}
+              </>
+            ) : planned ? (
+              "Prepared from your calendar"
+            ) : ending ? (
+              "Writing notes…"
+            ) : (
+              `Paused · ${clock(m.seconds || 0)}`
+            )}
+          </span>
+        </div>
+        {live ? (
+          <button type="button" className="btn danger" onClick={() => void stop()} disabled={ending}>
+            End and write notes
+          </button>
+        ) : null}
+      </div>
+
+      {error ? <p className="error">{error}</p> : null}
+      {rec.failing ? <p className="notice">{rec.failing}</p> : null}
+      {note ? <p className="notice">{note}</p> : null}
+      {live && hidden ? <p className="notice">Keep Lumio open: recording may stop while it's in the background.</p> : null}
+
+      {planned || stale ? (
+        <div className="card meet-start">
+          {planned ? (
+            <>
+              <h2>Start listening when the meeting begins</h2>
+              {!enabled ? <p className="muted">Transcription isn't set up on this server yet.</p> : null}
+              <fieldset className="meet-sources">
+                <legend>Listen through</legend>
+                <label className={`meet-source${source === "mic" ? " on" : ""}`}>
+                  <input type="radio" name="src" checked={source === "mic"} onChange={() => setSource("mic")} />
+                  <span>
+                    <strong>This device's microphone</strong>
+                  </span>
+                </label>
+                {tabOk ? (
+                  <label className={`meet-source${source === "tab" ? " on" : ""}`}>
+                    <input type="radio" name="src" checked={source === "tab"} onChange={() => setSource("tab")} />
+                    <span>
+                      <strong>A call in this browser</strong>
+                    </span>
+                  </label>
+                ) : null}
+              </fieldset>
+              <PendingStart
+                title={m.title}
+                source={source}
+                meetingId={m.id}
+                busy={ending}
+                setBusy={setEnding}
+                setError={setError}
+                onStarted={(started) => {
+                  const next = { ...m, ...started, transcript: m.transcript, questions: m.questions, brief: m.brief };
+                  setM(next);
+                  setEnding(false);
+                  void listen(next);
+                }}
+              />
+            </>
+          ) : (
+            <>
+              <h2>This meeting stopped listening</h2>
+              <p className="muted">The page was closed or reloaded. Continue where it left off, or end it and write the notes.</p>
+              <div className="meet-start-actions">
+                <button type="button" className="btn" onClick={() => void listen(m)}>
+                  Continue listening
+                </button>
+                <button type="button" className="btn secondary" onClick={() => void stop()}>
+                  End and write notes
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      ) : null}
+
+      <div className="meet-live-grid">
+        <section className="card meet-transcript" aria-label="Live transcript" aria-live="polite">
+          <h2>Transcript</h2>
+          {m.transcript.length === 0 ? (
+            <p className="muted">{live ? "Listening… the first lines appear about 20 seconds in." : "Nothing recorded yet."}</p>
+          ) : (
+            <ol className="meet-lines">
+              {m.transcript.map((s) => (
+                <li key={s.seq}>
+                  <time className="muted">{clock(s.at)}</time>
+                  <span>{s.text}</span>
+                </li>
+              ))}
+            </ol>
+          )}
+          <div ref={transcriptEnd} />
+        </section>
+
+        <aside className="meet-side">
+          {m.brief ? (
+            <details className="card meet-brief" open={planned}>
+              <summary>Brief</summary>
+              <Markdown text={m.brief} />
+            </details>
+          ) : null}
+          <section className="card meet-ask" aria-label="Ask Lumio">
+            <h2>Ask Lumio</h2>
+            <p className="muted meet-hint">Only you see the answers. You can also say “Lumio, …?” out loud.</p>
+            <ol className="meet-answers">
+              {m.questions.map((x, i) => (
+                <li key={i}>
+                  <span className="meet-q">
+                    {x.spoken ? <span className="meet-badge">Said</span> : null}
+                    {x.q}
+                  </span>
+                  <span className="meet-a">{x.a}</span>
+                </li>
+              ))}
+            </ol>
+            <div ref={answersEnd} />
+            <form className="meet-ask-form" onSubmit={ask}>
+              <input
+                value={question}
+                placeholder={planned ? "Ask about this meeting…" : "e.g. What did they say about pricing?"}
+                aria-label="Question for Lumio"
+                maxLength={600}
+                onChange={(e) => setQuestion(e.target.value)}
+              />
+              <button type="submit" className="btn small" disabled={asking || !question.trim()}>
+                {asking ? "…" : "Ask"}
+              </button>
+            </form>
+          </section>
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+function MeetingNotes({ meeting, onBack, onChange, onDeleted }: { meeting: Meeting; onBack: () => void; onChange: (m: Meeting) => void; onDeleted: () => void }) {
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [title, setTitle] = useState(meeting.title);
+  const [renaming, setRenaming] = useState(false);
+  const n = meeting.notes || {};
+
+  async function run(key: string, fn: () => Promise<void>) {
+    setBusy(key);
+    setError("");
+    try {
+      await fn();
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  return (
+    <div className="meet-notes">
+      <div className="meet-live-head">
+        <button type="button" className="btn secondary small" onClick={onBack}>
+          ← Meetings
+        </button>
+        <div className="meet-live-title">
+          {renaming ? (
+            <form
+              className="meet-rename"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void run("rename", async () => {
+                  await renameMeeting(meeting.id, title.trim() || meeting.title);
+                  onChange({ ...meeting, title: title.trim() || meeting.title });
+                  setRenaming(false);
+                });
+              }}
+            >
+              <input value={title} aria-label="Meeting name" maxLength={300} autoFocus onChange={(e) => setTitle(e.target.value)} />
+              <button type="submit" className="btn small" disabled={busy === "rename"}>
+                Save
+              </button>
+            </form>
+          ) : (
+            <h1>
+              {meeting.title}{" "}
+              <button type="button" className="link-btn" onClick={() => setRenaming(true)}>
+                Rename
+              </button>
+            </h1>
+          )}
+          <span className="muted">
+            {meeting.started_at ? new Date(meeting.started_at).toLocaleString() : ""}
+            {meeting.seconds ? ` · ${duration(meeting.seconds)}` : ""}
+          </span>
+        </div>
+        <div className="meet-row-actions">
+          <button
+            type="button"
+            className="btn secondary small"
+            onClick={() =>
+              void navigator.clipboard.writeText(notesMarkdown(meeting)).then(() => {
+                setCopied(true);
+                window.setTimeout(() => setCopied(false), 1600);
+              })
+            }
+          >
+            {copied ? "Copied" : "Copy notes"}
+          </button>
+          <button
+            type="button"
+            className="btn secondary small"
+            disabled={!!busy}
+            onClick={() => void run("notes", async () => onChange(await rewriteNotes(meeting.id)))}
+          >
+            {busy === "notes" ? "Writing…" : "Rewrite notes"}
+          </button>
+          <button
+            type="button"
+            className="btn secondary small danger-text"
+            disabled={!!busy}
+            onClick={() => {
+              if (window.confirm("Delete this meeting, its transcript and notes? This can't be undone."))
+                void run("delete", async () => {
+                  await deleteMeeting(meeting.id);
+                  onDeleted();
+                });
+            }}
+          >
+            Delete
+          </button>
+        </div>
+      </div>
+      {error ? <p className="error">{error}</p> : null}
+
+      <div className="meet-live-grid">
+        <div className="meet-notes-main">
+          <section className="card">
+            <h2>Summary</h2>
+            {n.summary ? <p>{n.summary}</p> : <p className="muted">{meeting.transcript.length ? "No notes yet. Use Rewrite notes." : "Nothing was recorded."}</p>}
+          </section>
+          {n.action_items?.length ? (
+            <section className="card">
+              <h2>Action items</h2>
+              <ul className="meet-actions">
+                {n.action_items.map((a, i) => (
+                  <li key={i}>
+                    <span>{a.task}</span>
+                    <span className="muted">
+                      {a.owner || "No owner"}
+                      {a.due ? ` · ${a.due}` : ""}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+          {n.decisions?.length ? (
+            <section className="card">
+              <h2>Decisions</h2>
+              <ul>{n.decisions.map((d, i) => <li key={i}>{d}</li>)}</ul>
+            </section>
+          ) : null}
+          {n.open_questions?.length ? (
+            <section className="card">
+              <h2>Open questions</h2>
+              <ul>{n.open_questions.map((d, i) => <li key={i}>{d}</li>)}</ul>
+            </section>
+          ) : null}
+          <details className="card meet-transcript">
+            <summary>Transcript ({meeting.transcript.length} parts)</summary>
+            <ol className="meet-lines">
+              {meeting.transcript.map((s) => (
+                <li key={s.seq}>
+                  <time className="muted">{clock(s.at)}</time>
+                  <span>{s.text}</span>
+                </li>
+              ))}
+            </ol>
+          </details>
+        </div>
+        <aside className="meet-side">
+          {meeting.brief ? (
+            <details className="card meet-brief">
+              <summary>Brief</summary>
+              <Markdown text={meeting.brief} />
+            </details>
+          ) : null}
+          {meeting.questions.length ? (
+            <section className="card meet-ask">
+              <h2>Asked during the meeting</h2>
+              <ol className="meet-answers">
+                {meeting.questions.map((x, i) => (
+                  <li key={i}>
+                    <span className="meet-q">
+                      {x.spoken ? <span className="meet-badge">Said</span> : null}
+                      {x.q}
+                    </span>
+                    <span className="meet-a">{x.a}</span>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          ) : null}
+        </aside>
+      </div>
+    </div>
+  );
+}

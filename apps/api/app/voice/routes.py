@@ -53,17 +53,12 @@ async def transcribe(audio: UploadFile = File(...), seconds: float = Form(0), la
         raise HTTPException(413, "That recording is too long. Keep it under two minutes.")
     if len(data) < 800:
         return {"text": ""}  # a click, not speech
-    from app import llm_gateway
+    from app.voice.transcribe import transcribe as to_text
 
-    lang = language.strip().lower()[:5] if language and language.strip().isascii() else ""
     try:
-        out = await llm_gateway.openai_client(llm_gateway.resolve(None, "transcribe")).audio.transcriptions.create(
-            model=getattr(s, "transcribe_model", "") or "gpt-4o-mini-transcribe",
-            file=(f"voice.{ext}", data, kind),
-            **({"language": lang.split("-")[0]} if lang else {}),
-        )
+        text = await to_text(data, kind, language=language)
     except Exception as exc:  # noqa: BLE001
         log.warning("transcription failed: %s", type(exc).__name__)
         raise HTTPException(502, "Couldn't turn that into text. Try again.")
     meter.count("transcribe:seconds", max(1.0, min(float(seconds or 0), 600.0)), user_id=user.id, feature="chat")
-    return {"text": (getattr(out, "text", "") or "").strip()}
+    return {"text": text}

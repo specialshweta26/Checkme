@@ -27,7 +27,7 @@ import { IconArtifact, IconData, IconGauge, IconKnow, IconQuality, IconRoutines,
 import { BrandMark } from "./BrandMark";
 import { AgentAvatar } from "./AgentAvatar";
 
-type Nav = "teams" | "billing" | "admin" | "today" | "chat" | "inbox" | "tasks" | "connectors" | "runs" | "memory" | "usage" | "account" | "profile" | "artifacts" | "vault" | "models" | "skills" | "routines" | "quality" | "approvals";
+type Nav = "meetings" | "teams" | "billing" | "admin" | "today" | "chat" | "inbox" | "tasks" | "connectors" | "runs" | "memory" | "usage" | "account" | "profile" | "artifacts" | "vault" | "models" | "skills" | "routines" | "quality" | "approvals";
 
 // Everything kept for the user lives under Profile (docs/DESIGN.md "Profile"), not in the sidebar.
 const PROFILE_MENU: [Nav, string, string, (p: { size?: number }) => ReactElement][] = [
@@ -85,6 +85,15 @@ function IconApprovals() {
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
       <path d="M12 3.5 5 6.3v5.2c0 4.3 2.9 7.6 7 9 4.1-1.4 7-4.7 7-9V6.3l-7-2.8Z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
       <path d="m8.8 12 2.2 2.2 4.2-4.4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function IconMeetings() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
+      <rect x="9" y="3" width="6" height="11" rx="3" stroke="currentColor" strokeWidth="1.8" />
+      <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
     </svg>
   );
 }
@@ -454,7 +463,7 @@ export function AppShell({
   }
 
   const rows = conversations || own;
-  const titles: Record<Nav, string> = { teams: "Teams", billing: "Plan and billing", admin: "Admin console", today: "Today", chat: "Chat", inbox: "Inbox", tasks: "Tasks", connectors: "Connectors", runs: "Saved runs", memory: "What I know", usage: "Usage", account: "Your data", profile: "Profile", artifacts: "Artifacts", vault: "Vault", models: "Models and keys", skills: "Skills", routines: "Routines", quality: "Quality", approvals: "Approvals" };
+  const titles: Record<Nav, string> = { meetings: "Meetings", teams: "Teams", billing: "Plan and billing", admin: "Admin console", today: "Today", chat: "Chat", inbox: "Inbox", tasks: "Tasks", connectors: "Connectors", runs: "Saved runs", memory: "What I know", usage: "Usage", account: "Your data", profile: "Profile", artifacts: "Artifacts", vault: "Vault", models: "Models and keys", skills: "Skills", routines: "Routines", quality: "Quality", approvals: "Approvals" };
   const agentId = activeAgentId || scope.agent || null;
   const groupId = activeGroupId || scope.group || null;
 
@@ -540,6 +549,9 @@ export function AppShell({
             <IconApprovals />
             {waitingOnYou > 0 ? <span className="rail-dot" aria-hidden /> : null}
           </a>
+          <a className={`rail-btn${current === "meetings" ? " on" : ""}`} href="/meetings" aria-label="Meetings" title="Meetings">
+            <IconMeetings />
+          </a>
           <span className="rail-sep" aria-hidden />
           <div className="rail-agents">
             {roster.agents.filter((a) => !a.archived).map((a) => (
@@ -596,6 +608,9 @@ export function AppShell({
           <a className={`side-link${current === "approvals" ? " on" : ""}`} href="/approvals" onClick={(e) => { e.preventDefault(); visit("/approvals"); }}>
             <IconApprovals /> Approvals
             {waitingOnYou > 0 ? <span className="nav-count">{waitingOnYou > 9 ? "9+" : waitingOnYou}</span> : null}
+          </a>
+          <a className={`side-link${current === "meetings" ? " on" : ""}`} href="/meetings" onClick={(e) => { e.preventDefault(); visit("/meetings"); }}>
+            <IconMeetings /> Meetings
           </a>
         </nav>
         <AgentsNav

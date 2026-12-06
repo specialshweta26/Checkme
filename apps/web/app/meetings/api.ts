@@ -1,0 +1,99 @@
+import { apiError, audioExtension } from "../lib";
+
+// The meeting assistant's API (apps/api/app/meetings/routes.py, docs/MEETINGS.md).
+
+export type Segment = { seq: number; at: number; text: string };
+export type Asked = { q: string; a: string; at: number; spoken: boolean };
+export type Notes = {
+  summary?: string;
+  decisions?: string[];
+  action_items?: { task: string; owner: string; due: string }[];
+  open_questions?: string[];
+  topics?: string[];
+};
+export type CalendarEvent = {
+  event_id?: string;
+  title: string;
+  start?: string;
+  end?: string;
+  timezone?: string;
+  location?: string;
+  organizer?: string;
+  attendees?: string[];
+  attendee_count?: number;
+  connector_id?: string;
+  calendar?: string;
+  meeting_id?: string | null;
+};
+export type MeetingRow = {
+  id: string;
+  title: string;
+  source: "mic" | "tab" | "desktop" | string;
+  status: "planned" | "recording" | "done" | string;
+  seconds: number;
+  event: CalendarEvent | Record<string, never>;
+  started_at: string | null;
+  ended_at: string | null;
+  created_at: string | null;
+  has_notes: boolean;
+  summary: string;
+};
+export type Meeting = MeetingRow & { brief: string; transcript: Segment[]; questions: Asked[]; notes: Notes; notes_error?: string };
+
+async function call<T>(path: string, method = "GET", body?: unknown, fallback = "Something went wrong"): Promise<T> {
+  const res = await fetch(`/api/meetings${path}`, {
+    method,
+    credentials: "include",
+    cache: "no-store",
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(apiError(data, fallback));
+  return data as T;
+}
+
+export const meetingsStatus = () => call<{ enabled: boolean }>("/status").catch(() => ({ enabled: false }));
+export const listMeetings = () => call<{ meetings: MeetingRow[] }>("");
+export const getMeeting = (id: string) => call<Meeting>(`/${encodeURIComponent(id)}`, "GET", undefined, "Couldn't load the meeting");
+export const upcomingMeetings = () => call<{ events: CalendarEvent[]; calendar_connected: boolean }>("/upcoming");
+export const prepareBrief = (event: CalendarEvent) => call<Meeting>("/prepare", "POST", { event }, "Couldn't prepare the brief");
+export const startMeeting = (body: { title: string; source: string; consent: boolean; meeting_id?: string }) =>
+  call<Meeting>("", "POST", body, "Couldn't start the meeting");
+export const askMeeting = (id: string, question: string) => call<Asked>(`/${id}/ask`, "POST", { question }, "Couldn't answer that");
+export const endMeeting = (id: string) => call<Meeting>(`/${id}/end`, "POST", undefined, "Couldn't end the meeting");
+export const rewriteNotes = (id: string) => call<Meeting>(`/${id}/notes`, "POST", undefined, "Couldn't write the notes");
+export const renameMeeting = (id: string, title: string) => call<MeetingRow>(`/${id}`, "PATCH", { title }, "Couldn't rename it");
+export const deleteMeeting = (id: string) => call<{ ok: boolean }>(`/${id}`, "DELETE", undefined, "Couldn't delete it");
+
+export type ClipResult = { segment: Segment | null; asked: Asked | null; seconds: number };
+
+/** Upload one clip. Throws with `.retry = false` when retrying can't help (the meeting ended, a size limit). */
+export async function uploadClip(id: string, blob: Blob, seq: number, at: number, seconds: number): Promise<ClipResult> {
+  const form = new FormData();
+  form.append("audio", blob, `clip-${seq}.${audioExtension(blob.type)}`);
+  form.append("seq", String(seq));
+  form.append("at", String(Math.round(at * 10) / 10));
+  form.append("seconds", String(Math.round(seconds * 10) / 10));
+  form.append("language", navigator.language || "");
+  const res = await fetch(`/api/meetings/${id}/audio`, { method: "POST", credentials: "include", body: form });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(apiError(data, "Couldn't upload a clip")) as Error & { retry?: boolean };
+    err.retry = res.status >= 500 || res.status === 429 || res.status === 0;
+    throw err;
+  }
+  return data as ClipResult;
+}
+
+export function notesMarkdown(m: Meeting): string {
+  const n = m.notes || {};
+  const out = [`# ${m.title}`];
+  if (m.started_at) out.push(`_${new Date(m.started_at).toLocaleString()}_`);
+  if (n.summary) out.push("## Summary", n.summary);
+  if (n.decisions?.length) out.push("## Decisions", ...n.decisions.map((d) => `- ${d}`));
+  if (n.action_items?.length)
+    out.push("## Action items", ...n.action_items.map((a) => `- [ ] ${a.task}${a.owner ? ` — ${a.owner}` : ""}${a.due ? ` (due ${a.due})` : ""}`));
+  if (n.open_questions?.length) out.push("## Open questions", ...n.open_questions.map((q) => `- ${q}`));
+  return out.join("\n\n");
+}

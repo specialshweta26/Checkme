@@ -39,6 +39,7 @@ from app.budgets.routes import router as budgets_router
 from app.agent_browsers.routes import router as agent_browsers_router
 from app.today.routes import router as today_router
 from app.jobs.routes import router as jobs_router
+from app.meetings.routes import router as meetings_router
 
 log = logging.getLogger("assistant")
 logging.basicConfig(level=logging.INFO)
@@ -237,6 +238,7 @@ app.include_router(handoffs_router, prefix="/api")
 app.include_router(budgets_router, prefix="/api")
 app.include_router(agent_browsers_router, prefix="/api")
 app.include_router(today_router, prefix="/api")
+app.include_router(meetings_router, prefix="/api")
 app.include_router(automations_router, prefix="/api")
 app.include_router(webhook_router, prefix="/api")
 app.include_router(channels_router, prefix="/api")
