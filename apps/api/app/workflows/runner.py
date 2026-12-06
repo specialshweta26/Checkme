@@ -163,8 +163,6 @@ def make_decider(user_id):
     """decide() for router and supervisor workflows: one small-model JSON call with the user's own model choice."""
 
     async def decide(messages: list[dict]) -> dict:
-        import json
-
         from app import llm_gateway
         from app.llm import chat_complete, small_model
 
@@ -179,8 +177,11 @@ def make_decider(user_id):
         finally:
             llm_gateway.leave(tokens)
         raw = resp.choices[0].message.content if hasattr(resp, "choices") else str(resp)
-        out = json.loads(raw or "{}")
-        return out if isinstance(out, dict) else {}
+        # Models sometimes add a second object or a note after the JSON: take the first object, not all-or-nothing.
+        out = engine.parse_json(raw or "")
+        if not isinstance(out, dict):
+            raise ValueError("the decision wasn't a JSON object")
+        return out
 
     return decide
 

@@ -635,3 +635,32 @@ async def test_a_run_stops_at_its_turn_budget():
     steps = _steps("A", "B", "C")
     res = await engine.execute({"name": "W", "mode": "sequential", "steps": steps}, "", run_step=runner.capped(rec.run_step, 2), on_change=rec.on_change)
     assert res["status"] == "failed" and "budget of 2 agent turns" in res["steps"][2]["error"] and len(rec.calls) == 2
+
+
+async def test_a_decision_with_text_after_the_json_still_parses(monkeypatch):
+    from types import SimpleNamespace
+
+    from app import llm, llm_gateway
+    from app.workflows import runner
+
+    class FakeDb:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, *a):
+            return None
+
+    async def fake_complete(messages, **kw):
+        text = '{"action": "finish", "reason": "done"}\n{"action": "delegate"}'
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))])
+
+    async def enter(db, user, agent=None):
+        return []
+
+    monkeypatch.setattr(runner, "SessionLocal", lambda: FakeDb())
+    monkeypatch.setattr(llm, "chat_complete", fake_complete)
+    monkeypatch.setattr(llm_gateway, "enter", enter)
+    assert await runner.make_decider("u")([{"role": "user", "content": "x"}]) == {"action": "finish", "reason": "done"}
