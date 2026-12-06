@@ -145,6 +145,12 @@ export const IconRoutines = (p: P) => (
   </Svg>
 );
 
+export const IconApi = (p: P) => (
+  <Svg {...p}>
+    <path d="M8 8l-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14" />
+  </Svg>
+);
+
 export const IconWorkflows = (p: P) => (
   <Svg {...p}>
     <rect x="3" y="4" width="6" height="5" rx="1.5" />

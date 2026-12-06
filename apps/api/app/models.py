@@ -1373,8 +1373,35 @@ class Workflow(Base):
     webhook_secret_hash: Mapped[str | None] = mapped_column(String(64))
     template_key: Mapped[str] = mapped_column(String(60), default="")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Settings that later phases add without a column each: {"memory": bool, ...} (app/workflows/service.py OPTIONS).
+    options: Mapped[dict] = mapped_column(JSONB, default=dict)
+    # What the workflow keeps between runs when options.memory is on: [{"text", "at", "run_id"}], newest first.
+    notes: Mapped[list] = mapped_column(JSONB, default=list)
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class ApiConnection(Base):
+    """A saved HTTP API an agent can call with the http_request tool (docs/AGENT_BUILDER.md "API connections").
+
+    The auth header's value is encrypted (app.security.encrypt). Requests stay on base_url's host and path, use only
+    allowed_methods, and anything other than GET or HEAD asks for approval like any write."""
+
+    __tablename__ = "api_connections"
+    __table_args__ = (UniqueConstraint("user_id", "slug"),)
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(80))
+    slug: Mapped[str] = mapped_column(String(60))
+    description: Mapped[str] = mapped_column(Text, default="")
+    base_url: Mapped[str] = mapped_column(String(500))
+    auth_header: Mapped[str] = mapped_column(String(80), default="")
+    auth_value_enc: Mapped[str | None] = mapped_column(Text)
+    allowed_methods: Mapped[list] = mapped_column(JSONB, default=list)
+    # Agents that may use it; empty means every agent of the user.
+    agent_ids: Mapped[list] = mapped_column(JSONB, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 

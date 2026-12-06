@@ -93,10 +93,16 @@ def make_step_runner(user_id, wf_name: str):
             await db.flush()
             request_id = random_token(12)
             _meter("workflow:steps", user.id)
-            result = await run_deep_agent(
-                db, user, sess.id, request_id, [], prompt,
-                auto_confirm=True, workspace_agent=agent, untrusted_input=untrusted,
-            )  # fmt: skip
+            from app.workflows.scope import STEP_SCOPE
+
+            scope_token = STEP_SCOPE.set(dict(step.get("scope") or {}) or None)
+            try:
+                result = await run_deep_agent(
+                    db, user, sess.id, request_id, [], prompt,
+                    auto_confirm=True, workspace_agent=agent, untrusted_input=untrusted,
+                )  # fmt: skip
+            finally:
+                STEP_SCOPE.reset(scope_token)
             text = (result.get("text") or "").strip() or "Done."
             pending = result.get("pending_confirms") or []
             job_id = await _hold(db, user, agent, sess, wf_name, step.get("name") or "Step", prompt, text, pending)
@@ -163,6 +169,8 @@ async def create_run(db, user: User, wf: Workflow, *, trigger: str, run_input: s
     if await active_runs(db, user.id) >= MAX_ACTIVE_PER_USER:
         raise RunLimit(f"{MAX_ACTIVE_PER_USER} workflow runs are already going. Try again when one finishes.")
     spec = {"name": wf.name, "mode": wf.mode, "steps": wf.steps, "merge": wf.merge}
+    if (wf.options or {}).get("memory") and wf.notes:
+        spec["notes"] = list(wf.notes)
     run = WorkflowRun(
         workflow_id=wf.id,
         user_id=user.id,
@@ -189,7 +197,7 @@ async def execute_run(run_id, *, run_step=None, decide=None) -> None:
         run.status = "running"
         run.started_at = datetime.now(timezone.utc)
         await db.commit()
-        user_id, trigger, run_input = run.user_id, run.trigger, run.input or ""
+        user_id, trigger, run_input, wf_id = run.user_id, run.trigger, run.input or "", run.workflow_id
         _meter("workflow:runs", user_id)
 
         async def on_change(steps: list[dict]) -> None:
@@ -202,7 +210,8 @@ async def execute_run(run_id, *, run_step=None, decide=None) -> None:
                 run_input,
                 run_step=run_step or make_step_runner(user_id, spec.get("name") or "Workflow"),
                 on_change=on_change,
-                untrusted_input=trigger == "webhook",
+                # Webhook payloads are third-party; notes are summaries of earlier outputs, which may quote the web.
+                untrusted_input=trigger == "webhook" or bool(spec.get("notes")),
                 records=[dict(s) for s in (run.steps or [])],
                 decide=decide or make_decider(user_id),
             )
@@ -219,6 +228,28 @@ async def execute_run(run_id, *, run_step=None, decide=None) -> None:
             values["steps"] = [dict(s) for s in result["steps"]]
         await db.execute(update(WorkflowRun).where(WorkflowRun.id == run_id).values(**values))
         await db.commit()
+        if result["status"] == "succeeded" and result.get("output"):
+            await remember(wf_id, run_id, spec.get("name") or "Workflow", result["output"], decide=decide or make_decider(user_id))
+
+
+async def remember(workflow_id, run_id, name: str, output: str, *, decide) -> list | None:
+    """Update the workflow's notes from a finished run when its memory is on. Never fails the run."""
+    try:
+        async with SessionLocal() as db:
+            wf = await db.get(Workflow, workflow_id)
+            if wf is None or not (wf.options or {}).get("memory"):
+                return None
+            plan = await decide(engine.notes_messages(name, list(wf.notes or []), output))
+            raw = plan.get("notes") if isinstance(plan, dict) else None
+            if not isinstance(raw, list):
+                return None
+            now = datetime.now(timezone.utc).isoformat()
+            wf.notes = [{"text": str(t)[:300], "at": now, "run_id": str(run_id)} for t in raw if str(t).strip()][: service.MAX_NOTES]
+            await db.commit()
+            return wf.notes
+    except Exception:  # noqa: BLE001
+        log.info("workflow notes not updated for %s", workflow_id, exc_info=True)
+        return None
 
 
 def start_in_background(run_id) -> None:

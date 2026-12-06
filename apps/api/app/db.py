@@ -113,6 +113,9 @@ async def _migrate() -> None:
         await conn.execute(text("ALTER TABLE model_choices ADD COLUMN IF NOT EXISTS reasoning VARCHAR(20) DEFAULT ''"))
         await conn.execute(text("ALTER TABLE model_choices ALTER COLUMN key_id DROP NOT NULL"))
         await conn.execute(text("ALTER TABLE connectors ADD COLUMN IF NOT EXISTS description TEXT DEFAULT ''"))
+        # Workflows phase 3 (docs/AGENT_BUILDER.md): options and notes kept between runs.
+        await conn.execute(text("ALTER TABLE workflows ADD COLUMN IF NOT EXISTS options JSONB DEFAULT '{}'::jsonb"))
+        await conn.execute(text("ALTER TABLE workflows ADD COLUMN IF NOT EXISTS notes JSONB DEFAULT '[]'::jsonb"))
         await conn.execute(text("ALTER TABLE inbox_items ADD COLUMN IF NOT EXISTS to_header VARCHAR(1000) DEFAULT ''"))
         await conn.execute(text("ALTER TABLE inbox_items ADD COLUMN IF NOT EXISTS cc_header VARCHAR(1000) DEFAULT ''"))
         await conn.execute(text("ALTER TABLE inbox_items ADD COLUMN IF NOT EXISTS recipient_role VARCHAR(12) DEFAULT 'to'"))

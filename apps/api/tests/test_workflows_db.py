@@ -35,6 +35,8 @@ def wired(factory, monkeypatch):  # noqa: F811
     def fake_decider(user_id):
         async def decide(messages):
             text = messages[-1]["content"]
+            if "short notebook" in messages[0]["content"]:
+                return {"notes": ["Acme price $59", "Ticket 7 handled"]}
             if "route one piece of work" in messages[0]["content"]:
                 return {"step": "s1" if "charged" in text else "s2", "reason": "fake"}
             if '"status"' in text:  # something was done already
@@ -194,3 +196,65 @@ async def test_router_and_supervisor_templates_run_through_the_routes(wired):
         # Switching a workflow's mode gives it the new mode's lead.
         sw = (await c.patch(f"/api/workflows/{sup['id']}", json={"mode": "router"})).json()
         assert sw["mode"] == "router" and sw["merge"]["name"] == "Router"
+
+
+async def test_memory_keeps_notes_between_runs_and_steps_see_them(wired):
+    factory, calls = wired
+    user, _ = await _user_with_agents(factory)
+    async with _client(factory, user) as c:
+        wf = (await c.post("/api/workflows/from-template", json={"template": "competitor_watch"})).json()
+        assert wf["options"] == {"memory": True} and wf["notes"] == []
+        await _wait(c, (await c.post(f"/api/workflows/{wf['id']}/run", json={"input": "Acme"})).json()["id"])
+        for _ in range(50):
+            got = (await c.get(f"/api/workflows/{wf['id']}")).json()
+            if got["notes"]:
+                break
+            await asyncio.sleep(0.02)
+        assert [n["text"] for n in got["notes"]] == ["Acme price $59", "Ticket 7 handled"]
+        calls.clear()
+        await _wait(c, (await c.post(f"/api/workflows/{wf['id']}/run", json={"input": "Acme"})).json()["id"])
+        assert calls and all("Acme price $59" in call["prompt"] and call["untrusted"] for call in calls)
+        # The user can edit the notes and turn memory off.
+        edited = (await c.patch(f"/api/workflows/{wf['id']}", json={"notes": ["only this"], "options": {"memory": False}})).json()
+        assert [n["text"] for n in edited["notes"]] == ["only this"] and edited["options"]["memory"] is False
+
+
+async def test_api_connections_are_private_and_never_return_the_secret(factory, monkeypatch):  # noqa: F811
+    from app.api_connections import service as api
+    from app.api_connections.routes import router as api_router
+    from app.connectors import urlsafety
+
+    async def ok(url):
+        return url
+
+    monkeypatch.setattr(urlsafety, "validate_public_url", ok)
+    owner, (chief, helper) = await _user_with_agents(factory, "Helper")
+    other, _ = await _user_with_agents(factory)
+
+    def client(user):
+        c = _client(factory, user)
+        c._transport.app.include_router(api_router, prefix="/api")
+        return c
+
+    async with client(owner) as c:
+        made = await c.post("/api/api-connections", json={"name": "Shop API", "base_url": "https://api.shop.test/v1", "auth_value": "Bearer sk-1",
+                                                          "allowed_methods": ["GET", "POST"], "agent_ids": [str(helper.id)]})
+        body = made.json()
+        assert made.status_code == 200 and body["slug"] == "shop-api" and body["has_secret"] and body["auth_header"] == "Authorization"
+        assert "sk-1" not in made.text and "auth_value" not in body
+        dup = (await c.post("/api/api-connections", json={"name": "Shop API", "base_url": "https://api.shop.test/v2"})).json()
+        assert dup["slug"] == "shop-api-2"
+        bad = await c.post("/api/api-connections", json={"name": "X", "base_url": "ftp://x"})
+        assert bad.status_code == 400
+        listed = (await c.get("/api/api-connections")).json()["connections"]
+        assert len(listed) == 2 and "sk-1" not in str(listed)
+        patched = (await c.patch(f"/api/api-connections/{body['id']}", json={"description": "orders"})).json()
+        assert patched["has_secret"]  # untouched when no new value is sent
+    async with factory() as db:
+        assert set(await api.for_agent(db, owner, helper)) == {"shop-api", "shop-api-2"}
+        assert set(await api.for_agent(db, owner, chief)) == {"shop-api-2"}  # only Helper may use the first
+        assert set(await api.for_agent(db, owner, helper, only=["shop-api"])) == {"shop-api"}
+    async with client(other) as c:
+        assert (await c.get("/api/api-connections")).json()["connections"] == []
+        assert (await c.patch(f"/api/api-connections/{body['id']}", json={"name": "mine"})).status_code == 404
+        assert (await c.delete(f"/api/api-connections/{body['id']}")).status_code == 404
