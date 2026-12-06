@@ -12,6 +12,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from tests.test_teams_db import env  # noqa: F401 - the fixture is used by name
 from tests.test_user_memory_db import _user_with_agents, factory  # noqa: F401 - the fixture is used by name
 
 URL = os.environ.get("CHECKME_TEST_DATABASE_URL", "")
@@ -353,3 +354,56 @@ async def test_runs_can_wait_for_approval_before_they_start_and_deliver_results(
         await _wait(c, manual["id"])
     async with factory() as db:
         assert await runner.fail_interrupted() >= 0
+
+
+async def test_export_import_stats_and_daily_run_budget(wired):
+    factory, calls = wired
+    user, (chief, writer) = await _user_with_agents(factory, "Writer")
+    async with _client(factory, user) as c:
+        wf = (await c.post("/api/workflows/from-template", json={"template": "vendor_followups"})).json()
+        exported = (await c.get(f"/api/workflows/{wf['id']}/export")).json()
+        assert exported["format"] == "lumio.workflow" and exported["steps"][1]["for_each"]["path"] == "overdue"
+        copy = (await c.post("/api/workflows/import", json={"workflow": exported})).json()
+        assert copy["name"] == wf["name"] and copy["id"] != wf["id"] and copy["steps"][0]["output_schema"]
+        assert (await c.post("/api/workflows/import", json={"workflow": {"format": "x"}})).status_code == 400
+        capped = (await c.patch(f"/api/workflows/{copy['id']}", json={"options": {"budget": {"runs_per_day": 1}}})).json()
+        assert capped["options"]["budget"] == {"runs_per_day": 1}
+        first = (await c.post(f"/api/workflows/{copy['id']}/run", json={"input": "x"})).json()
+        await _wait(c, first["id"])
+        second = await c.post(f"/api/workflows/{copy['id']}/run", json={"input": "x"})
+        assert second.status_code in (400, 429) and "runs for today" in second.json()["detail"]
+        stats = (await c.get("/api/workflows/stats")).json()
+        assert stats["counts"][copy["id"]] == {"succeeded": 1} and stats["counts"]["_total"]["succeeded"] >= 1
+
+
+async def test_a_workflow_shared_with_a_team_becomes_a_teammates_own_copy(env):  # noqa: F811
+    from app.models import Workflow
+    from app.workflows import service as workflows
+
+    ana, ben = env["c"]["ana"], env["c"]["ben"]
+    people = env["people"]
+    async with env["factory"]() as db:
+        user = await db.get(type(people["ana"]), people["ana"].id)
+        row, secret = await workflows.create(db, user, {
+            "name": "Ticket triage", "mode": "sequential", "trigger": {"type": "webhook"},
+            "steps": [{"name": "Classify", "instruction": "Use token ghp_abcdefghijklmnop1234 to read tickets"}],
+        })  # fmt: skip
+    team = (await ana.post("/api/teams", json={"name": "Support"})).json()["id"]
+    await ana.post(f"/api/teams/{team}/invites", json={"email": people["ben"].email, "role": "member"})
+    import re as _re
+
+    token = _re.search(r"/teams/join\?token=(\S+)", env["sent"][-1]["text"]).group(1)
+    await ben.post("/api/teams/join", json={"token": token})
+    assert (await ben.post(f"/api/teams/{team}/workflows", json={"workflow_id": str(row.id)})).status_code == 404  # not his
+    assert (await ana.post(f"/api/teams/{team}/workflows", json={"workflow_id": str(row.id)})).status_code == 200
+    shared = (await ben.get(f"/api/teams/{team}")).json()["workflows"]
+    assert shared[0]["name"] == "Ticket triage" and shared[0]["steps"] == ["Classify"] and shared[0]["shared_by"] == "Ana"
+    added = (await ben.post(f"/api/teams/{team}/workflows/{shared[0]['id']}/add")).json()
+    assert added["ok"] and added["webhook_secret"] and added["webhook_secret"] != secret
+    async with env["factory"]() as db:
+        mine = await db.get(Workflow, __import__("uuid").UUID(added["workflow_id"]))
+        assert mine.user_id == people["ben"].id and "ghp_" not in str(mine.steps) and mine.webhook_secret_hash != row.webhook_secret_hash
+    assert (await ben.delete(f"/api/teams/{team}/workflows/{shared[0]['id']}")).status_code == 403  # only Ana or an admin
+    assert (await ana.delete(f"/api/teams/{team}/workflows/{shared[0]['id']}")).status_code == 200
+    log = [a["action"] for a in (await ana.get(f"/api/teams/{team}/activity")).json()]
+    assert {"workflow_shared", "workflow_added", "workflow_unshared"} <= set(log)

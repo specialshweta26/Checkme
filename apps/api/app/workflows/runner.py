@@ -73,6 +73,19 @@ async def _hold(db, user, agent, sess, wf_name: str, step_name: str, prompt: str
     return str(job.id)
 
 
+def capped(run_step, limit: int):
+    """A workflow's budget.turns_per_run: agent turns (steps, items, retries, delegations) one run may take."""
+    used = {"n": 0}
+
+    async def run(step: dict, prompt: str, *, untrusted: bool) -> dict:
+        if used["n"] >= limit:
+            raise RuntimeError(f"This run reached its budget of {limit} agent turns, so this step didn't run.")
+        used["n"] += 1
+        return await run_step(step, prompt, untrusted=untrusted)
+
+    return run
+
+
 def make_step_runner(user_id, wf_name: str):
     """run_step for the engine. Each step gets its own database session, so parallel branches don't share one."""
 
@@ -84,6 +97,12 @@ def make_step_runner(user_id, wf_name: str):
             if user is None:
                 raise RuntimeError("User is missing.")
             agent = await _agent_for(db, user, step.get("agent_id"))
+            from app.budgets import service as budgets
+
+            if budgets.limits(agent):
+                st = await budgets.status(db, agent)
+                if st.get("over"):
+                    raise RuntimeError(budgets.over_text(agent, st) + " Raise the budget in its About panel, under Limits.")
             sess = ChatSession(
                 user_id=user.id,
                 title=f"Workflow · {wf_name} · {step.get('name') or 'Step'}"[:200],
@@ -182,9 +201,25 @@ async def active_runs(db, user_id) -> int:
 async def create_run(db, user: User, wf: Workflow, *, trigger: str, run_input: str, meta: dict | None = None) -> WorkflowRun:
     # A run that something other than the user started waits for their OK when the workflow asks for that.
     hold = trigger != "manual" and bool((wf.options or {}).get("approve_before_run"))
+    cap = int(((wf.options or {}).get("budget") or {}).get("runs_per_day") or 0)
+    if cap:
+        day = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        today = (
+            await db.execute(
+                select(func.count()).select_from(WorkflowRun).where(
+                    WorkflowRun.workflow_id == wf.id, WorkflowRun.created_at >= day,
+                    WorkflowRun.status.notin_(("declined", "expired")),
+                )
+            )
+        ).scalar() or 0  # fmt: skip
+        if today >= cap:
+            raise RunLimit(f'"{wf.name}" has used its {cap} runs for today (its budget). It can run again tomorrow (UTC).')
     if not hold and await active_runs(db, user.id) >= MAX_ACTIVE_PER_USER:
         raise RunLimit(f"{MAX_ACTIVE_PER_USER} workflow runs are already going. Try again when one finishes.")
     spec = {"name": wf.name, "mode": wf.mode, "steps": wf.steps, "merge": wf.merge}
+    turns = int(((wf.options or {}).get("budget") or {}).get("turns_per_run") or 0)
+    if turns:
+        spec["turns_per_run"] = turns
     if (wf.options or {}).get("memory") and wf.notes:
         spec["notes"] = list(wf.notes)
     run = WorkflowRun(
@@ -220,11 +255,14 @@ async def execute_run(run_id, *, run_step=None, decide=None) -> None:
             await db.execute(update(WorkflowRun).where(WorkflowRun.id == run_id).values(steps=[dict(s) for s in steps]))
             await db.commit()
 
+        step_runner = run_step or make_step_runner(user_id, spec.get("name") or "Workflow")
+        if spec.get("turns_per_run"):
+            step_runner = capped(step_runner, int(spec["turns_per_run"]))
         try:
             result = await engine.execute(
                 spec,
                 run_input,
-                run_step=run_step or make_step_runner(user_id, spec.get("name") or "Workflow"),
+                run_step=step_runner,
                 on_change=on_change,
                 # Webhook payloads are third-party; notes are summaries of earlier outputs, which may quote the web.
                 untrusted_input=trigger in service.UNTRUSTED_TRIGGERS or bool(spec.get("notes")),

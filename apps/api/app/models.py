@@ -203,6 +203,22 @@ class TeamInvite(Base):
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class TeamWorkflow(Base):
+    """A workflow shared with a team as portable JSON (app/workflows/portable.py): no secrets, run history or the
+    sharer's ids. Teammates add their own copy, which runs with their own agents and connectors."""
+
+    __tablename__ = "team_workflows"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    team_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("teams.id", ondelete="CASCADE"), index=True)
+    shared_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    source_workflow_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    name: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str] = mapped_column(Text, default="")
+    mode: Mapped[str] = mapped_column(String(20), default="sequential")
+    spec: Mapped[dict] = mapped_column(JSONB, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class TeamSkill(Base):
     """A copy of a member's skill shared with the team: its steps and instructions, never its screenshots, narration
     or anything typed that looked like a secret. Teammates add their own copy to use it."""

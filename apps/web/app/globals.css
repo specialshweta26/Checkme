@@ -5298,3 +5298,8 @@ button.wf-card:hover { border-color: var(--line-strong); background: var(--lift)
 .wf-tag { font-size: var(--text-xs); padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--muted); }
 .wf-items { list-style: none; margin: var(--space-1) 0; padding: 0; display: grid; gap: 4px; }
 .wf-items summary { cursor: pointer; font-size: var(--text-sm); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+
+/* Sharing, budgets and counts (docs/AGENT_BUILDER.md phase 6) */
+.wf-counts { font-size: var(--text-xs); }
+.wf-menu { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.wf-summary { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-2); text-decoration: none; color: inherit; }

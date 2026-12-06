@@ -25,7 +25,7 @@ from app.admin import audit
 from app.config import get_settings
 from app.db import get_db
 from app.deps import current_user
-from app.models import AgentSkill, AuditEvent, Team, TeamInvite, TeamMember, TeamSkill, User
+from app.models import AgentSkill, AuditEvent, Team, TeamInvite, TeamMember, TeamSkill, TeamWorkflow, User, Workflow
 
 router = APIRouter(prefix="/teams", tags=["teams"])
 
@@ -94,6 +94,7 @@ async def team_detail(team_id: uuid.UUID, user: User = Depends(current_user), db
                                 .where(TeamMember.team_id == team.id).order_by(TeamMember.joined_at))).all()  # fmt: skip
     skills = (await db.execute(select(TeamSkill).where(TeamSkill.team_id == team.id).order_by(TeamSkill.created_at.desc()))).scalars().all()
     names = {u.id: (u.display_name or u.email) for _, u in members}
+    flows = (await db.execute(select(TeamWorkflow).where(TeamWorkflow.team_id == team.id).order_by(TeamWorkflow.created_at.desc()))).scalars().all()
     out = {
         "id": str(team.id), "name": team.name, "role": me.role,
         "members": [{"user_id": str(u.id), "name": u.display_name, "email": u.email, "role": m.role,
@@ -101,6 +102,10 @@ async def team_detail(team_id: uuid.UUID, user: User = Depends(current_user), db
         "skills": [{"id": str(s.id), "name": s.name, "kind": s.kind, "description": s.description,
                     "steps": len(s.steps or []), "shared_by": names.get(s.shared_by, "a former member"),
                     "mine": s.shared_by == user.id, "created_at": s.created_at.isoformat()} for s in skills],
+        "workflows": [{"id": str(w.id), "name": w.name, "description": w.description, "mode": w.mode,
+                       "steps": [s.get("name") or "Step" for s in (w.spec or {}).get("steps") or []],
+                       "shared_by": names.get(w.shared_by, "a former member"), "mine": w.shared_by == user.id,
+                       "created_at": w.created_at.isoformat()} for w in flows],
         "invites": [],
     }  # fmt: skip
     if RANK[me.role] >= RANK["admin"]:
@@ -330,6 +335,72 @@ async def add_skill(team_id: uuid.UUID, shared_id: uuid.UUID, body: AddIn, reque
     _log(db, "skill_added", team, user, row.name, request)
     await db.commit()
     return {"ok": True, "skill_id": str(mine.id)}
+
+
+class ShareWorkflowIn(BaseModel):
+    workflow_id: uuid.UUID
+
+
+@router.post("/{team_id}/workflows")
+async def share_workflow(team_id: uuid.UUID, body: ShareWorkflowIn, request: Request, user: User = Depends(current_user),
+                         db: AsyncSession = Depends(get_db)):  # fmt: skip
+    """Share a copy of one of your workflows (docs/AGENT_BUILDER.md phase 6): portable JSON, no secrets."""
+    from app.models import WorkspaceAgent
+    from app.workflows import portable
+
+    team, _ = await _membership(db, team_id, user, "member")
+    src = await db.get(Workflow, body.workflow_id)
+    if src is None or src.user_id != user.id:
+        raise HTTPException(404, "No such workflow.")
+    agents = list((await db.execute(select(WorkspaceAgent).where(WorkspaceAgent.user_id == user.id))).scalars())
+    spec = portable.export_spec(src, agents)
+    copy = TeamWorkflow(team_id=team.id, shared_by=user.id, source_workflow_id=src.id, name=src.name,
+                        description=src.description or "", mode=src.mode, spec=spec)  # fmt: skip
+    db.add(copy)
+    _log(db, "workflow_shared", team, user, src.name, request)
+    await db.commit()
+    return {"ok": True, "id": str(copy.id)}
+
+
+@router.delete("/{team_id}/workflows/{shared_id}")
+async def unshare_workflow(team_id: uuid.UUID, shared_id: uuid.UUID, request: Request, user: User = Depends(current_user),
+                           db: AsyncSession = Depends(get_db)):  # fmt: skip
+    team, me = await _membership(db, team_id, user)
+    row = await db.get(TeamWorkflow, shared_id)
+    if row is None or row.team_id != team.id:
+        raise HTTPException(404, "No such shared workflow.")
+    if row.shared_by != user.id and RANK[me.role] < RANK["admin"]:
+        raise HTTPException(403, "Only whoever shared it, or an admin, can remove it.")
+    _log(db, "workflow_unshared", team, user, row.name, request)
+    await db.delete(row)
+    await db.commit()
+    return {"ok": True}
+
+
+@router.post("/{team_id}/workflows/{shared_id}/add")
+async def add_workflow(team_id: uuid.UUID, shared_id: uuid.UUID, request: Request, user: User = Depends(current_user),
+                       db: AsyncSession = Depends(get_db)):  # fmt: skip
+    """Add your own copy of a shared workflow. It runs with your agents and connectors; webhook secrets are new."""
+    from app.models import WorkspaceAgent
+    from app.workflows import portable
+    from app.workflows import service as workflows
+
+    team, _ = await _membership(db, team_id, user)
+    row = await db.get(TeamWorkflow, shared_id)
+    if row is None or row.team_id != team.id:
+        raise HTTPException(404, "No such shared workflow.")
+    agents = list((await db.execute(select(WorkspaceAgent).where(WorkspaceAgent.user_id == user.id))).scalars())
+    try:
+        data = portable.import_body(row.spec, agents)
+        mine, secret = await workflows.create(db, user, data)
+    except (ValueError, workflows.WorkflowError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    _log(db, "workflow_added", team, user, row.name, request)
+    await db.commit()
+    out = {"ok": True, "workflow_id": str(mine.id)}
+    if secret:
+        out["webhook_secret"] = secret
+    return out
 
 
 @router.get("/{team_id}/activity")

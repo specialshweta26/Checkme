@@ -79,6 +79,11 @@ Step-by-step instructions for users are in [WORKFLOWS_GUIDE.md](WORKFLOWS_GUIDE.
 | POST | `/api/workflows/{id}/run` | start a run (`{"input": "…"}`), returns the run at once |
 | GET | `/api/workflows/{id}/runs` | run history |
 | GET | `/api/workflows/runs/{run_id}` | one run with each step's output |
+| GET | `/api/workflows/stats?days=7` | run counts per workflow and status |
+| GET | `/api/workflows/{id}/export` | portable JSON |
+| POST | `/api/workflows/import` | create from exported JSON (`{"workflow": {…}}`) |
+| POST / DELETE | `/api/teams/{team}/workflows[/{shared}]` | share a copy with a team, or remove it |
+| POST | `/api/teams/{team}/workflows/{shared}/add` | add your own copy of a shared workflow |
 | POST | `/api/workflows/runs/{run_id}/decision` | approve or decline a run waiting to start (`{"approve": true}`) |
 | GET / POST / PATCH / DELETE | `/api/api-connections[/{id}]` | saved HTTP APIs; `POST /{id}/test` tries a GET |
 | POST | `/api/workflow-hooks/{id}` | webhook trigger (no session, needs the secret) |
@@ -190,11 +195,41 @@ created as `awaiting_approval` and doesn't count toward the 3 active runs. In ru
 run** or **Decline** (`POST /api/workflows/runs/{id}/decision`). Unanswered runs expire after 3 days. Runs the user
 starts with Run now never wait.
 
+## Sharing, export and import
+
+- **Export** (`GET /api/workflows/{id}/export`, the editor's **Export** button) gives portable JSON
+  (`"format": "lumio.workflow", "version": 1`, `app/workflows/portable.py`): the name, mode, steps (role, instruction,
+  condition, schema, loop, retry), the lead step, the trigger's settings and the memory, approval and budget options.
+- **What an export leaves out:**
+  - Secrets: webhook and delivery secrets, Slack URLs, and tokens in instructions that look like keys or passwords
+    (masked).
+  - The account's ids: agents travel by name, a step's chosen connectors and skills are dropped, and API connections
+    travel by slug.
+  - Run history and notes.
+- **Import** (`POST /api/workflows/import`, the **Import** button) creates a new workflow. Agents are matched by name,
+  otherwise the Chief runs the step. A webhook trigger gets a new secret.
+- **Teams** (`team_workflows` table): a member shares a copy (`POST /api/teams/{id}/workflows`). Teammates see it on
+  the Teams page and **Add to my workflows**, which imports it as their own, running with their agents and
+  connectors. Whoever shared it, or an admin, can remove it. Sharing, adding and removing are in the team's
+  activity log.
+
+## Budgets and counts
+
+- `options.budget.runs_per_day` caps the runs a workflow starts per UTC day (declined and expired runs don't count).
+  A run past the cap is refused with a clear message.
+- `options.budget.turns_per_run` caps agent turns in one run, counting steps, items, retries and delegations. Steps
+  past it fail and say so.
+- Agent budgets (`app/budgets`: daily or monthly dollars, daily tokens) apply to each step. A step whose agent is
+  over its budget fails with the reason instead of running.
+- `GET /api/workflows/stats?days=7` counts runs per workflow and status. The Workflows cards show the last 7 days,
+  and the Routines page shows the period's workflow totals.
+
 ## Where the code is
 
 | Piece | Where |
 | --- | --- |
 | Delivery | `apps/api/app/workflows/deliver.py` |
+| Export, import, team copies | `apps/api/app/workflows/portable.py`, `apps/api/app/teams/routes.py` |
 | Tables `workflows`, `workflow_runs` | `apps/api/app/models.py` (`Workflow`, `WorkflowRun`) |
 | Validation, schedules, CRUD | `apps/api/app/workflows/service.py` |
 | Engine (all modes) | `apps/api/app/workflows/engine.py` |
@@ -240,8 +275,4 @@ Run history showed every step's status, time, output and a link to its conversat
 4. **Done: conditions and data passing** (see *Conditions, structured output, loops and retries* below).
 5. **Done: more triggers and outputs** (see *Mail, meeting and page triggers*, *Delivering results* and *Approval
    before a run* below).
-6. **Sharing and operations.**
-   - Share workflows through Teams, as skills are shared.
-   - Workflow-level budgets (`app/budgets`).
-   - Success and failure counts on the Routines dashboard.
-   - Export and import as JSON.
+6. **Done: sharing and operations** (see *Sharing, export and import* and *Budgets and counts* below).

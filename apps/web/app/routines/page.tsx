@@ -195,6 +195,8 @@ export default function RoutinesPage() {
 
           {error ? <p className="err">{error}</p> : null}
 
+          <WorkflowSummary days={days} />
+
           <section className="routine-tiles" aria-label="How runs went">
             {tiles.map((t) =>
               t.onClick ? (
@@ -327,5 +329,30 @@ export default function RoutinesPage() {
         </div>
       </div>
     </AppShell>
+  );
+}
+
+
+/** Workflow runs in the same period (docs/AGENT_BUILDER.md phase 6), linking to the Workflows page. */
+function WorkflowSummary({ days }: { days: number }) {
+  const [total, setTotal] = useState<Record<string, number> | null>(null);
+  useEffect(() => {
+    fetch(`/api/workflows/stats?days=${days}`, { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => setTotal(d ? d.counts?._total || {} : null))
+      .catch(() => setTotal(null));
+  }, [days]);
+  if (!total) return null;
+  const runs = Object.values(total).reduce((a, b) => a + b, 0);
+  if (!runs) return null;
+  const waiting = (total.needs_approval || 0) + (total.awaiting_approval || 0);
+  return (
+    <a className="task-card wf-summary" href="/workflows">
+      <strong>Workflows</strong>
+      <span className="muted">
+        {runs} run{runs === 1 ? "" : "s"} in the last {days} days: {total.succeeded || 0} done · {total.failed || 0} failed
+        {waiting ? ` · ${waiting} waiting for you` : ""}
+      </span>
+    </a>
   );
 }

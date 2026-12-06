@@ -31,6 +31,7 @@ class WorkflowIn(BaseModel):
     merge: dict | None = None
     trigger: dict | None = None
     enabled: bool = True
+    options: dict | None = None
 
 
 class FromTemplateIn(BaseModel):
@@ -88,6 +89,32 @@ async def create_from_template(body: FromTemplateIn, user: User = Depends(curren
     except service.WorkflowError as exc:
         raise _bad(exc) from exc
     return _with_secret(service.serialize(row), secret)
+
+
+@router.get("/stats")
+async def workflow_stats(days: int = 7, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Run counts per workflow and status for the dashboard (succeeded, failed, needs_approval, …)."""
+    return {"days": max(1, min(days, 90)), "counts": await service.run_counts(db, user, days)}
+
+
+@router.post("/import")
+async def import_workflow(body: dict = Body(...), user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Create a workflow from exported JSON ({"workflow": <export>})."""
+    from app.workflows import portable
+
+    agents = await _agents(db, user)
+    try:
+        data = portable.import_body(body.get("workflow"), agents)
+        row, secret = await service.create(db, user, data)
+    except (ValueError, service.WorkflowError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return _with_secret(service.serialize(row, service._tz(user)), secret)
+
+
+async def _agents(db: AsyncSession, user: User) -> list:
+    from app.models import WorkspaceAgent
+
+    return list((await db.execute(select(WorkspaceAgent).where(WorkspaceAgent.user_id == user.id))).scalars())
 
 
 @router.post("/runs/{run_id}/decision")
@@ -151,6 +178,18 @@ async def delete_workflow(wf_id: str, user: User = Depends(current_user), db: As
         raise _bad(exc) from exc
     await service.delete_workflow(db, row)
     return {"ok": True}
+
+
+@router.get("/{wf_id}/export")
+async def export_workflow(wf_id: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """The workflow as portable JSON, without secrets, run history or this account's ids."""
+    from app.workflows import portable
+
+    try:
+        row = await service.get_owned(db, user, wf_id)
+    except LookupError as exc:
+        raise _bad(exc) from exc
+    return portable.export_spec(row, await _agents(db, user))
 
 
 @router.post("/{wf_id}/webhook-secret")

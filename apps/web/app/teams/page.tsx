@@ -11,7 +11,8 @@ type Role = "owner" | "admin" | "member" | "viewer";
 type Member = { user_id: string; name: string; email: string; role: Role };
 type Shared = { id: string; name: string; kind: string; description: string; steps: number; shared_by: string; mine: boolean };
 type Invite = { id: string; email: string; role: Role; expired: boolean };
-type Detail = { id: string; name: string; role: Role; members: Member[]; skills: Shared[]; invites: Invite[] };
+type SharedFlow = { id: string; name: string; description: string; mode: string; steps: string[]; shared_by: string; mine: boolean };
+type Detail = { id: string; name: string; role: Role; members: Member[]; skills: Shared[]; workflows?: SharedFlow[]; invites: Invite[] };
 type MySkill = { id: string; name: string; status: string; source?: { team?: string } };
 
 const RANK: Record<Role, number> = { viewer: 0, member: 1, admin: 2, owner: 3 };
@@ -254,6 +255,8 @@ export default function TeamsPage() {
                 ) : null}
               </div>
 
+              <TeamWorkflows team={team} canShare={mine >= RANK.member} canRemoveAny={mine >= RANK.admin} done={done} />
+
               {mine >= RANK.admin ? (
                 <div className="task-card">
                   <div className="task-main">
@@ -285,5 +288,87 @@ export default function TeamsPage() {
         </div>
       </div>
     </AppShell>
+  );
+}
+
+
+/** Workflows shared with the team (docs/AGENT_BUILDER.md phase 6). A copy has no secrets or run history. */
+function TeamWorkflows({
+  team,
+  canShare,
+  canRemoveAny,
+  done,
+}: {
+  team: Detail;
+  canShare: boolean;
+  canRemoveAny: boolean;
+  done: (r: { ok: boolean; data: any }, ok: string, bad: string) => boolean;
+}) {
+  const [mine, setMine] = useState<{ id: string; name: string }[]>([]);
+  const [pick, setPick] = useState("");
+  useEffect(() => {
+    if (canShare) call("/api/workflows").then((r) => (r.ok ? setMine((r.data.workflows || []).map((w: any) => ({ id: w.id, name: w.name }))) : undefined));
+  }, [canShare]);
+  const flows = team.workflows || [];
+  return (
+    <div className="task-card stack">
+      <strong>Shared workflows</strong>
+      <span className="muted">Add one to your own workflows to use it with your agents and connectors. Shared copies never include secrets, run history or notes.</span>
+      <ul className="admin-list">
+        {flows.map((w) => (
+          <li key={w.id}>
+            <span>
+              {w.name} <span className="faint">· {w.steps.join(" → ")} · shared by {w.mine ? "you" : w.shared_by}</span>
+            </span>
+            <span className="row">
+              <button
+                className="btn secondary small"
+                onClick={async () => {
+                  const r = await call(`/api/teams/${team.id}/workflows/${w.id}/add`, "POST", {});
+                  if (done(r, `Added “${w.name}” to your workflows.`, "Couldn't add it.") && r.data?.workflow_id) {
+                    if (r.data.webhook_secret) {
+                      try {
+                        sessionStorage.setItem(`wf-secret-${r.data.workflow_id}`, r.data.webhook_secret);
+                      } catch {
+                        /* the secret can be made again on the workflow */
+                      }
+                    }
+                  }
+                }}
+              >
+                Add to my workflows
+              </button>
+              {w.mine || canRemoveAny ? (
+                <button className="btn danger small" onClick={async () => done(await call(`/api/teams/${team.id}/workflows/${w.id}`, "DELETE"), "Removed from the team.", "Couldn't remove it.")}>
+                  Remove
+                </button>
+              ) : null}
+            </span>
+          </li>
+        ))}
+        {!flows.length ? <li className="faint">Nothing shared yet.</li> : null}
+      </ul>
+      {canShare && mine.length ? (
+        <div className="row wrap">
+          <select className="field" value={pick} onChange={(e) => setPick(e.target.value)}>
+            <option value="">Share one of your workflows…</option>
+            {mine.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}
+              </option>
+            ))}
+          </select>
+          <button
+            className="btn"
+            disabled={!pick}
+            onClick={async () => {
+              if (done(await call(`/api/teams/${team.id}/workflows`, "POST", { workflow_id: pick }), "Shared with the team.", "Couldn't share it.")) setPick("");
+            }}
+          >
+            Share
+          </button>
+        </div>
+      ) : null}
+    </div>
   );
 }
