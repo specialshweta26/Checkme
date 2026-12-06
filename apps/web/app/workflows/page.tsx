@@ -61,6 +61,7 @@ const STATUS_LABEL: Record<string, string> = {
   queued: "Queued",
   pending: "Waiting",
   running: "Running",
+  retrying: "Retrying",
   succeeded: "Done",
   failed: "Failed",
   skipped: "Skipped",
@@ -830,6 +831,14 @@ function FlowCanvas({
           )}
         </span>
         <span className="wf-node-text">{s.instruction ? s.instruction.slice(0, 110) + (s.instruction.length > 110 ? "…" : "") : <em>Add an instruction</em>}</span>
+        {s.condition || s.for_each || s.output_schema || s.retry ? (
+          <span className="wf-node-tags">
+            {s.condition ? <span className="wf-tag">if</span> : null}
+            {s.for_each ? <span className="wf-tag">for each</span> : null}
+            {s.output_schema ? <span className="wf-tag">JSON</span> : null}
+            {s.retry ? <span className="wf-tag">retry ×{s.retry.attempts}</span> : null}
+          </span>
+        ) : null}
       </button>
     );
   };
@@ -981,6 +990,7 @@ function StepForm({
         />
       </label>
       {lead === "router" ? null : <ScopeEditor scope={step.scope} agentId={step.agent_id || chiefId} onChange={(scope) => onChange({ scope })} />}
+      {lead ? null : <AdvancedEditor step={step} first={index === 0} onChange={onChange} />}
     </div>
   );
 }
@@ -1116,6 +1126,43 @@ function RunItem({
                     </div>
                   ) : null}
                   {s.task ? <p className="wf-task">“{s.task}”</p> : null}
+                  {s.skip_reason ? <p className="faint">{s.skip_reason}</p> : null}
+                  {s.condition_result && s.condition_result.ran ? <p className="faint">Condition met: {s.condition_result.reason}</p> : null}
+                  {s.attempts && s.attempts > 1 ? <p className="faint">Took {s.attempts} attempts.</p> : null}
+                  {s.items && s.items.length ? (
+                    <ul className="wf-items">
+                      {s.items.map((it) => (
+                        <li key={it.id}>
+                          <details>
+                            <summary>
+                              <StatusBadge status={it.status} /> {it.name}
+                              {it.duration_ms != null ? <span className="faint"> · {secs(it.duration_ms)}</span> : null}
+                              {it.session_id ? (
+                                <>
+                                  {" · "}
+                                  <a className="link-btn" href={chatHref({ agent: it.agent_id || a?.id, conversation: it.session_id })}>
+                                    Open conversation
+                                  </a>
+                                </>
+                              ) : null}
+                            </summary>
+                            {it.error ? <p className="err">{it.error}</p> : null}
+                            {open && full && it.output ? (
+                              <div className="wf-output">
+                                <Markdown text={it.output} />
+                              </div>
+                            ) : null}
+                          </details>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  {open && full && s.data !== undefined && s.data !== null && !(s.items && s.items.length) ? (
+                    <details className="wf-run-input">
+                      <summary>Structured output (JSON)</summary>
+                      <pre>{JSON.stringify(s.data, null, 2)}</pre>
+                    </details>
+                  ) : null}
                   {s.decisions && s.decisions.length ? (
                     <ol className="wf-decisions">
                       {s.decisions.map((d) => (
@@ -1129,11 +1176,11 @@ function RunItem({
                   ) : null}
                   {s.error ? <p className="err">{s.error}</p> : null}
                   {s.status === "needs_approval" ? <p className="muted">An action is waiting for your approval in this step's conversation.</p> : null}
-                  {open && full && s.output ? (
+                  {open && full && s.output && !(s.items && s.items.length) ? (
                     <div className="wf-output">
                       <Markdown text={s.output} />
                     </div>
-                  ) : s.status === "running" ? (
+                  ) : s.status === "running" || s.status === "retrying" ? (
                     <p className="faint">Working…</p>
                   ) : null}
                 </li>
@@ -1213,6 +1260,145 @@ function ScopeEditor({ scope, agentId, onChange }: { scope?: StepScope; agentId:
           })}
         </div>
       )}
+    </div>
+  );
+}
+
+
+/** Conditions, structured output, loops and retries for one step (phase 4). */
+function AdvancedEditor({ step, first, onChange }: { step: WorkflowStep; first: boolean; onChange: (p: Partial<WorkflowStep>) => void }) {
+  const [open, setOpen] = useState(!!(step.condition || step.for_each || step.output_schema || step.retry));
+  const [schemaText, setSchemaText] = useState(step.output_schema ? JSON.stringify(step.output_schema, null, 2) : "");
+  const [schemaError, setSchemaError] = useState("");
+  const cond = step.condition || null;
+  const fe = step.for_each || null;
+  const against = first ? "the run's input" : "the previous step's output";
+  if (!open) {
+    return (
+      <div className="wf-field">
+        <span>Advanced</span>
+        <div>
+          <button type="button" className="link-btn" onClick={() => setOpen(true)}>
+            Condition, JSON output, loop or retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="wf-field">
+      <span>Advanced</span>
+      <div className="wf-scope">
+        <div className="wf-scope-group">
+          <strong>Run this step only if</strong>
+          <div className="wf-form-grid">
+            <Select
+              label="Condition"
+              value={cond?.type || "always"}
+              onChange={(v) => onChange({ condition: v === "always" ? null : { type: v as any, value: cond?.value || "", path: cond?.path, op: cond?.op || "not_empty" } })}
+              options={[
+                { value: "always", label: "Always run" },
+                { value: "contains", label: `Text: ${against} contains…` },
+                { value: "not_contains", label: `Text: ${against} doesn't contain…` },
+                { value: "field", label: `Field: a JSON field in ${against}…` },
+                { value: "judge", label: "Judged: a quick model check of a question" },
+              ]}
+            />
+            {cond && cond.type === "field" ? (
+              <>
+                <input aria-label="Field path" placeholder="field, e.g. overdue or totals.count" value={cond.path || ""} onChange={(e) => onChange({ condition: { ...cond, path: e.target.value } })} />
+                <Select
+                  label="Operator"
+                  value={cond.op || "not_empty"}
+                  onChange={(v) => onChange({ condition: { ...cond, op: v } })}
+                  options={["not_empty", "empty", "exists", "==", "!=", ">", ">=", "<", "<="].map((o) => ({ value: o, label: o.replace("_", " ") }))}
+                />
+                {["exists", "empty", "not_empty"].includes(cond.op || "") ? null : (
+                  <input aria-label="Value" placeholder="value" value={cond.value || ""} onChange={(e) => onChange({ condition: { ...cond, value: e.target.value } })} />
+                )}
+              </>
+            ) : cond ? (
+              <input
+                aria-label="Condition text"
+                placeholder={cond.type === "judge" ? "e.g. Did it find any overdue invoices?" : "text to look for"}
+                value={cond.value || ""}
+                onChange={(e) => onChange({ condition: { ...cond, value: e.target.value } })}
+              />
+            ) : null}
+          </div>
+        </div>
+
+        <div className="wf-scope-group">
+          <label className="wf-check">
+            <input
+              type="checkbox"
+              checked={!!fe}
+              onChange={(e) => onChange({ for_each: e.target.checked ? { from: first ? "input" : "previous", path: "", max: 20, concurrency: 3 } : null })}
+            />
+            <strong>Run once per item</strong> (up to 20, a few at a time)
+          </label>
+          {fe ? (
+            <div className="wf-form-grid">
+              <Select
+                label="Items from"
+                value={fe.from}
+                onChange={(v) => onChange({ for_each: { ...fe, from: v as any } })}
+                options={[
+                  ...(first ? [] : [{ value: "previous", label: "the previous step's output" }]),
+                  { value: "input", label: "the run's input" },
+                ]}
+              />
+              <input
+                aria-label="List path"
+                placeholder="JSON list path, e.g. overdue (empty: one item per line)"
+                value={fe.path || ""}
+                onChange={(e) => onChange({ for_each: { ...fe, path: e.target.value } })}
+              />
+            </div>
+          ) : null}
+        </div>
+
+        <div className="wf-scope-group">
+          <strong>Structured output (JSON Schema)</strong>
+          <textarea
+            rows={4}
+            aria-label="Output JSON Schema"
+            placeholder={'{"type": "object", "required": ["overdue"], "properties": {"overdue": {"type": "array"}}}'}
+            value={schemaText}
+            onChange={(e) => setSchemaText(e.target.value)}
+            onBlur={() => {
+              const t = schemaText.trim();
+              if (!t) {
+                setSchemaError("");
+                onChange({ output_schema: null });
+                return;
+              }
+              try {
+                const parsed = JSON.parse(t);
+                if (!parsed || typeof parsed !== "object" || !parsed.type) throw new Error('It needs a "type", such as "object".');
+                setSchemaError("");
+                onChange({ output_schema: parsed });
+              } catch (err: any) {
+                setSchemaError(err?.message || "That isn't valid JSON.");
+              }
+            }}
+          />
+          {schemaError ? <p className="err">{schemaError}</p> : <span className="faint">The step must reply with matching JSON; the next step gets the JSON.</span>}
+        </div>
+
+        <div className="wf-scope-group">
+          <Select
+            label="Retry"
+            value={String(step.retry?.attempts || 1)}
+            onChange={(v) => onChange({ retry: Number(v) > 1 ? { attempts: Number(v), backoff_s: step.retry?.backoff_s || 5 } : null })}
+            options={[
+              { value: "1", label: "Don't retry" },
+              { value: "2", label: "Try up to 2 times" },
+              { value: "3", label: "Try up to 3 times" },
+            ]}
+          />
+        </div>
+      </div>
     </div>
   );
 }

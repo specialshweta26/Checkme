@@ -96,11 +96,24 @@ def make_step_runner(user_id, wf_name: str):
             from app.workflows.scope import STEP_SCOPE
 
             scope_token = STEP_SCOPE.set(dict(step.get("scope") or {}) or None)
+            # Plain values: after a rollback the ORM objects can't be read without a query.
+            sess_id, sess_title, agent_id, uid = sess.id, sess.title, agent.id, user.id
             try:
                 result = await run_deep_agent(
                     db, user, sess.id, request_id, [], prompt,
                     auto_confirm=True, workspace_agent=agent, untrusted_input=untrusted,
                 )  # fmt: skip
+            except Exception as exc:  # noqa: BLE001 - keep the conversation so run history can link to it
+                await db.rollback()
+                why = (str(exc) or type(exc).__name__)[:800]
+                async with SessionLocal() as keep:
+                    keep.add(ChatSession(id=sess_id, user_id=uid, title=sess_title, state={"workflow": True}, agent_id=agent_id))
+                    await keep.flush()
+                    keep.add(ChatMessage(session_id=sess_id, user_id=uid, role="user", content=prompt, request_id=request_id))
+                    keep.add(ChatMessage(session_id=sess_id, user_id=uid, role="assistant", content=f"This workflow step failed: {why}",
+                                         request_id=request_id, meta={"workflow": True, "error": True}))  # fmt: skip
+                    await keep.commit()
+                raise engine.StepFailed(why, str(sess_id)) from exc
             finally:
                 STEP_SCOPE.reset(scope_token)
             text = (result.get("text") or "").strip() or "Done."

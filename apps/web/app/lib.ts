@@ -1088,19 +1088,37 @@ export async function approveChatApproval(item: ApprovalItem) {
 
 export type WorkflowMode = "single" | "sequential" | "parallel" | "router" | "supervisor";
 export type StepScope = { connectors?: string[]; skills?: string[]; apis?: string[] };
-export type WorkflowStep = { id?: string; name: string; agent_id?: string | null; role?: string; instruction: string; scope?: StepScope };
+export type StepCondition = { type: "contains" | "not_contains" | "field" | "judge"; value?: string; path?: string; op?: string };
+export type StepForEach = { from: "previous" | "input"; path?: string; max?: number; concurrency?: number };
+export type WorkflowStep = {
+  id?: string;
+  name: string;
+  agent_id?: string | null;
+  role?: string;
+  instruction: string;
+  scope?: StepScope;
+  condition?: StepCondition | null;
+  output_schema?: Record<string, any> | null;
+  for_each?: StepForEach | null;
+  retry?: { attempts: number; backoff_s?: number } | null;
+};
 export type WorkflowNote = { text: string; at?: string; run_id?: string | null };
 export type WorkflowSchedule = { kind: "interval" | "daily" | "weekdays" | "weekly"; at?: string; weekday?: number; every_minutes?: number };
 export type WorkflowTrigger = { type: "manual" | "schedule" | "webhook"; schedule?: WorkflowSchedule };
 export type StepRecord = {
   id: string;
   name: string;
-  kind: "step" | "merge" | "router" | "supervisor" | "delegation";
+  kind: "step" | "merge" | "router" | "supervisor" | "delegation" | "item";
+  items?: StepRecord[];
+  data?: any;
+  attempts?: number;
+  skip_reason?: string;
+  condition_result?: { ran: boolean; reason: string };
   agent_id?: string | null;
   task?: string;
   decision?: { step: string; reason: string };
   decisions?: { round: number; action: "delegate" | "finish"; reason: string; tasks?: { worker: string; task: string }[] }[];
-  status: "pending" | "running" | "succeeded" | "failed" | "skipped" | "needs_approval";
+  status: "pending" | "running" | "retrying" | "succeeded" | "failed" | "skipped" | "needs_approval";
   input?: string;
   output?: string;
   error?: string;

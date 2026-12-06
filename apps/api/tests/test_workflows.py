@@ -341,3 +341,164 @@ def test_scope_options_and_notes_validation():
     assert [n["text"] for n in out["notes"]] == ["a", "b"]
     assert len(service.clean_notes(["n"] * 40)) == service.MAX_NOTES
     assert templates.get_template("competitor_watch")["options"] == {"memory": True}
+
+
+# ---------------------------------------------------------------- phase 4: conditions, structured output, loops, retries
+
+
+class Scripted(Recorder):
+    """Replies per step name from a list (one entry per call); an Exception entry is raised."""
+
+    def __init__(self, replies, **kw):
+        super().__init__(**kw)
+        self.replies = {k: list(v) for k, v in replies.items()}
+
+    async def run_step(self, step, prompt, *, untrusted):
+        self.calls.append((step["name"], prompt, untrusted))
+        self.running += 1
+        self.peak = max(self.peak, self.running)
+        try:
+            await asyncio.sleep(self.delay)
+            queue = self.replies.get(step["name"]) or [f"OUT[{step['name']}]"]
+            reply = queue.pop(0) if len(queue) > 1 else queue[0]
+            if isinstance(reply, Exception):
+                raise reply
+            return {"text": reply, "used_tools": [], "pending": False, "session_id": f"sess-{step['name']}"}
+        finally:
+            self.running -= 1
+
+
+@pytest.fixture(autouse=True)
+def _no_wait(monkeypatch):
+    async def instant(_s):
+        return None
+
+    monkeypatch.setattr(engine, "_sleep", instant)
+
+
+def test_json_helpers():
+    assert engine.parse_json('{"a": 1}') == {"a": 1}
+    assert engine.parse_json('Here:\n```json\n[1, 2]\n```') == [1, 2]
+    assert engine.parse_json('The result is {"ok": true} as asked') == {"ok": True}
+    assert engine.parse_json("no json") is None
+    schema = {"type": "object", "required": ["rows"], "properties": {"rows": {"type": "array", "items": {"type": "object", "required": ["id"], "properties": {"id": {"type": "integer"}}}}}}
+    assert engine.check_schema({"rows": [{"id": 1}]}, schema) == []
+    assert engine.check_schema({"rows": [{"id": "x"}, {}]}, schema) == ["$.rows[0].id should be integer", "$.rows[1].id is missing"]
+    assert engine.check_schema(True, {"type": "number"}) == ["$ should be number"]
+    assert engine.get_path({"a": {"b": [{"c": 5}]}}, "a.b[0].c") == 5 and engine.get_path({"a": 1}, "a.x") is None
+
+
+async def test_structured_output_is_checked_retried_and_passed_on_as_json():
+    rec = Scripted({"Extract": ["sorry, no json", '{"overdue": [{"vendor": "Acme"}]}'], "Use": ["done"]})
+    steps = _steps("Extract", "Use")
+    steps[0]["output_schema"] = {"type": "object", "required": ["overdue"]}
+    steps[0]["retry"] = {"attempts": 2, "backoff_s": 1}
+    res = await engine.execute({"name": "W", "mode": "sequential", "steps": steps}, "x", run_step=rec.run_step, on_change=rec.on_change)
+    assert res["status"] == "succeeded"
+    first = res["steps"][0]
+    assert first["attempts"] == 2 and first["data"] == {"overdue": [{"vendor": "Acme"}]}
+    assert "Reply with JSON only" in rec.calls[0][1] and "didn't match the JSON Schema" in rec.calls[1][1]
+    assert '"vendor": "Acme"' in rec.calls[2][1]  # the next step gets the JSON
+
+
+async def test_a_step_that_never_matches_its_schema_fails_and_keeps_its_conversation():
+    rec = Scripted({"Extract": ["nope"]})
+    steps = _steps("Extract", "Use")
+    steps[0]["output_schema"] = {"type": "object"}
+    res = await engine.execute({"name": "W", "mode": "sequential", "steps": steps}, "x", run_step=rec.run_step, on_change=rec.on_change)
+    assert res["status"] == "failed" and "no JSON" in res["steps"][0]["error"]
+    assert res["steps"][0]["session_id"] == "sess-Extract" and res["steps"][1]["status"] == "skipped"
+
+
+async def test_retries_recover_from_a_failing_step_and_failed_steps_keep_their_session():
+    rec = Scripted({"Flaky": [RuntimeError("timeout"), "fine"]})
+    steps = _steps("Flaky")
+    steps[0]["retry"] = {"attempts": 3, "backoff_s": 1}
+    res = await engine.execute({"name": "W", "mode": "single", "steps": steps}, "", run_step=rec.run_step, on_change=rec.on_change)
+    assert res["status"] == "succeeded" and res["steps"][0]["attempts"] == 2 and res["output"] == "fine"
+    rec2 = Scripted({"Dead": [engine.StepFailed("model down", "sess-9")]})
+    res2 = await engine.execute({"name": "W", "mode": "single", "steps": _steps("Dead")}, "", run_step=rec2.run_step, on_change=rec2.on_change)
+    assert res2["steps"][0]["session_id"] == "sess-9" and res2["steps"][0]["error"] == "model down"
+
+
+async def test_conditions_skip_steps_and_the_run_carries_on():
+    rec = Scripted({"Find": ['{"overdue": []}']})
+    steps = _steps("Find", "Draft", "Report")
+    steps[1]["condition"] = {"type": "field", "path": "overdue", "op": "not_empty"}
+    res = await engine.execute({"name": "W", "mode": "sequential", "steps": steps}, "x", run_step=rec.run_step, on_change=rec.on_change)
+    assert [s["status"] for s in res["steps"]] == ["succeeded", "skipped", "succeeded"]
+    assert "Condition not met" in res["steps"][1]["skip_reason"] and [c[0] for c in rec.calls] == ["Find", "Report"]
+    assert '"overdue": []' in rec.calls[1][1]  # Report gets the last step that ran
+    ok, why = await engine.condition_holds({"type": "contains", "value": "URGENT"}, "this is urgent", None, None)
+    assert ok and "found" in why
+    assert (await engine.condition_holds({"type": "field", "path": "n", "op": ">", "value": "2"}, '{"n": 3}', None, None))[0]
+    assert not (await engine.condition_holds({"type": "field", "path": "n", "op": "<=", "value": "2"}, '{"n": 3}', None, None))[0]
+
+
+async def test_a_judged_condition_asks_the_model_and_runs_when_it_cannot():
+    async def yes(messages):
+        assert "Condition: any invoice is overdue" in messages[1]["content"]
+        return {"answer": False, "reason": "all paid"}
+
+    assert await engine.condition_holds({"type": "judge", "value": "any invoice is overdue"}, "all paid", None, yes) == (False, "all paid")
+    ok, why = await engine.condition_holds({"type": "judge", "value": "x"}, "y", None, None)
+    assert ok and "couldn't check" in why
+
+
+async def test_for_each_runs_a_step_per_item_a_few_at_a_time():
+    rec = Scripted({"Find": ['{"overdue": [{"vendor": "Acme"}, {"vendor": "Globex"}, {"vendor": "Initech"}, {"vendor": "Umbrella"}]}']}, delay=0.02)
+    steps = _steps("Find", "Draft")
+    steps[1]["for_each"] = {"from": "previous", "path": "overdue", "concurrency": 2}
+    res = await engine.execute({"name": "W", "mode": "sequential", "steps": steps}, "x", run_step=rec.run_step, on_change=rec.on_change)
+    loop = res["steps"][1]
+    assert res["status"] == "succeeded" and [i["name"] for i in loop["items"]] == ["Acme", "Globex", "Initech", "Umbrella"]
+    assert rec.peak == 2 and len(rec.calls) == 5
+    assert all("<item" in c[1] for c in rec.calls[1:]) and '"vendor": "Globex"' in rec.calls[2][1]
+    assert "### Acme" in loop["output"] and res["output"] == loop["output"]
+
+
+async def test_for_each_over_input_lines_reports_partial_failures():
+    rec = Scripted({"Screen": ["ok", RuntimeError("boom"), "ok"]})
+    steps = _steps("Screen")
+    steps[0]["for_each"] = {"from": "input"}
+    res = await engine.execute({"name": "W", "mode": "single", "steps": steps}, "- Ana\n- Ben\n\n3. Cy", run_step=rec.run_step, on_change=rec.on_change)
+    items = res["steps"][0]["items"]
+    assert [i["name"] for i in items] == ["Ana", "Ben", "Cy"]
+    assert res["status"] == "succeeded" and res["steps"][0]["error"] == "1 of 3 items failed."
+    empty = await engine.execute({"name": "W", "mode": "single", "steps": steps}, "", run_step=rec.run_step, on_change=rec.on_change)
+    assert empty["steps"][0]["status"] == "skipped" and empty["output"] == "Every step was skipped."
+
+
+async def test_parallel_branches_can_have_conditions_on_the_input():
+    rec = Recorder()
+    steps = _steps("LinkedIn", "X")
+    steps[1]["condition"] = {"type": "contains", "value": "twitter"}
+    res = await engine.execute({"name": "W", "mode": "parallel", "steps": steps, "merge": {"instruction": "m"}}, "linkedin only", run_step=rec.run_step, on_change=rec.on_change)
+    assert [s["status"] for s in res["steps"]] == ["succeeded", "skipped", "succeeded"]
+    merge_prompt = rec.calls[-1][1]
+    assert "OUT[LinkedIn]" in merge_prompt and 'name="X"' not in merge_prompt
+
+
+def test_phase4_validation():
+    ok = {"name": "W", "mode": "sequential"}
+    st = service.clean_step({"instruction": "x", "condition": {"type": "field", "path": "n", "op": ">", "value": "1"},
+                             "output_schema": '{"type": "object"}', "for_each": {"from": "input", "max": 99}, "retry": {"attempts": 9}}, 0)
+    assert st["output_schema"] == {"type": "object"} and st["for_each"]["max"] == engine.MAX_ITEMS and st["retry"]["attempts"] == 3
+    assert "retry" not in service.clean_step({"instruction": "x", "retry": {"attempts": 1}}, 0)
+    bad = [
+        ({"condition": {"type": "regex"}}, "type must be"),
+        ({"condition": {"type": "field", "op": ">"}}, "path"),
+        ({"condition": {"type": "contains"}}, "text or question"),
+        ({"output_schema": "{nope"}, "valid JSON"),
+        ({"output_schema": {"properties": {}}}, '"type"'),
+        ({"for_each": {"from": "elsewhere"}}, "for_each.from"),
+    ]
+    for extra, msg in bad:
+        with pytest.raises(service.WorkflowError, match=msg):
+            service.clean_step({"instruction": "x", **extra}, 0)
+    with pytest.raises(service.WorkflowError, match="nothing runs before it"):
+        service.clean_workflow({**ok, "steps": [{"instruction": "x", "for_each": {"from": "previous"}}]})
+    with pytest.raises(service.WorkflowError, match="router or supervisor"):
+        service.clean_workflow({"name": "R", "mode": "router", "steps": [{"instruction": "a", "condition": {"type": "contains", "value": "x"}}, {"instruction": "b"}]})
+    vf = service.clean_workflow(service.template_body("vendor_followups"))
+    assert vf["steps"][1]["for_each"]["path"] == "overdue" and vf["steps"][0]["output_schema"]["required"] == ["overdue"]

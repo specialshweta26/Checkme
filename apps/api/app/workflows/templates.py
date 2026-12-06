@@ -184,15 +184,40 @@ TEMPLATES: list[dict] = [
         "key": "vendor_followups",
         "category": "Operations",
         "name": "Vendor follow-ups",
-        "summary": "Every weekday, finds vendor threads waiting on a reply or a delivery and drafts polite follow-ups.",
+        "summary": "Every weekday, finds vendor threads waiting on a reply and drafts one polite follow-up per vendor (only if any are overdue).",
         "options": {"memory": True},
         "mode": "sequential",
         "trigger": {"type": "schedule", "schedule": {"kind": "weekdays", "at": "10:00"}},
         "needs": ["Gmail or Outlook connected"],
-        "sample_input": "Vendors: anyone emailing from @supplier domains, or threads about quotes, deliveries and invoices.",
+        "sample_input": "Waiting on: Acme Metals (quote for 500 brackets, asked 9 days ago), Northwind Freight (delivery date for PO-4471, 5 days), Globex Paper (corrected invoice INV-3302, 4 days). Contoso Tools replied yesterday.",
         "steps": [
-            {"name": "Find overdue", "role": "Procurement coordinator.", "instruction": "Search the connected mailbox for vendor threads where we're waiting on them (quote, delivery date, invoice, documents) and they haven't replied in 3+ business days. List each one: vendor, subject, what we're waiting for, days waiting."},
-            {"name": "Draft follow-ups", "role": "Polite, firm procurement coordinator.", "instruction": "For each overdue thread, draft a short follow-up reply (under 80 words) that restates what we need and by when. Prepare them as drafts for approval, not sent."},
+            {
+                "name": "Find overdue",
+                "role": "Procurement coordinator.",
+                "instruction": "Find vendor threads where we're waiting on them (quote, delivery date, invoice, documents) and they haven't replied in 3+ business days: search the connected mailbox, or use the list in the input if there is one. Skip any your notes say were already chased today.",
+                "output_schema": {
+                    "type": "object",
+                    "required": ["overdue"],
+                    "properties": {
+                        "overdue": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "required": ["vendor", "waiting_for"],
+                                "properties": {"vendor": {"type": "string"}, "subject": {"type": "string"}, "waiting_for": {"type": "string"}, "days_waiting": {"type": "number"}},
+                            },
+                        }
+                    },
+                },
+                "retry": {"attempts": 2, "backoff_s": 5},
+            },
+            {
+                "name": "Draft follow-ups",
+                "role": "Polite, firm procurement coordinator.",
+                "instruction": "Draft a short follow-up (under 80 words) to the vendor in the item that restates what we need and by when. " + _NO_SEND,
+                "condition": {"type": "field", "path": "overdue", "op": "not_empty"},
+                "for_each": {"from": "previous", "path": "overdue", "max": 10, "concurrency": 3},
+            },
         ],
     },
     # ------------------------------------------------------------------ Support
