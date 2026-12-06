@@ -178,11 +178,27 @@ async function openStream(source: "mic" | "tab"): Promise<{ stream: MediaStream;
     const stream = await navigator.mediaDevices.getUserMedia(micOpts);
     return { stream, cleanup: [], note: "" };
   }
-  // The call's tab audio (both sides of a web call), mixed with the microphone when allowed.
-  const display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true } as DisplayMediaStreamOptions);
+  // A call on this computer: the call's browser tab (tab audio), or the entire screen with system audio for a Zoom or
+  // Teams app (Chrome and Edge on Windows, and on recent macOS). Mixed with the microphone when allowed. Video is
+  // required by the browser but never recorded, so ask for as little as possible.
+  const display = await navigator.mediaDevices.getDisplayMedia({
+    video: { frameRate: 1, width: 320, height: 180 },
+    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    systemAudio: "include",
+    selfBrowserSurface: "exclude",
+    surfaceSwitching: "include",
+    preferCurrentTab: false,
+  } as DisplayMediaStreamOptions);
   if (!display.getAudioTracks().length) {
+    const surface = (display.getVideoTracks()[0]?.getSettings() as any)?.displaySurface;
     display.getTracks().forEach((t) => t.stop());
-    throw new Error("No tab audio was shared. Share the call's tab and tick “Share tab audio”.");
+    throw new Error(
+      surface === "window"
+        ? "A single window can't share its sound. Share the call's browser tab, or Entire screen with “Share system audio” ticked."
+        : surface === "monitor"
+          ? "No sound was shared. Share Entire screen again and tick “Share system audio”. If that box isn't there, your browser can't share this computer's sound: use the call in a browser tab instead, or this device's microphone."
+          : "No tab audio was shared. Share the call's tab and tick “Share tab audio”.",
+    );
   }
   const ctx = new AudioContext();
   const out = ctx.createMediaStreamDestination();
@@ -388,7 +404,7 @@ export default function MeetingsPage() {
                               <span className="muted meet-row-sub">
                                 {relativeTime(r.started_at || r.created_at || undefined)}
                                 {r.seconds ? ` · ${duration(r.seconds)}` : ""}
-                                {r.source === "tab" ? " · call tab" : r.source === "mic" ? " · microphone" : ""}
+                                {r.source === "tab" ? " · call on this computer" : r.source === "mic" ? " · microphone" : ""}
                               </span>
                               {r.summary ? <span className="meet-row-summary">{r.summary}</span> : null}
                             </div>
@@ -454,8 +470,11 @@ function StartCard({ enabled, onStarted }: { enabled: boolean | null; onStarted:
           <label className={`meet-source${source === "tab" ? " on" : ""}`}>
             <input type="radio" name="source" checked={source === "tab"} onChange={() => setSource("tab")} />
             <span>
-              <strong>A call in this browser</strong>
-              <span className="muted">Google Meet, Zoom or Teams in another tab. Hears both sides, even with headphones.</span>
+              <strong>A call on this computer</strong>
+              <span className="muted">
+                Share the call's browser tab (Meet, Zoom or Teams on the web), or Entire screen with “Share system audio” for the Zoom or Teams app.
+                Hears both sides, even with headphones.
+              </span>
             </span>
           </label>
         ) : null}
@@ -582,7 +601,7 @@ function LiveMeeting({ meeting, enabled, onBack, onDone }: { meeting: Meeting; e
       setError(
         name === "NotAllowedError"
           ? current.source === "tab"
-            ? "Sharing was cancelled. Pick the call's tab and tick “Share tab audio”."
+            ? "Sharing was cancelled. Pick the call's tab (tick “Share tab audio”) or Entire screen (tick “Share system audio”)."
             : "Allow the microphone to start listening."
           : e?.message || "Couldn't start recording.",
       );
@@ -674,7 +693,7 @@ function LiveMeeting({ meeting, enabled, onBack, onDone }: { meeting: Meeting; e
                   <label className={`meet-source${source === "tab" ? " on" : ""}`}>
                     <input type="radio" name="src" checked={source === "tab"} onChange={() => setSource("tab")} />
                     <span>
-                      <strong>A call in this browser</strong>
+                      <strong>A call on this computer</strong>
                     </span>
                   </label>
                 ) : null}
