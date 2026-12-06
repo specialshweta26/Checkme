@@ -258,22 +258,237 @@ def _events_of(result: Any) -> list[dict]:
     return []
 
 
-async def upcoming(db, user, hours: int = 36) -> tuple[list[dict], bool]:
-    """Events in the next ``hours`` from every connected mail calendar, soonest first; and whether any is connected."""
+# Calendars connected through Composio: toolkits whose name says calendar or Outlook. The listing tool and its argument
+# names are read from the toolkit's own catalog, so no toolkit is hard-coded.
+_CAL_TOOLKIT = re.compile(r"calendar|outlook", re.I)
+_LIST_TOOL = re.compile(r"EVENTS?_LIST|LIST_(CALENDAR_)?EVENTS?|FIND_EVENTS?|GET_EVENTS|CALENDAR_VIEW|LIST_.*EVENTS?|SEARCH_EVENTS?", re.I)
+_WRITE_TOOL = re.compile(r"CREATE|DELETE|UPDATE|PATCH|REMOVE|QUICK_ADD|MOVE|FREE_?BUSY|INSTANCES|ACCEPT|DECLINE|WATCH", re.I)
+_TOOL_CACHE: dict[str, tuple[str, dict]] = {}
+_START_ARGS = {"timemin", "starttime", "start", "startdatetime", "from", "after", "timefrom", "startdate", "mindate"}
+_END_ARGS = {"timemax", "endtime", "end", "enddatetime", "to", "before", "timeto", "enddate", "maxdate"}
+_LIMIT_ARGS = {"maxresults", "limit", "top", "pagesize", "maxresult", "count"}
+
+
+def _norm(name: str) -> str:
+    return re.sub(r"[^a-z]", "", name.lower())
+
+
+def pick_list_tool(tools: list[dict]) -> str:
+    """The toolkit tool that lists events in a time range (never one that creates or changes them)."""
+    names = [str(t.get("name") or t.get("public_name") or "") for t in tools]
+    good = [n for n in names if n and _LIST_TOOL.search(n) and not _WRITE_TOOL.search(n)]
+    good.sort(key=lambda n: (0 if re.search(r"EVENTS?_LIST|LIST_EVENTS?", n, re.I) else 1, len(n)))
+    return good[0] if good else ""
+
+
+def list_args(schema: dict, start: datetime, end: datetime, toolkit: str) -> dict:
+    """Arguments for a listing tool, by the names its schema uses."""
+    props = (schema or {}).get("properties") or {}
+    args: dict[str, Any] = {}
+    iso = lambda d: d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    for name, spec in props.items():
+        key = _norm(name)
+        spec = spec if isinstance(spec, dict) else {}
+        if key in _START_ARGS:
+            args[name] = iso(start)
+        elif key in _END_ARGS:
+            args[name] = iso(end)
+        elif key == "singleevents":
+            args[name] = True
+        elif key == "orderby":
+            options = spec.get("enum") or []
+            if not options or "startTime" in options:
+                args[name] = "startTime"
+        elif key in _LIMIT_ARGS:
+            args[name] = 25
+        elif key in ("calendarid",) and "google" in toolkit.lower():
+            args[name] = "primary"
+    return args
+
+
+def _when(value: Any) -> tuple[str, bool]:
+    """(ISO-ish start, all day) from the shapes calendars use: {dateTime}, {date}, or a plain string."""
+    if isinstance(value, dict):
+        if value.get("dateTime") or value.get("date_time"):
+            return str(value.get("dateTime") or value.get("date_time")), False
+        if value.get("date"):
+            return str(value["date"]), True
+        return "", False
+    return (str(value), False) if value else ("", False)
+
+
+def _person(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, dict):
+        return ""
+    inner = value.get("emailAddress") if isinstance(value.get("emailAddress"), dict) else value
+    email = inner.get("email") or inner.get("address") or ""
+    name = inner.get("displayName") or inner.get("name") or ""
+    return f"{name} <{email}>" if name and email and name != email else (email or name)
+
+
+def _join_url(e: dict) -> str:
+    for key in ("hangoutLink", "join_url", "joinUrl", "onlineMeetingUrl", "meeting_url"):
+        if isinstance(e.get(key), str) and e[key].startswith("http"):
+            return e[key]
+    online = e.get("onlineMeeting")
+    if isinstance(online, dict) and str(online.get("joinUrl") or "").startswith("http"):
+        return online["joinUrl"]
+    for point in ((e.get("conferenceData") or {}).get("entryPoints") or []) if isinstance(e.get("conferenceData"), dict) else []:
+        if isinstance(point, dict) and point.get("entryPointType") == "video" and str(point.get("uri") or "").startswith("http"):
+            return point["uri"]
+    text = " ".join(str(e.get(k) or "") for k in ("location", "description", "bodyPreview"))
+    m = re.search(r"https://[\w.-]*(?:zoom\.us|meet\.google\.com|teams\.microsoft\.com|teams\.live\.com|webex\.com)/[^\s\"'<>)]+", text)
+    return m.group(0) if m else ""
+
+
+def normalize_event(e: dict) -> dict | None:
+    """One calendar's event in the shape the page shows, or None when it isn't an event."""
+    from connector_core.calendar import format_local
+
+    title = e.get("summary") or e.get("subject") or e.get("title") or e.get("name")
+    start_raw, all_day = _when(e.get("start") or e.get("start_time") or e.get("startTime"))
+    if not title or not start_raw:
+        return None
+    end_raw, _ = _when(e.get("end") or e.get("end_time") or e.get("endTime"))
+    if e.get("isAllDay") or e.get("all_day"):
+        all_day = True
+    if str(e.get("status") or "").lower() == "cancelled" or e.get("isCancelled"):
+        return None
+    loc = e.get("location")
+    attendees = [p for p in (_person(a) for a in (e.get("attendees") or [])[:15]) if p]
+    return {
+        "event_id": str(e.get("id") or e.get("event_id") or e.get("iCalUId") or ""),
+        "title": str(title)[:300],
+        "start": format_local(start_raw),
+        "end": format_local(end_raw) if end_raw else "",
+        "start_iso": start_raw,
+        "end_iso": end_raw or None,
+        "all_day": bool(all_day),
+        "location": (loc.get("displayName") if isinstance(loc, dict) else loc) or None,
+        "organizer": _person(e.get("organizer")) or None,
+        "attendees": attendees,
+        "attendee_count": len(e.get("attendees") or []),
+        "join_url": _join_url(e) or None,
+    }
+
+
+def find_events(data: Any, depth: int = 0) -> list[dict]:
+    """Event-like dicts anywhere in a tool's reply (tools wrap them in data, items, value, response_data…)."""
+    if depth > 6:
+        return []
+    if isinstance(data, str):
+        try:
+            return find_events(json.loads(data), depth + 1)
+        except ValueError:
+            return []
+    if isinstance(data, list):
+        rows = [normalize_event(x) for x in data if isinstance(x, dict)]
+        found = [r for r in rows if r]
+        if found:
+            return found
+        out: list[dict] = []
+        for x in data:
+            out.extend(find_events(x, depth + 1))
+        return out
+    if isinstance(data, dict):
+        out = []
+        for v in data.values():
+            if isinstance(v, (list, dict, str)):
+                out.extend(find_events(v, depth + 1))
+        return out
+    return []
+
+
+async def _composio_calendars(user, start: datetime, end: datetime) -> tuple[list[dict], list[dict]]:
+    from app.config import get_settings
+    from app.connectors import composio_box as cb
+
+    if not (getattr(get_settings(), "composio_api_key", "") or "").strip():
+        return [], []
+    try:
+        conns = await cb.list_connections(str(user.id))
+    except Exception as exc:  # noqa: BLE001
+        log.info("composio connections unreadable: %s", type(exc).__name__)
+        return [], []
+    toolkits = sorted({str(c.get("toolkit") or "") for c in conns
+                       if _CAL_TOOLKIT.search(str(c.get("toolkit") or "")) and str(c.get("status") or "").upper() in ("ACTIVE", "")})  # fmt: skip
+    events: list[dict] = []
+    sources: list[dict] = []
+    for tk in toolkits:
+        name = tk.replace("_", " ").title().replace("Googlecalendar", "Google Calendar")
+        try:
+            if tk not in _TOOL_CACHE:
+                slug = pick_list_tool(await cb.search_tools("list calendar events between two times", toolkit=tk, limit=15))
+                if not slug:
+                    sources.append({"name": name, "ok": False, "error": "No tool to list events"})
+                    continue
+                _TOOL_CACHE[tk] = (slug, (await cb.get_tool(slug)).get("input_schema") or {})
+            slug, schema = _TOOL_CACHE[tk]
+            out = await cb.execute_tool(str(user.id), slug, list_args(schema, start, end, tk))
+            if isinstance(out, dict) and out.get("successful") is False:
+                raise RuntimeError(str(out.get("error") or "the calendar refused")[:160])
+            found = find_events(out.get("data") if isinstance(out, dict) and "data" in out else out)
+            events.extend({**e, "calendar": name, "connector_id": None} for e in found)
+            sources.append({"name": name, "ok": True, "count": len(found)})
+        except Exception as exc:  # noqa: BLE001
+            log.info("composio calendar %s failed: %s", tk, type(exc).__name__)
+            sources.append({"name": name, "ok": False, "error": str(exc)[:160] or type(exc).__name__})
+    return events, sources
+
+
+def _sort_key(e: dict) -> datetime:
+    from connector_core.calendar import parse_iso
+
+    try:
+        d = parse_iso(str(e.get("start_iso") or ""), "UTC")
+        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    except Exception:  # noqa: BLE001
+        return datetime.max.replace(tzinfo=timezone.utc)
+
+
+async def upcoming(db, user, hours: int = 36) -> tuple[list[dict], bool, list[dict]]:
+    """Events from now (meetings already under way included) to ``hours`` ahead, from every connected calendar,
+    soonest first; whether any calendar is connected; and how each calendar read went."""
     from app.inbox.service import mail_connectors
 
-    runtimes = await mail_connectors(db, user)
     now = datetime.now(timezone.utc)
-    args = {"start": now.isoformat(), "end": (now + timedelta(hours=hours)).isoformat(), "limit": 25}
+    start, end = now - timedelta(hours=2), now + timedelta(hours=hours)
+    runtimes = await mail_connectors(db, user)
+    args = {"start": start.isoformat(), "end": end.isoformat(), "limit": 50}
     events: list[dict] = []
+    sources: list[dict] = []
     for rt in runtimes:
         try:
             result = await rt.call("list_events", args)
+            found = _events_of(result)
+            sources.append({"name": rt.name, "ok": True, "count": len(found)})
         except Exception as exc:  # noqa: BLE001
             log.info("calendar read failed for %s: %s", rt.provider, type(exc).__name__)
+            sources.append({"name": rt.name, "ok": False, "error": str(exc)[:160] or type(exc).__name__})
             continue
-        for e in _events_of(result):
-            if e.get("all_day"):
-                continue
-            events.append({**e, "connector_id": str(rt.id), "calendar": rt.name})
-    return events[:40], bool(runtimes)
+        for e in found:
+            events.append({**e, "start_iso": e.get("start_iso") or "", "connector_id": str(rt.id), "calendar": rt.name})
+    more, more_sources = await _composio_calendars(user, start, end)
+    events.extend(more)
+    sources.extend(more_sources)
+    seen: set[tuple] = set()
+    out: list[dict] = []
+    for e in sorted(events, key=_sort_key):
+        key = (str(e.get("title") or "").strip().lower(), str(e.get("start") or ""))
+        if e.get("all_day") or key in seen:
+            continue
+        # Drop meetings that already ended (the window starts two hours back to keep ones under way).
+        end_at = None
+        try:
+            from connector_core.calendar import parse_iso
+
+            end_at = parse_iso(str(e.get("end_iso") or ""), "UTC") if e.get("end_iso") else None
+        except Exception:  # noqa: BLE001
+            end_at = None
+        if end_at is not None and end_at.tzinfo and end_at < now:
+            continue
+        seen.add(key)
+        out.append(e)
+    return out[:40], bool(runtimes) or bool(more_sources), sources

@@ -24,7 +24,11 @@ export type CalendarEvent = {
   connector_id?: string;
   calendar?: string;
   meeting_id?: string | null;
+  join_url?: string | null;
+  start_iso?: string;
+  end_iso?: string | null;
 };
+export type CalendarSource = { name: string; ok: boolean; count?: number; error?: string };
 export type MeetingRow = {
   id: string;
   title: string;
@@ -56,7 +60,7 @@ async function call<T>(path: string, method = "GET", body?: unknown, fallback = 
 export const meetingsStatus = () => call<{ enabled: boolean }>("/status").catch(() => ({ enabled: false }));
 export const listMeetings = () => call<{ meetings: MeetingRow[] }>("");
 export const getMeeting = (id: string) => call<Meeting>(`/${encodeURIComponent(id)}`, "GET", undefined, "Couldn't load the meeting");
-export const upcomingMeetings = () => call<{ events: CalendarEvent[]; calendar_connected: boolean }>("/upcoming");
+export const upcomingMeetings = () => call<{ events: CalendarEvent[]; calendar_connected: boolean; sources?: CalendarSource[] }>("/upcoming");
 export const prepareBrief = (event: CalendarEvent) => call<Meeting>("/prepare", "POST", { event }, "Couldn't prepare the brief");
 export const startMeeting = (body: { title: string; source: string; consent: boolean; meeting_id?: string }) =>
   call<Meeting>("", "POST", body, "Couldn't start the meeting");

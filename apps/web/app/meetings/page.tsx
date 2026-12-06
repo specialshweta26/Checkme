@@ -20,6 +20,7 @@ import {
   uploadClip,
   type Asked,
   type CalendarEvent,
+  type CalendarSource,
   type Meeting,
   type MeetingRow,
 } from "./api";
@@ -40,8 +41,15 @@ function pickType(): string {
 }
 
 const isPhone = () => typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-const canRecord = () => typeof window !== "undefined" && !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined";
-const canShareTab = () => typeof window !== "undefined" && !!navigator.mediaDevices?.getDisplayMedia && !isPhone();
+const canRecord = () =>
+  typeof window !== "undefined" &&
+  !!navigator.mediaDevices?.getUserMedia &&
+  typeof MediaRecorder !== "undefined" &&
+  // The desktop app must declare the microphone first, or macOS stops it when the page asks.
+  (!isLumioDesktop() || desktopCaps().includes("microphone"));
+/** What the desktop app can capture (set by the app; an older app sets nothing and can't record yet). */
+const desktopCaps = (): string[] => (typeof window !== "undefined" ? ((window as any).__lumioDesktopCaps as string[]) || [] : []);
+const canShareTab = () => typeof window !== "undefined" && !!navigator.mediaDevices?.getDisplayMedia && !isPhone() && !isLumioDesktop();
 
 function clock(total: number) {
   const s = Math.max(0, Math.floor(total));
@@ -49,6 +57,13 @@ function clock(total: number) {
   const m = Math.floor((s % 3600) / 60);
   const ss = String(s % 60).padStart(2, "0");
   return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${String(m).padStart(2, "0")}:${ss}`;
+}
+
+function isNow(e: CalendarEvent) {
+  const start = e.start_iso ? Date.parse(e.start_iso) : NaN;
+  const end = e.end_iso ? Date.parse(e.end_iso) : NaN;
+  const now = Date.now();
+  return !Number.isNaN(start) && start - 5 * 60_000 <= now && (Number.isNaN(end) ? now - start < 3_600_000 : now < end);
 }
 
 function duration(seconds: number) {
@@ -225,6 +240,7 @@ export default function MeetingsPage() {
   const [rows, setRows] = useState<MeetingRow[]>([]);
   const [events, setEvents] = useState<CalendarEvent[] | null>(null);
   const [calendar, setCalendar] = useState(true);
+  const [sources, setSources] = useState<CalendarSource[]>([]);
   const [open, setOpen] = useState<Meeting | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -243,6 +259,7 @@ export default function MeetingsPage() {
       const out = await upcomingMeetings();
       setEvents(out.events);
       setCalendar(out.calendar_connected);
+      setSources(out.sources || []);
     } catch {
       setEvents([]);
     }
@@ -348,6 +365,13 @@ export default function MeetingsPage() {
                   <h2 id="meet-upcoming">Coming up</h2>
                   <span className="muted">Next 36 hours</span>
                 </div>
+                {sources
+                  .filter((x) => !x.ok)
+                  .map((x) => (
+                    <p key={x.name} className="notice">
+                      Couldn't read {x.name}: {x.error || "it didn't answer"}. Reconnect it on <a href="/connectors">Connectors</a> if this keeps happening.
+                    </p>
+                  ))}
                 {events === null ? (
                   <p className="muted">Reading your calendar…</p>
                 ) : !calendar ? (
@@ -364,7 +388,10 @@ export default function MeetingsPage() {
                     {events.map((e) => (
                       <li key={`${e.connector_id}:${e.event_id || e.title}`} className="card meet-row">
                         <div className="meet-row-main">
-                          <span className="meet-row-title">{e.title}</span>
+                          <span className="meet-row-title">
+                            {e.title}
+                            {isNow(e) ? <span className="meet-badge live">Now</span> : null}
+                          </span>
                           <span className="muted meet-row-sub">
                             {e.start}
                             {e.attendee_count ? ` · ${e.attendee_count} invited` : ""}
@@ -372,6 +399,11 @@ export default function MeetingsPage() {
                           </span>
                         </div>
                         <div className="meet-row-actions">
+                          {e.join_url ? (
+                            <a className="btn secondary small" href={e.join_url} target="_blank" rel="noreferrer">
+                              Join call
+                            </a>
+                          ) : null}
                           {e.meeting_id ? (
                             <button type="button" className="btn small" onClick={() => void openMeeting(e.meeting_id as string)}>
                               Open brief
@@ -445,10 +477,10 @@ function StartCard({ enabled, onStarted }: { enabled: boolean | null; onStarted:
   if (enabled === false) {
     return <div className="card meet-empty">Transcription isn't set up on this server yet.</div>;
   }
-  if (desktop) {
+  if (desktop && !recordOk) {
     return (
       <div className="card meet-empty">
-        Recording meetings in the desktop app comes with a desktop update. For now, open Lumio in Chrome on this computer, or on your phone.
+        Update the desktop app to record meetings here (Lumio menu, Check for updates). Until then, open Lumio in Chrome on this computer, or on your phone.
       </div>
     );
   }

@@ -81,7 +81,7 @@ async def list_meetings(db: AsyncSession = Depends(get_db), user: User = Depends
 
 @router.get("/upcoming")
 async def upcoming(db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
-    events, connected = await service.upcoming(db, user)
+    events, connected, sources = await service.upcoming(db, user)
     ids = [e.get("event_id") for e in events if e.get("event_id")]
     prepared: dict[str, str] = {}
     if ids:
@@ -89,7 +89,7 @@ async def upcoming(db: AsyncSession = Depends(get_db), user: User = Depends(curr
         prepared = {str((m.event or {}).get("event_id")): str(m.id) for m in rows if (m.event or {}).get("event_id")}
     for e in events:
         e["meeting_id"] = prepared.get(str(e.get("event_id")))
-    return {"events": events, "calendar_connected": connected}
+    return {"events": events, "calendar_connected": connected, "sources": sources}
 
 
 @router.post("/prepare")
@@ -97,11 +97,11 @@ async def prepare(body: PrepareIn, db: AsyncSession = Depends(get_db), user: Use
     await _cap(db, user)
     if await rate_limited(f"meet-brief:{user.id}", 10):
         raise HTTPException(429, "Too many briefs at once. Wait a minute.")
-    keep = ("event_id", "title", "start", "end", "timezone", "location", "organizer", "attendees", "description", "connector_id")
+    keep = ("event_id", "title", "start", "end", "timezone", "location", "organizer", "attendees", "description", "connector_id", "join_url")
     event = {k: body.event.get(k) for k in keep if body.event.get(k) not in (None, "", [])}
     if isinstance(event.get("attendees"), list):
         event["attendees"] = [str(a)[:200] for a in event["attendees"][:15]]
-    for k in ("title", "start", "end", "timezone", "location", "organizer", "event_id", "connector_id"):
+    for k in ("title", "start", "end", "timezone", "location", "organizer", "event_id", "connector_id", "join_url"):
         if k in event:
             event[k] = str(event[k])[:300]
     if "description" in event:

@@ -121,12 +121,27 @@ def _body_text(m: dict) -> tuple[str, bool]:
     return raw, (body.get("contentType") or "").lower() == "html"
 
 
+def _graph_iso(value) -> str | None:
+    """A Graph {dateTime, timeZone} as an ISO time in UTC. A non-UTC wall clock is in DEFAULT_TZ, the zone asked for."""
+    if not isinstance(value, dict) or not value.get("dateTime"):
+        return None
+    text = str(value["dateTime"])
+    try:
+        if (value.get("timeZone") or "UTC").upper() in ("UTC", "Z"):
+            return as_utc(text, "UTC").isoformat()
+        return as_utc(text, DEFAULT_TZ).isoformat()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _event(e: dict) -> dict:
     return {
         "event_id": e.get("id"),
         "title": e.get("subject") or "(no title)",
         "start": format_local((e.get("start") or {}).get("dateTime"), DEFAULT_TZ),
         "end": format_local((e.get("end") or {}).get("dateTime"), DEFAULT_TZ),
+        "start_iso": _graph_iso(e.get("start")),
+        "end_iso": _graph_iso(e.get("end")),
         "timezone": tz_label(DEFAULT_TZ),
         "all_day": e.get("isAllDay", False),
         "location": (e.get("location") or {}).get("displayName"),
