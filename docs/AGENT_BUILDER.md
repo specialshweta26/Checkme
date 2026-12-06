@@ -253,7 +253,21 @@ Both workflows were created from templates on the builder page and run with made
 
 Run history showed every step's status, time, output and a link to its conversation.
 
+### Phases 2-6 (6 December 2026, production)
+
+| What | Result |
+| --- | --- |
+| Router (Support request router) | Routed a double-charge email to Billing (8.6 s) and a webhook HTTP 500 report to Technical. The other steps showed as skipped, with the reason recorded. |
+| Supervisor (Research brief) | Succeeded in 23.9 s: researcher, analyst and writer, then the supervisor's brief. The first plan had text after its JSON and fell back to giving each worker its own step once. Decisions now take the first JSON object (PR 330). |
+| API connection and memory | A public demo API (jsonplaceholder) passed **Test with GET**. A step called `http_request:demo-todos` and reported todo 3 correctly, and the workflow saved a note for its next run. |
+| Conditions, JSON output, loops (Vendor follow-ups) | Succeeded in 17.3 s: JSON listing 3 overdue vendors (Contoso, which had replied, left out), the condition passed, and one draft per vendor ran in parallel. |
+| Approval before a run and delivery | A webhook run waited as *Waiting for your OK*, ran once approved, and the signed webhook delivery got HTTP 200. |
+| Export, import and counts | The export had no secrets or delivery URL. The import made a new copy with a new webhook secret. The 7-day counts were correct. |
+| Layout | No element wider than the screen at 375 px, 768 px and 1366 px on Workflows, Templates, the editor, Teams, Routines and API connections. Checkbox overlap and phone overflow fixed in PR 329. |
+
 ## Phases
+
+All six phases are done and live-tested (PRs 321-330).
 
 1. **Done (PR 321), live-tested: workflows, phase 1.**
    - Single, sequential and parallel-with-merge modes.
