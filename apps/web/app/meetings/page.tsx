@@ -49,7 +49,11 @@ const canRecord = () =>
   (!isLumioDesktop() || desktopCaps().includes("microphone"));
 /** What the desktop app can capture (set by the app; an older app sets nothing and can't record yet). */
 const desktopCaps = (): string[] => (typeof window !== "undefined" ? ((window as any).__lumioDesktopCaps as string[]) || [] : []);
-const canShareTab = () => typeof window !== "undefined" && !!navigator.mediaDevices?.getDisplayMedia && !isPhone() && !isLumioDesktop();
+/** The desktop app captures the computer's sound natively; a browser shares a tab or the screen. */
+const nativeSound = () => isLumioDesktop() && desktopCaps().includes("system_audio");
+const canShareTab = () =>
+  typeof window !== "undefined" && (nativeSound() || (!!navigator.mediaDevices?.getDisplayMedia && !isPhone() && !isLumioDesktop()));
+const tauriCore = () => (window as any).__TAURI__?.core as { invoke: (cmd: string, args?: object) => Promise<any> } | undefined;
 
 function clock(total: number) {
   const s = Math.max(0, Math.floor(total));
@@ -187,12 +191,72 @@ function useWakeLock(active: boolean) {
   }, [active]);
 }
 
+/** The desktop app's capture of this computer's sound, mixed with the microphone into one stream to record. */
+async function nativeStream(micOpts: MediaStreamConstraints): Promise<{ stream: MediaStream; cleanup: (() => void)[]; note: string }> {
+  const core = tauriCore();
+  if (!core?.invoke) throw new Error("Update the desktop app to capture this computer's sound.");
+  // Made before any await, so the click that started the meeting lets it play.
+  const ctx = new AudioContext();
+  void ctx.resume().catch(() => undefined);
+  const out = ctx.createMediaStreamDestination();
+  try {
+    await core.invoke("meeting_audio_start");
+  } catch (e: any) {
+    void ctx.close().catch(() => undefined);
+    throw new Error(typeof e === "string" ? e : e?.message || "Couldn't capture this computer's sound.");
+  }
+  let next = 0;
+  let stopped = false;
+  const timer = window.setInterval(async () => {
+    if (stopped) return;
+    try {
+      const c = await core.invoke("meeting_audio_take");
+      if (stopped || !c?.frames) return;
+      const bin = atob(c.pcm);
+      const n = bin.length >> 1;
+      const buf = ctx.createBuffer(1, n, c.rate);
+      const ch = buf.getChannelData(0);
+      for (let i = 0; i < n; i++) {
+        const v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8);
+        ch[i] = (v >= 32768 ? v - 65536 : v) / 32768;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(out);
+      const at = Math.max(ctx.currentTime + 0.05, next);
+      src.start(at);
+      next = at + buf.duration;
+    } catch {
+      /* the next poll tries again */
+    }
+  }, 250);
+  let mic: MediaStream | null = null;
+  let note = "";
+  try {
+    mic = await navigator.mediaDevices.getUserMedia(micOpts);
+    ctx.createMediaStreamSource(mic).connect(out);
+  } catch {
+    note = "Your microphone isn't included, so only the other side of the call is transcribed.";
+  }
+  const cleanup = [
+    () => {
+      stopped = true;
+      window.clearInterval(timer);
+      void core.invoke("meeting_audio_stop").catch(() => undefined);
+    },
+    () => mic?.getTracks().forEach((t) => t.stop()),
+    () => void ctx.close().catch(() => undefined),
+  ];
+  return { stream: out.stream, cleanup, note };
+}
+
 async function openStream(source: "mic" | "tab"): Promise<{ stream: MediaStream; cleanup: (() => void)[]; note: string }> {
   const micOpts = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
   if (source === "mic") {
     const stream = await navigator.mediaDevices.getUserMedia(micOpts);
     return { stream, cleanup: [], note: "" };
   }
+  if (nativeSound()) return nativeStream(micOpts);
   // A call on this computer: the call's browser tab (tab audio), or the entire screen with system audio for a Zoom or
   // Teams app (Chrome and Edge on Windows, and on recent macOS). Mixed with the microphone when allowed. Video is
   // required by the browser but never recorded, so ask for as little as possible.
@@ -216,6 +280,7 @@ async function openStream(source: "mic" | "tab"): Promise<{ stream: MediaStream;
     );
   }
   const ctx = new AudioContext();
+  void ctx.resume().catch(() => undefined);
   const out = ctx.createMediaStreamDestination();
   ctx.createMediaStreamSource(new MediaStream(display.getAudioTracks())).connect(out);
   let mic: MediaStream | null = null;
@@ -509,8 +574,9 @@ function StartCard({ enabled, onStarted }: { enabled: boolean | null; onStarted:
             <span>
               <strong>A call on this computer</strong>
               <span className="muted">
-                Share the call's browser tab (Meet, Zoom or Teams on the web), or Entire screen with “Share system audio” for the Zoom or Teams app.
-                Hears both sides, even with headphones.
+                {nativeSound()
+                  ? "What this computer plays (the Zoom, Teams or Meet call) plus your microphone. Hears both sides, even with headphones. On a Mac, allow Lumio under Screen & System Audio Recording the first time."
+                  : "Share the call's browser tab (Meet, Zoom or Teams on the web), or Entire screen with “Share system audio” for the Zoom or Teams app. Hears both sides, even with headphones."}
               </span>
             </span>
           </label>

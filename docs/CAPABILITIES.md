@@ -245,9 +245,11 @@ The Meetings page (docs/MEETINGS.md) listens to a meeting without a bot joining 
 - **Transcript:** recorded in 20-second clips, each transcribed as it arrives, so a reload loses at most one clip. Audio isn't stored.
 - **Questions:** type one, or say "Lumio, …?" in the meeting. The answer uses the transcript, the brief and memory, and shows only to the user.
 - **Notes:** ending the meeting writes a summary, decisions, action items with owners, and open questions.
-- **Calendar:** upcoming Google or Outlook events, each with a brief prepared on request.
+- **Calendar:** upcoming events from the built-in Gmail and Outlook connectors and any Composio calendar, with Join call links, a Now badge, and a brief on request. A calendar that can't be read says why.
 
-Not yet built: capture inside the desktop app, and sending action items to agents.
+- **Desktop app (0.1.48+):** the computer's own sound, captured natively (ScreenCaptureKit on macOS 13+, WASAPI loopback on Windows) and mixed with the microphone, so any call app is heard with headphones. The page polls the samples and records them like a browser tab.
+
+Not yet built: a reminder when a calendar meeting starts, and sending action items to agents.
 
 ## Reliability checklist
 

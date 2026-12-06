@@ -1,6 +1,8 @@
 (function () {
   if (window.__lumioDesktop) return;
   window.__lumioDesktop = true;
+  // What this app can capture for the meeting assistant (apps/web/app/meetings/page.tsx).
+  window.__lumioDesktopCaps = ["microphone", "system_audio"];
 
   // Saved Composio links expire. Chat cards used to embed them, and this webview
   // then handed that navigation to the system browser on launch.
