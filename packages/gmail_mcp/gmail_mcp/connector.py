@@ -101,6 +101,8 @@ def _event(e: dict) -> dict:
         "title": e.get("summary", "(no title)"),
         "start": format_local(start.get("dateTime") or start.get("date"), DEFAULT_TZ),
         "end": format_local(end.get("dateTime") or end.get("date"), DEFAULT_TZ),
+        "start_iso": start.get("dateTime") or start.get("date"),
+        "end_iso": end.get("dateTime") or end.get("date"),
         "timezone": tz_label(DEFAULT_TZ),
         "all_day": "date" in start,
         "location": e.get("location"),
