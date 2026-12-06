@@ -60,6 +60,12 @@ GROUPS: dict[str, tuple[re.Pattern, str, re.Pattern]] = {
         "create, change or list workspace agents and groups",
         re.compile(r"\b(agents?|teammates?|groups?|team|staff|members?|hire|assistant named)\b", re.I),
     ),
+    "workflows": (
+        re.compile(r"^workflow_(templates|list|runs|run|create|update)$"),
+        "create, change, run or check workflows (multi-step agent automations with triggers)",
+        re.compile(r"\b(workflows?|pipelines?|automat\w*|templates?|every (?:day|morning|week|weekday|monday|hour)|"
+                   r"weekdays?|daily|weekly|webhook|trigger\w*|multi-?step|run it|runs?)\b", re.I),  # fmt: skip
+    ),
     "skill_authoring": (
         re.compile(r"^(skill_create|skill_update|skill_delete|save_skill|start_teaching|stop_teaching)$"),
         "save, change or delete skills, and learn one by watching the user",

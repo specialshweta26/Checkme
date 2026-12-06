@@ -224,6 +224,33 @@ starts with Run now never wait.
 - `GET /api/workflows/stats?days=7` counts runs per workflow and status. The Workflows cards show the last 7 days,
   and the Routines page shows the period's workflow totals.
 
+## Workflows by chat
+
+Agents can build and run workflows in a conversation (`app/workflows/chat_tools.py`). The chat tools are in the
+`workflows` group, which loads when a message mentions workflows, automations, templates, schedules or triggers:
+
+| Tool | What it does |
+| --- | --- |
+| `workflow_templates` | lists templates, optionally by area |
+| `workflow_list` | the user's workflows with trigger, on/off and the last run's status |
+| `workflow_create` | proposes a workflow, from a template adapted to the request or from scratch; steps name agents by name |
+| `workflow_update` | proposes changes to a workflow named in chat (steps, trigger, mode, options, on/off) |
+| `workflow_run` | starts a run now with optional input, like Run now |
+| `workflow_runs` | recent runs with each step's status and the output |
+
+Creating and changing a workflow never happens straight away. The tool checks the proposal with the builder's own
+validation, then shows a card with the steps, agents, trigger and options. It's saved only when the user confirms
+(slug `__lumio_workflows__`, run by the same confirmed-action path as deleting an agent).
+
+Not allowed:
+
+- creating or changing a workflow from a scheduled task or background job;
+- creating, changing or running one after content in the turn tried to give instructions.
+
+Webhook secrets are never put in the chat; the workflow's page makes one.
+
+Agents could already be created and changed in chat with `create_agent` and `update_agent`.
+
 ## Where the code is
 
 | Piece | Where |
@@ -237,6 +264,7 @@ starts with Run now never wait.
 | Routes | `apps/api/app/workflows/routes.py` |
 | Templates | `apps/api/app/workflows/templates.py` |
 | Step scope | `apps/api/app/workflows/scope.py` |
+| Workflows by chat | `apps/api/app/workflows/chat_tools.py` (tools registered in `app/agent/deep.py`) |
 | API connections and `http_request` | `apps/api/app/api_connections/` (`service.py`, `tool.py`, `routes.py`) |
 | API connections page | `apps/web/app/api-connections/page.tsx` (Profile → API connections) |
 | Tests | `apps/api/tests/test_workflows.py`, `test_workflows_db.py`, `test_api_connections.py` |
