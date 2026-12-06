@@ -182,8 +182,14 @@ export default function WorkflowsPage() {
   const [categories, setCategories] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
+  const [counts, setCounts] = useState<Record<string, Record<string, number>>>({});
+  const importRef = useRef<HTMLInputElement>(null);
 
   const refresh = useCallback(async () => {
+    workflowsApi
+      .stats(7)
+      .then((d) => setCounts(d.counts))
+      .catch(() => undefined);
     try {
       setWorkflows(await workflowsApi.list());
     } catch (e: any) {
@@ -249,6 +255,29 @@ export default function WorkflowsPage() {
       setError(e.message);
     } finally {
       setBusy("");
+    }
+  }
+
+  async function importFile(file: File) {
+    setBusy("import");
+    setError("");
+    try {
+      const text = await file.text();
+      let spec: unknown;
+      try {
+        spec = JSON.parse(text);
+      } catch {
+        throw new Error("That file isn't JSON.");
+      }
+      const wf = await workflowsApi.importJson(spec);
+      await refresh();
+      if (wf.webhook_secret) sessionStorageSet(`wf-secret-${wf.id}`, wf.webhook_secret);
+      open(wf.id);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy("");
+      if (importRef.current) importRef.current.value = "";
     }
   }
 
@@ -322,6 +351,19 @@ export default function WorkflowsPage() {
                   <button className="btn secondary" type="button" onClick={() => switchTab("templates")}>
                     Browse templates
                   </button>
+                  <input
+                    ref={importRef}
+                    type="file"
+                    accept="application/json,.json"
+                    hidden
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) importFile(f);
+                    }}
+                  />
+                  <button className="btn secondary" type="button" disabled={busy === "import"} onClick={() => importRef.current?.click()}>
+                    {busy === "import" ? "Importing…" : "Import"}
+                  </button>
                   <button className="btn" type="button" disabled={busy === "blank"} onClick={blank}>
                     {busy === "blank" ? "Creating…" : "New workflow"}
                   </button>
@@ -362,6 +404,14 @@ export default function WorkflowsPage() {
                         <span className="muted">{w.enabled ? w.trigger_label : "Turned off"}</span>
                         {w.last_run ? <StatusBadge status={w.last_run.status} /> : <span className="faint">Not run yet</span>}
                       </span>
+                      {counts[w.id] ? (
+                        <span className="faint wf-counts">
+                          Last 7 days: {counts[w.id].succeeded || 0} done · {counts[w.id].failed || 0} failed
+                          {counts[w.id].needs_approval || counts[w.id].awaiting_approval
+                            ? ` · ${(counts[w.id].needs_approval || 0) + (counts[w.id].awaiting_approval || 0)} waiting for you`
+                            : ""}
+                        </span>
+                      ) : null}
                     </button>
                   ))}
                 </div>
@@ -389,7 +439,7 @@ function sessionStorageSet(key: string, value: string) {
 
 /** Options as the server takes them: deliver sends slack_url only when typed, so a saved URL is kept. */
 function saveOptions(o: Workflow["options"]) {
-  const opts: Record<string, any> = { memory: !!o?.memory, approve_before_run: !!o?.approve_before_run };
+  const opts: Record<string, any> = { memory: !!o?.memory, approve_before_run: !!o?.approve_before_run, budget: o?.budget || {} };
   if (o?.deliver) {
     const d = o.deliver;
     const out: Record<string, any> = { on: d.on || "always", email: !!d.email, webhook_url: d.webhook_url || "" };
@@ -641,6 +691,7 @@ function Editor({
         <button className="btn" type="button" disabled={!dirty || saving} onClick={save}>
           {saving ? "Saving…" : dirty ? "Save" : "Saved"}
         </button>
+        <WorkflowMenu workflow={workflow} onError={setError} />
         <button className="btn secondary" type="button" onClick={remove}>
           Delete
         </button>
@@ -788,6 +839,33 @@ function Editor({
           deliver={draft.options?.deliver || {}}
           onChange={(d) => change({ options: { ...(draft.options || {}), deliver: d } })}
         />
+        <div className="wf-form-grid">
+          <label className="wf-field">
+            <span>Budget: runs per day (empty for no limit)</span>
+            <input
+              type="number"
+              min={1}
+              max={500}
+              value={draft.options?.budget?.runs_per_day ?? ""}
+              onChange={(e) =>
+                change({ options: { ...(draft.options || {}), budget: { ...(draft.options?.budget || {}), runs_per_day: e.target.value ? Number(e.target.value) : undefined } } })
+              }
+            />
+          </label>
+          <label className="wf-field">
+            <span>Budget: agent turns per run (steps, items, retries)</span>
+            <input
+              type="number"
+              min={1}
+              max={200}
+              value={draft.options?.budget?.turns_per_run ?? ""}
+              onChange={(e) =>
+                change({ options: { ...(draft.options || {}), budget: { ...(draft.options?.budget || {}), turns_per_run: e.target.value ? Number(e.target.value) : undefined } } })
+              }
+            />
+          </label>
+        </div>
+        <p className="faint">Each agent&apos;s own daily and monthly budget (About → Limits) also applies: a step whose agent is over it fails and says so.</p>
         {draft.trigger.type !== "manual" ? (
           <label className="wf-toggle">
             <input
@@ -1564,5 +1642,71 @@ function AdvancedEditor({ step, first, onChange }: { step: WorkflowStep; first: 
         </div>
       </div>
     </div>
+  );
+}
+
+
+/** Export as JSON, or share a copy with a team (phase 6). */
+function WorkflowMenu({ workflow, onError }: { workflow: Workflow; onError: (m: string) => void }) {
+  const [teams, setTeams] = useState<{ id: string; name: string; role: string }[] | null>(null);
+  const [note, setNote] = useState("");
+  async function download() {
+    try {
+      const spec = await workflowsApi.exportJson(workflow.id);
+      const blob = new Blob([JSON.stringify(spec, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `${workflow.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase() || "workflow"}.lumio-workflow.json`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+    } catch (e: any) {
+      onError(e.message);
+    }
+  }
+  async function loadTeams() {
+    try {
+      setTeams((await workflowsApi.teams()).filter((t) => t.role !== "viewer"));
+    } catch (e: any) {
+      onError(e.message);
+    }
+  }
+  return (
+    <span className="wf-menu">
+      <button className="btn secondary" type="button" onClick={download}>
+        Export
+      </button>
+      {teams === null ? (
+        <button className="btn secondary" type="button" onClick={loadTeams}>
+          Share
+        </button>
+      ) : teams.length === 0 ? (
+        <span className="faint">You&apos;re not in a team you can share with.</span>
+      ) : (
+        <select
+          className="field"
+          aria-label="Share with a team"
+          defaultValue=""
+          onChange={async (e) => {
+            const id = e.target.value;
+            if (!id) return;
+            try {
+              await workflowsApi.share(id, workflow.id);
+              setNote(`Shared a copy with ${teams.find((t) => t.id === id)?.name || "the team"}.`);
+            } catch (err: any) {
+              onError(err.message);
+            }
+            e.target.value = "";
+          }}
+        >
+          <option value="">Share a copy with…</option>
+          {teams.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name}
+            </option>
+          ))}
+        </select>
+      )}
+      {note ? <span className="faint">{note}</span> : null}
+    </span>
   );
 }

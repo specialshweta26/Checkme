@@ -197,6 +197,23 @@ text in it can't make an agent send or change anything without your approval.
 3. Type the announcement into **Input**, then click **Run now**.
 4. The three branches run at the same time, and the merge step returns one consistent draft per channel.
 
+## Share, export and import
+
+- **Export:** in the editor, click **Export** to download the workflow as a `.lumio-workflow.json` file. It never
+  includes secrets, run history or notes. Agents are saved by name.
+- **Import:** on the Workflows page, click **Import** and choose an exported file. Steps run with your agent of the
+  same name, otherwise your Chief.
+- **Share with a team:** in the editor, click **Share** and pick a team. Teammates open **Teams**, find it under
+  **Shared workflows** and click **Add to my workflows** to get their own copy.
+
+## Budgets and run counts
+
+- Under **Results**, set **runs per day** to cap how often the workflow runs, and **agent turns per run** to cap the
+  work in one run (steps, loop items, retries).
+- Each agent's own budget (its About panel → Limits) applies too. A step whose agent is over budget fails and says so.
+- Each workflow card shows the last 7 days (done, failed, waiting for you). The **Routines** page shows the totals for
+  its period.
+
 ## Limits
 
 - 30 workflows per person, and 8 steps per workflow.

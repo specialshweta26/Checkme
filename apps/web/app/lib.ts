@@ -1170,7 +1170,7 @@ export type Workflow = {
   next_run_at: string | null;
   last_run_at: string | null;
   last_run?: WorkflowRun | null;
-  options?: { memory?: boolean; approve_before_run?: boolean; deliver?: WorkflowDeliver };
+  options?: { memory?: boolean; approve_before_run?: boolean; deliver?: WorkflowDeliver; budget?: { runs_per_day?: number; turns_per_run?: number } };
   notes?: WorkflowNote[];
 };
 export type WorkflowTemplate = {
@@ -1208,6 +1208,12 @@ export const workflowsApi = {
   run: (id: string, input: string) => wfJson<WorkflowRun>(`/api/workflows/${id}/run`, { method: "POST", body: JSON.stringify({ input }) }),
   runs: (id: string) => wfJson<{ runs: WorkflowRun[] }>(`/api/workflows/${id}/runs`).then((d) => d.runs),
   getRun: (runId: string) => wfJson<WorkflowRun>(`/api/workflows/runs/${runId}`),
+  stats: (days = 7) => wfJson<{ days: number; counts: Record<string, Record<string, number>> }>(`/api/workflows/stats?days=${days}`),
+  exportJson: (id: string) => wfJson<Record<string, any>>(`/api/workflows/${id}/export`),
+  importJson: (workflow: unknown) => wfJson<Workflow>("/api/workflows/import", { method: "POST", body: JSON.stringify({ workflow }) }),
+  teams: () => wfJson<{ id: string; name: string; role: string }[]>("/api/teams"),
+  share: (teamId: string, workflowId: string) =>
+    wfJson<{ ok: boolean; id: string }>(`/api/teams/${teamId}/workflows`, { method: "POST", body: JSON.stringify({ workflow_id: workflowId }) }),
   decide: (runId: string, approve: boolean) =>
     wfJson<WorkflowRun>(`/api/workflows/runs/${runId}/decision`, { method: "POST", body: JSON.stringify({ approve }) }),
 };

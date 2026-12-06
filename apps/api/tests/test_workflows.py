@@ -586,3 +586,52 @@ async def test_email_delivery_goes_only_to_the_user(monkeypatch):
     monkeypatch.setattr(mailer, "send", fake_send)
     out = await deliver.deliver({"email": True}, SimpleNamespace(email="me@example.com"), {"id": "w", "name": "Digest"}, {"id": "r", "status": "failed", "output": "", "error": "boom"})
     assert out[0]["ok"] and sent[0][0] == "me@example.com" and "failed" in sent[0][1] and "boom" in sent[0][2]
+
+
+# ---------------------------------------------------------------- phase 6: export/import, budgets
+
+
+def test_export_drops_secrets_and_ids_and_import_maps_agents_by_name():
+    from types import SimpleNamespace
+
+    from app.workflows import portable
+
+    writer = SimpleNamespace(id="a-1", name="Writer")
+    steps = [
+        {"id": "s1", "name": "Pull", "agent_id": "a-1", "role": "r", "instruction": "Call the API with key sk-live-abcdef123456 then summarise",
+         "scope": {"connectors": ["c1"], "apis": ["shop"], "skills": ["k1"]}, "retry": {"attempts": 2, "backoff_s": 5}},
+        {"id": "s2", "name": "Write", "agent_id": None, "instruction": "Write it", "condition": {"type": "contains", "value": "x"}},
+    ]
+    row = SimpleNamespace(name="Digest", description="d", mode="sequential", steps=steps, merge={}, trigger={"type": "webhook"},
+                          options={"memory": True, "deliver": {"slack": {"enc": "SECRET"}}, "automation_id": 4, "budget": {"runs_per_day": 5}},
+                          notes=[{"text": "private"}], webhook_secret_hash="h")
+    spec = portable.export_spec(row, [writer])
+    text = str(spec)
+    assert spec["format"] == "lumio.workflow" and "sk-live" not in text and "SECRET" not in text and "private" not in text
+    assert "automation_id" not in text and "a-1" not in text and spec["steps"][0]["agent"] == "Writer"
+    assert spec["steps"][0]["scope"] == {"apis": ["shop"]} and spec["options"] == {"memory": True, "budget": {"runs_per_day": 5}}
+    mine = SimpleNamespace(id="0b9c6a7e-5d4f-4e3a-9b2c-1d0e9f8a7b6c", name="writer")
+    body = portable.import_body(spec, [mine])
+    assert body["steps"][0]["agent_id"] == mine.id and body["steps"][1]["agent_id"] is None
+    cleaned = service.clean_workflow(body)
+    assert cleaned["steps"][0]["retry"]["attempts"] == 2 and cleaned["steps"][1]["condition"]["value"] == "x"
+    assert cleaned["options"]["budget"] == {"runs_per_day": 5}
+    for bad in ("{nope", {"format": "other"}, {"format": "lumio.workflow", "version": 99}):
+        with pytest.raises(ValueError):
+            portable.import_body(bad, [])
+
+
+def test_budget_options():
+    assert service.clean_options({"budget": {"runs_per_day": "10", "turns_per_run": 0}}) == {"budget": {"runs_per_day": 10}}
+    assert "budget" not in service.clean_options({"budget": {}}, {"budget": {"runs_per_day": 3}})
+    with pytest.raises(service.WorkflowError):
+        service.clean_options({"budget": {"runs_per_day": 9999}})
+
+
+async def test_a_run_stops_at_its_turn_budget():
+    from app.workflows import runner
+
+    rec = Recorder()
+    steps = _steps("A", "B", "C")
+    res = await engine.execute({"name": "W", "mode": "sequential", "steps": steps}, "", run_step=runner.capped(rec.run_step, 2), on_change=rec.on_change)
+    assert res["status"] == "failed" and "budget of 2 agent turns" in res["steps"][2]["error"] and len(rec.calls) == 2

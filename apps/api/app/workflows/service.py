@@ -65,7 +65,9 @@ def _agent_ref(value) -> str | None:
         raise WorkflowError("A step names an unknown agent.") from exc
 
 
-OPTIONS = ("memory", "approve_before_run", "deliver")
+OPTIONS = ("memory", "approve_before_run", "deliver", "budget")
+MAX_RUNS_PER_DAY = 500
+MAX_TURNS_PER_RUN = 200
 MAX_NOTES = 12
 
 
@@ -95,6 +97,28 @@ def clean_options(raw, current: dict | None = None) -> dict:
             out[key] = bool(raw.get(key))
     if "deliver" in raw:
         out["deliver"] = clean_deliver(raw.get("deliver"), dict((current or {}).get("deliver") or {}))
+    if "budget" in raw:
+        out["budget"] = clean_budget(raw.get("budget"))
+        if not out["budget"]:
+            out.pop("budget")
+    return out
+
+
+def clean_budget(raw) -> dict:
+    """{"runs_per_day": n, "turns_per_run": n}: caps for one workflow. Agent budgets (app/budgets) apply as well."""
+    if not raw:
+        return {}
+    if not isinstance(raw, dict):
+        raise WorkflowError("budget must be an object.")
+    out = {}
+    for key, hi in (("runs_per_day", MAX_RUNS_PER_DAY), ("turns_per_run", MAX_TURNS_PER_RUN)):
+        value = raw.get(key)
+        if value in (None, "", 0):
+            continue
+        n = _int(value, -1)
+        if n < 1 or n > hi:
+            raise WorkflowError(f"budget.{key} must be between 1 and {hi}.")
+        out[key] = n
     return out
 
 
@@ -437,7 +461,7 @@ def clean_workflow(body: dict, *, partial: bool = False, current: Workflow | Non
         out["trigger"] = clean_trigger(body.get("trigger"))
     if "enabled" in body:
         out["enabled"] = bool(body.get("enabled"))
-    if "options" in body:
+    if "options" in body and body.get("options") is not None:
         out["options"] = clean_options(body.get("options"), dict(current.options or {}) if current is not None else {})
     if "notes" in body:
         out["notes"] = clean_notes(body.get("notes"))
@@ -653,6 +677,23 @@ async def sync_automation(db: AsyncSession, user: User, row: Workflow) -> None:
     await db.flush()
     opts["automation_id"] = linked.id
     row.options = opts
+
+
+async def run_counts(db: AsyncSession, user: User, days: int = 7) -> dict:
+    """Runs per workflow and status over the last `days` days: {workflow_id: {status: n}, "_total": {status: n}}."""
+    since = datetime.now(timezone.utc) - timedelta(days=max(1, min(days, 90)))
+    rows = (
+        await db.execute(
+            select(WorkflowRun.workflow_id, WorkflowRun.status, func.count())
+            .where(WorkflowRun.user_id == user.id, WorkflowRun.created_at >= since)
+            .group_by(WorkflowRun.workflow_id, WorkflowRun.status)
+        )
+    ).all()
+    out: dict = {"_total": {}}
+    for wf_id, status, n in rows:
+        out.setdefault(str(wf_id), {})[status] = int(n)
+        out["_total"][status] = out["_total"].get(status, 0) + int(n)
+    return out
 
 
 async def delete_workflow(db: AsyncSession, row: Workflow) -> None:
