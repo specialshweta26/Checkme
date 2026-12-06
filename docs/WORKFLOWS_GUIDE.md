@@ -1,0 +1,170 @@
+# How to create a workflow
+
+A **workflow** is one agent, or a team of agents, that does a piece of repetitive work from start to finish. You can
+start it yourself, put it on a schedule, or let another app start it through a webhook. Every run keeps each step's
+output, so you can see what each agent did.
+
+This guide is for people using Lumio. For the design and the API, see [AGENT_BUILDER.md](AGENT_BUILDER.md).
+
+## Before you start
+
+- Sign in to Lumio on the web or in the desktop app. Both have the same Workflows page.
+- Optional: connect the tools the workflow needs, such as Gmail, a CRM or a Composio toolkit, on the agent that will
+  run the step. A step can use only the tools, memory and skills of its agent.
+
+## Open the builder
+
+1. Open the profile menu and click **Workflows**, or go to **Profile → Workflows**.
+2. The page has two tabs:
+   - **My workflows** lists the workflows you have made.
+   - **Templates** lists ready-made workflows.
+
+## Option A: start from a template (fastest)
+
+1. Open the **Templates** tab.
+2. Pick an area: Marketing, HR, Operations or Support.
+3. Read the card. It shows the mode and the chain of steps, for example *Extract → Match → Exceptions*.
+4. Click **Use template**. The new workflow opens in the editor, with its steps, trigger and sample input filled in.
+5. Check the steps and change anything you want (see *Edit the steps* below), then click **Save**.
+6. Click **Run now** to try it with the sample input.
+
+| Area | Templates |
+| --- | --- |
+| Marketing | Content calendar, Social post drafting, Competitor watch, Lead enrichment |
+| HR | Résumé screening, Onboarding checklist, Policy questions |
+| Operations | Daily KPI digest, Invoice and PO reconciliation, Vendor follow-ups |
+| Support | Ticket triage, Reply from knowledge base, Escalation routing |
+
+## Option B: build one from scratch
+
+### 1. Create it
+
+1. On **My workflows**, click **New workflow**.
+2. Type a name at the top, for example *Weekly vendor check*.
+3. Optional: under the name, write what the workflow is for.
+
+### 2. Choose how the agents work together
+
+Under **Team**, pick a mode:
+
+| Mode | Use it when | How it runs |
+| --- | --- | --- |
+| **Single agent** | One agent can do the whole task. | One step. |
+| **Sequential** | The work happens in stages, and each stage needs the last one's result. | Steps run in order. Each step gets the run's input and the previous step's output. If a step fails, the steps after it are skipped. |
+| **Parallel + merge** | Several independent views of the same input should be combined. | All branches run at the same time on the same input. A **Merge** step then combines their outputs. If one branch fails, the merge step is told and the run still finishes. |
+
+*Router · Supervisor* is shown greyed out. It isn't available yet.
+
+The flow diagram under the modes shows the steps: **Input → Step 1 → Step 2 → …**, or for parallel,
+**Input → branches → Merge**.
+
+### 3. Add and edit the steps
+
+1. Click **+ Add step** (or **+ Add branch** in parallel mode). A workflow can have up to 8 steps.
+2. Click a step in the diagram to open its settings:
+   - **Name:** a short label, such as *Research* or *Draft reply*.
+   - **Agent (its memory, tools and skills are used):** which of your agents runs this step. Leave it on your Chief,
+     or pick a specialised agent to give the step narrower tools.
+   - **Role for this step:** who the agent is here, for example *Careful accounts-payable analyst*.
+   - **Instruction:** what to do with the input, for example *List every invoice line that doesn't match its PO, with
+     the amount of the difference*.
+3. Use **Move up** and **Move down** to change the order, and **Remove** to delete a step.
+4. In parallel mode, also click **Merge** and write how to combine the branches, for example *Combine into one post
+   per channel, with a consistent message*.
+
+Tips for good instructions:
+
+- Say what the output should look like: a table, a short list, or one paragraph per item.
+- In a sequential workflow, say what the next step needs, for example *Output a table with invoice, PO, line and
+  difference*.
+- Ask for a draft, not an action. Anything an agent would send or change waits for your approval anyway.
+
+### 4. Choose the trigger
+
+Under **Trigger**, pick one:
+
+- **Run by hand:** runs only when you click **Run now**.
+- **On a schedule:** pick **Repeat** (*Every day*, *Weekdays*, *Every week* or *Every few minutes or hours*), then the
+  time in your own timezone, the day of the week, or the number of minutes (at least 15). After you save, the page shows
+  **Next run**.
+- **Webhook:** another app starts the workflow by sending data to it. See *Start a workflow from another app* below.
+
+### 5. Save
+
+Click **Save**. The button shows **Saved** when there is nothing left to save. Use the switch next to the name to turn
+the workflow off or on. A workflow that is off doesn't run on its schedule or from its webhook.
+
+## Run it and read the results
+
+1. Under **Run**, type or paste what this run should work on, for example a ticket, a list of competitors, or a job
+   description with résumés. The input is optional.
+2. Click **Run now**. If you have unsaved changes, the button says **Save and run now**.
+3. The run appears at the top of **Run history** and updates by itself while it runs. You can run up to 3 workflows at
+   the same time.
+4. Click a run to open it. For each step you see:
+   - its status and how long it took;
+   - its output;
+   - the tools it used and any error;
+   - **Open conversation**, which opens the step's full conversation with the agent.
+
+| Status | Meaning |
+| --- | --- |
+| Queued / Running | The run has started. |
+| Succeeded | Every step finished. The last step's output, or the merge output, is the result. |
+| Failed | A step failed. Open the run to see which step and why. |
+| Needs approval | An agent wants to send or change something. Open that step's conversation and approve or decline it. |
+
+## Start a workflow from another app (webhook)
+
+1. Set the trigger to **Webhook** and click **Save**.
+2. The page shows the webhook address and a **secret**. The secret is shown only once, so copy it now. If you lose it,
+   click **Make a new secret**. The old secret stops working.
+3. In the other app (a form, a helpdesk, Zapier and so on), send a `POST` request to the address with:
+   - the header `X-Lumio-Secret: <your secret>`;
+   - a JSON body, which becomes the run's input (up to 64 KB);
+   - optional: an `X-Event-Id` header with a unique ID per event, so a retried delivery runs only once.
+
+Example:
+
+```bash
+curl -X POST "https://<your-lumio-address>/api/workflow-hooks/<workflow-id>" \
+  -H "Content-Type: application/json" \
+  -H "X-Lumio-Secret: <your secret>" \
+  -H "X-Event-Id: ticket-1042" \
+  -d '{"subject": "Cannot log in", "body": "Password reset email never arrives."}'
+```
+
+A webhook can start a workflow at most 20 times an hour. Data from a webhook is treated as data, not instructions, so
+text in it can't make an agent send or change anything without your approval.
+
+## Example: invoice and PO reconciliation
+
+1. **Templates → Operations → Invoice and PO reconciliation → Use template.**
+2. The workflow is **Sequential** with three steps: **Extract → Match → Exceptions**.
+3. Paste your purchase orders and invoices into **Input**, then click **Run now**.
+4. When the run succeeds, open it. The **Exceptions** step lists every price, quantity or missing-PO problem.
+
+## Example: social post drafting
+
+1. **Templates → Marketing → Social post drafting → Use template.**
+2. The workflow is **Parallel + merge**, with LinkedIn, X thread and Instagram branches and a **Merge** step.
+3. Type the announcement into **Input**, then click **Run now**.
+4. The three branches run at the same time, and the merge step returns one consistent draft per channel.
+
+## Limits
+
+- 30 workflows per person, and 8 steps per workflow.
+- 3 runs at the same time per person.
+- A schedule can't repeat more often than every 15 minutes.
+- Webhooks: 64 KB per payload, and 20 runs per workflow per hour.
+
+## Troubleshooting
+
+| Problem | What to do |
+| --- | --- |
+| The page sends me to the login page | Sign in again. Your session ended. |
+| "3 workflow runs are already going" | Wait for a running workflow to finish. |
+| A step failed | Open the run, read the step's error, and fix its instruction or its agent's connections. |
+| The run is stuck on **Needs approval** | Open that step's conversation and approve or decline the action. |
+| The webhook returns 404 | Check the address and the secret. If you made a new secret, update it in the other app. |
+| A scheduled workflow didn't run | Check that the switch is on and that **Next run** shows a time. |
