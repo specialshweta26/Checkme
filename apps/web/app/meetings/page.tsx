@@ -265,7 +265,12 @@ export default function MeetingsPage() {
   }, [refresh]);
 
   useEffect(() => {
-    getMe().then(setMe).catch(() => setMe(null));
+    getMe()
+      .then((user) => {
+        if (!user) window.location.replace("/login");
+        else setMe(user);
+      })
+      .catch(() => setMe(null));
     meetingsStatus().then((s) => setEnabled(s.enabled));
     void refresh();
     void loadUpcoming();
