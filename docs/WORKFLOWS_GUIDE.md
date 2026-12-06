@@ -35,6 +35,22 @@ This guide is for people using Lumio. For the design and the API, see [AGENT_BUI
 | Operations | Daily KPI digest, Invoice and PO reconciliation, Vendor follow-ups |
 | Support | Ticket triage, Reply from knowledge base, Escalation routing, Support request router |
 
+## Option C: ask in chat
+
+Tell your Chief (or any agent) what you want, for example:
+
+> Set up a workflow that every weekday at 9:00 finds vendors who haven't replied in 3 days and has Writer draft one
+> follow-up per vendor.
+
+The agent picks a fitting template or designs the steps, then shows a card with the steps, agents and trigger. Click
+**Confirm** to save it; nothing is saved before that. You can then say things like:
+
+- "Turn the vendor workflow off", "run it on Mondays instead", "add a step that summarises the drafts".
+- "Run Chase vendors now with: Acme, Globex."
+- "How did my KPI digest do this week?"
+
+Changes ask for confirmation the same way. To fine-tune a workflow, open the link the agent gives you.
+
 ## Option B: build one from scratch
 
 ### 1. Create it

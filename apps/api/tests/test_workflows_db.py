@@ -407,3 +407,73 @@ async def test_a_workflow_shared_with_a_team_becomes_a_teammates_own_copy(env): 
     assert (await ana.delete(f"/api/teams/{team}/workflows/{shared[0]['id']}")).status_code == 200
     log = [a["action"] for a in (await ana.get(f"/api/teams/{team}/activity")).json()]
     assert {"workflow_shared", "workflow_added", "workflow_unshared"} <= set(log)
+
+
+async def test_workflows_can_be_built_changed_and_run_from_chat(wired):
+    from types import SimpleNamespace
+
+    from app.agent.confirm import read_confirm
+    from app.agent.tool_scope import GROUPS
+    from app.models import Workflow
+    from app.workflows import chat_tools as wf
+
+    factory, calls = wired
+    user, (chief, writer) = await _user_with_agents(factory, "Writer")
+    async with factory() as db:
+        ctx = SimpleNamespace(db=db, user=user, pending=[], confirmations=[], auto_confirm=False, job=None, injections=[])
+        tpl = await wf.list_templates(ctx, "Operations")
+        assert {t["key"] for t in tpl["templates"]} >= {"vendor_followups", "kpi_digest"}
+
+        # From a template, adapted: a step for a named agent and a weekday schedule. Nothing is saved yet.
+        card = await wf.request_create(ctx, template="vendor_followups", name="Chase vendors",
+                                       trigger={"type": "schedule", "schedule": {"kind": "weekdays", "at": "09:00"}},
+                                       steps=[{"name": "Find overdue", "instruction": "List overdue vendor threads as JSON.", "output_schema": {"type": "object"}},
+                                              {"name": "Draft", "instruction": "Draft one follow-up", "agent": "writer"}])  # fmt: skip
+        assert card["status"] == "awaiting_user_confirmation" and "Weekdays at 09:00" in card["preview"]["text"]
+        assert "2. Draft — Writer" in card["preview"]["text"]
+        assert (await db.execute(Workflow.__table__.select().where(Workflow.user_id == user.id))).all() == []
+        payload = read_confirm(ctx.pending[0]["token"])["payload"]
+        assert payload["slug"] == wf.SLUG and payload["tool"] == wf.CREATE
+        made = await wf.run_confirmed(ctx, payload["tool"], payload["args"])
+        assert made["ok"] and made["trigger"] == "Weekdays at 09:00" and made["link"].endswith(made["id"])
+        row = await db.get(Workflow, __import__("uuid").UUID(made["id"]))
+        assert row.steps[1]["agent_id"] == str(writer.id) and row.template_key == "vendor_followups"
+
+        # Change it by name: off, and a daily schedule.
+        ctx.pending.clear()
+        change = await wf.request_update(ctx, "chase", trigger={"type": "schedule", "schedule": {"kind": "daily", "at": "08:00"}}, enabled=False)
+        assert "Every day at 08:00" in change["preview"]["text"] or "08:00" in change["preview"]["text"]
+        p2 = read_confirm(ctx.pending[0]["token"])["payload"]
+        upd = await wf.run_confirmed(ctx, p2["tool"], p2["args"])
+        assert upd["ok"] and upd["enabled"] is False
+
+        listed = await wf.list_workflows(ctx)
+        assert listed["workflows"][0]["name"] == "Chase vendors" and listed["workflows"][0]["enabled"] is False
+
+        # Mistakes come back as errors the agent can fix; no card is made.
+        ctx.pending.clear()
+        assert "no agent called" in (await wf.request_create(ctx, name="X", steps=[{"instruction": "x", "agent": "Nobody"}]))["error"]
+        assert "at least two" in (await wf.request_create(ctx, name="X", mode="parallel", steps=[{"instruction": "x"}]))["error"]
+        assert "No workflow called" in (await wf.request_update(ctx, "nope", name="Y"))["error"]
+        assert ctx.pending == []
+
+        # Not from a scheduled task, nor after injected instructions.
+        unattended = SimpleNamespace(**{**ctx.__dict__, "auto_confirm": True})
+        assert "error" in await wf.request_create(unattended, template="kpi_digest")
+        tainted = SimpleNamespace(**{**ctx.__dict__, "injections": [{"source": "web"}]})
+        assert "error" in await wf.request_create(tainted, template="kpi_digest")
+        assert "error" in await wf.start_run(tainted, "Chase vendors")
+
+    async with factory() as db:
+        ctx = SimpleNamespace(db=db, user=user, pending=[], confirmations=[], auto_confirm=False, job=None, injections=[])
+        started = await wf.start_run(ctx, "Chase vendors", "Acme, Globex")
+        assert started["ok"] and "&run=" in started["link"]
+    async with _client(factory, user) as c:
+        await _wait(c, started["run_id"])
+    async with factory() as db:
+        ctx = SimpleNamespace(db=db, user=user, pending=[], confirmations=[], auto_confirm=False, job=None, injections=[])
+        runs = await wf.recent_runs(ctx, "Chase vendors")
+        assert runs["runs"][0]["status"] == "succeeded" and runs["runs"][0]["steps"][0].startswith("Find overdue")
+
+    names, _, signal = GROUPS["workflows"]
+    assert names.match("workflow_create") and signal.search("set up a workflow that runs every weekday")

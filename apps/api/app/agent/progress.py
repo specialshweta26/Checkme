@@ -184,6 +184,18 @@ def describe_tool(name: str, args: dict | None, connector_names: dict[str, str] 
         return "Looking up your agents and groups"
     if n == "create_agent":
         return f"Creating the agent {_quote(a.get('name'))}".rstrip()
+    if n == "workflow_templates":
+        return "Looking through workflow templates"
+    if n == "workflow_list":
+        return "Looking up your workflows"
+    if n == "workflow_create":
+        return f"Drafting the workflow {_quote(a.get('name') or a.get('template'))}".rstrip()
+    if n == "workflow_update":
+        return f"Drafting changes to {_quote(a.get('workflow'))}"
+    if n == "workflow_run":
+        return f"Starting {_quote(a.get('workflow'))}"
+    if n == "workflow_runs":
+        return f"Checking runs of {_quote(a.get('workflow'))}"
     if n == "update_agent":
         return f"Updating the agent {_quote(a.get('agent'))}".rstrip()
     if n == "create_agent_group":

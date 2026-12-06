@@ -3608,6 +3608,64 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         ctx.used_tools.append("delete_agent_group")
         return dumps(await workspace_tools.request_delete(ctx, "group", target))
 
+    from app.workflows import chat_tools as wf_tools
+
+    async def workflow_templates(category: str = "") -> str:
+        """List ready-made workflow templates (key, area, mode, steps). Use before workflow_create when one may fit."""
+        ctx.used_tools.append("workflow_templates")
+        return dumps(await wf_tools.list_templates(ctx, category), 16000)
+
+    async def workflow_list() -> str:
+        """List this user's workflows: name, mode, steps, trigger, on/off and the last run's status."""
+        ctx.used_tools.append("workflow_list")
+        return dumps(await wf_tools.list_workflows(ctx), 16000)
+
+    async def workflow_runs(workflow: str, limit: int = 5) -> str:
+        """Recent runs of one of the user's workflows (by name or id): status, each step's status and the output."""
+        ctx.used_tools.append("workflow_runs")
+        return dumps(await wf_tools.recent_runs(ctx, workflow, limit), 16000)
+
+    async def workflow_run(workflow: str, input: str = "") -> str:
+        """Start a run of one of the user's workflows now, with optional input (what this run should work on)."""
+        ctx.used_tools.append("workflow_run")
+        return dumps(await wf_tools.start_run(ctx, workflow, input))
+
+    async def workflow_create(
+        template: str = "",
+        name: str = "",
+        mode: str = "",
+        steps: list[dict] | None = None,
+        merge: dict | None = None,
+        trigger: dict | None = None,
+        options: dict | None = None,
+        description: str = "",
+    ) -> str:
+        """Propose a new workflow; the user confirms it on a card before it's saved. Start from a template key, or give
+        everything. mode: single | sequential | parallel | router | supervisor. steps: [{name, instruction, role?, agent?
+        (an agent's name; empty = Chief), condition?, output_schema?, for_each?, retry?}], at most 8. merge: the lead
+        step for parallel (merge), router (how to choose) or supervisor (goal). trigger: {type: manual} | {type: schedule,
+        schedule: {kind: daily|weekdays|weekly|interval, at: "HH:MM", weekday: 0-6, every_minutes}} | {type: webhook} |
+        {type: mail, sender} | {type: meeting, minutes} | {type: page, url, every_minutes, phrase?}. options: {memory,
+        approve_before_run, budget: {runs_per_day, turns_per_run}}. Ask the user only for what you can't infer."""
+        ctx.used_tools.append("workflow_create")
+        return dumps(await wf_tools.request_create(ctx, template, name, mode, steps, merge, trigger, options, description))
+
+    async def workflow_update(
+        workflow: str,
+        name: str = "",
+        mode: str = "",
+        steps: list[dict] | None = None,
+        merge: dict | None = None,
+        trigger: dict | None = None,
+        options: dict | None = None,
+        enabled: bool | None = None,
+        description: str | None = None,
+    ) -> str:
+        """Propose changes to one of the user's workflows (by name or id); the user confirms on a card. steps replaces
+        the whole list, so send every step (read them with workflow_list first). Same shapes as workflow_create."""
+        ctx.used_tools.append("workflow_update")
+        return dumps(await wf_tools.request_update(ctx, workflow, name, mode, steps, merge, trigger, options, enabled, description))
+
     from app.agent.harness_extra import extra_harness_tools
 
     tools = [
@@ -3661,6 +3719,10 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
             args_schema=StaffInput,
         ),
     ]
+    tools.extend(
+        StructuredTool.from_function(coroutine=fn, name=fn.__name__, description=fn.__doc__)
+        for fn in (workflow_templates, workflow_list, workflow_runs, workflow_run, workflow_create, workflow_update)
+    )
     tools.extend(extra_harness_tools(ctx))
     from app.api_connections import tool as api_tool
 
@@ -4209,6 +4271,10 @@ def system_prompt(
         "Checkme agents and groups: this user's own agents (you, Chief, and the others in the sidebar under Personal) and their groups "
         "are built into this app, not a connector. To list, create, rename or edit agents, or to create, rename, or change members of a group of agents, "
         "use list_agents_and_groups, create_agent, update_agent, create_agent_group, add_group_members, remove_group_members, rename_agent_group. "
+        "Workflows (one agent or a team running repetitive work on a trigger) are built in too: use workflow_templates, "
+        "workflow_list, workflow_create, workflow_update, workflow_run and workflow_runs, never a connector or schedule_task, "
+        "when the user asks to create, change, run or check a workflow, pipeline or multi-step automation. Prefer a template "
+        "that fits, adapt its steps to what the user said, and let the card do the confirming. "
         "When the user trains or customizes an agent by chat, use update_agent to revise its instructions or role; when they say 'remember this', "
         "use remember_for_me so the fact is saved to your own private memory. "
         "Never search_tools, list_connectors, or call_tool for these, and never offer a third-party app's 'group' (LiveChat, Slack, Teams, CRM) for them. "
@@ -5441,6 +5507,7 @@ async def _run_deep_agent(
     from langchain_core.messages import HumanMessage
 
     from app.agent import approval as _approval
+    from app.workflows import chat_tools as wf_chat
 
     approved: list = []  # approved actions' results, sent after the user's message
     # Iterate over a copy: running an approved action uses its approval up (removes it from ctx.confirmations).
@@ -5462,6 +5529,10 @@ async def _run_deep_agent(
             result = await workspace_tools.run_confirmed(ctx, tool, payload.get("args") or {})
             ctx.used_tools.append(tool)
             limit_chars, note = 2000, "Tell the user what happened."
+        elif slug == wf_chat.SLUG:
+            result = await wf_chat.run_confirmed(ctx, tool, payload.get("args") or {})
+            ctx.used_tools.append(tool)
+            limit_chars, note = 2000, "Tell the user what happened, with the workflow's link."
         elif slug == chat_connect.CONNECTORS_SLUG:
             result = await chat_connect.run_confirmed(ctx, tool, payload.get("args") or {})
             ctx.used_tools.append(tool)

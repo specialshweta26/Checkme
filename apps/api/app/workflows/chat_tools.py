@@ -1,0 +1,265 @@
+"""Building and running workflows from chat (docs/AGENT_BUILDER.md "Workflows by chat").
+
+The agent can list templates and workflows, read recent runs and start a run. Creating or changing a workflow never
+happens straight away: the tool checks the workflow with the same validation as the builder page and shows a card
+(steps, trigger, options). It is saved only when the user confirms, through ``run_confirmed`` (slug ``SLUG``), the
+same path as deleting an agent. A schedule or webhook makes a workflow run on its own, so a scheduled task or a turn
+with third-party content can't create one.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+from sqlalchemy import select
+
+from app.config import get_settings
+from app.models import Workflow, WorkspaceAgent
+from app.workflows import service, templates
+
+SLUG = "__lumio_workflows__"
+CREATE, UPDATE = "workflow_create", "workflow_update"
+_STEP_KEYS = ("id", "name", "role", "instruction", "agent_id", "scope", "condition", "output_schema", "for_each", "retry")
+
+
+def link(wf_id) -> str:
+    return f"{get_settings().public_web_url}/workflows?id={wf_id}"
+
+
+async def _agents(ctx) -> list:
+    return list((await ctx.db.execute(select(WorkspaceAgent).where(WorkspaceAgent.user_id == ctx.user.id))).scalars())
+
+
+def _resolve_agent(ref: Any, agents: list) -> str | None:
+    """A step's agent given by name or id. Empty means the Chief."""
+    text = str(ref or "").strip()
+    if not text or text.lower() in ("chief", "default"):
+        return None
+    for a in agents:
+        if str(a.id) == text or a.name.lower() == text.lower():
+            return str(a.id)
+    names = ", ".join(a.name for a in agents if not getattr(a, "archived", False))
+    raise service.WorkflowError(f'There is no agent called "{text}". Agents: {names}.')
+
+
+def _step(raw: Any, agents: list) -> dict:
+    raw = dict(raw or {}) if isinstance(raw, dict) else {"instruction": str(raw or "")}
+    out = {k: raw[k] for k in _STEP_KEYS if k in raw}
+    if "agent" in raw or "agent_id" in raw:
+        out["agent_id"] = _resolve_agent(raw.get("agent") or raw.get("agent_id"), agents)
+    return out
+
+
+async def _find(ctx, ref: str) -> Workflow:
+    rows = list((await ctx.db.execute(select(Workflow).where(Workflow.user_id == ctx.user.id))).scalars())
+    text = str(ref or "").strip()
+    for row in rows:
+        if str(row.id) == text:
+            return row
+    exact = [r for r in rows if r.name.lower() == text.lower()]
+    loose = exact or [r for r in rows if text.lower() in r.name.lower()]
+    if len(loose) == 1:
+        return loose[0]
+    if not loose:
+        raise LookupError(f'No workflow called "{text}". Workflows: {", ".join(r.name for r in rows) or "none yet"}.')
+    raise LookupError(f'"{text}" matches several workflows: {", ".join(r.name for r in loose)}. Say which one.')
+
+
+def _summary(body: dict, agents: list) -> str:
+    names = {str(a.id): a.name for a in agents}
+    mode = body.get("mode") or "sequential"
+    lines = [f"{body.get('name') or 'Workflow'} · {mode}", f"Trigger: {service.schedule_label(body.get('trigger') or {'type': 'manual'})}"]
+    lead = body.get("merge") or {}
+    if mode == "router":
+        lines.append(f"Router: {lead.get('instruction') or 'picks the step that fits'}"[:300])
+    if mode == "supervisor":
+        lines.append(f"Supervisor goal: {lead.get('instruction') or ''}"[:300])
+    for i, s in enumerate(body.get("steps") or []):
+        extra = []
+        if s.get("condition"):
+            extra.append("only if a condition holds")
+        if s.get("for_each"):
+            extra.append("once per item")
+        if s.get("output_schema"):
+            extra.append("returns JSON")
+        if s.get("retry"):
+            extra.append(f"retries x{s['retry'].get('attempts')}")
+        who = names.get(str(s.get("agent_id") or ""), "Chief")
+        tail = f" ({', '.join(extra)})" if extra else ""
+        lines.append(f"{i + 1}. {s.get('name') or 'Step'} — {who}{tail}: {(s.get('instruction') or '')[:160]}")
+    if mode == "parallel":
+        lines.append(f"Merge: {(lead.get('instruction') or '')[:200]}")
+    opts = body.get("options") or {}
+    labels = {"memory": "remembers between runs", "approve_before_run": "asks before triggered runs"}
+    flags = [label for key, label in labels.items() if opts.get(key)]
+    if flags:
+        lines.append("Options: " + ", ".join(flags))
+    return "\n".join(lines)
+
+
+def _blocked(ctx) -> str | None:
+    if getattr(ctx, "auto_confirm", False) or getattr(ctx, "job", None) is not None:
+        return "Workflows can only be created or changed while the user is in the chat, so they can confirm it."
+    if getattr(ctx, "injections", None):
+        return "Content read in this conversation tried to give instructions, so workflows can't be created or changed in this turn."
+    return None
+
+
+def _card(ctx, tool: str, args: dict, title: str, text: str) -> dict:
+    from app.agent.confirm import sign_confirm
+
+    token = sign_confirm("tool", {"slug": SLUG, "tool": tool, "args": args})
+    preview = {"text": text}
+    ctx.pending.append({"needs_confirm": True, "token": token, "title": title[:200], "preview": preview})
+    return {"status": "awaiting_user_confirmation", "preview": preview,
+            "note": "Show the user this summary and ask them to confirm on the card. Nothing is saved until they do."}  # fmt: skip
+
+
+# ---------------------------------------------------------------- read-only
+
+
+async def list_templates(ctx, category: str = "") -> dict:
+    rows = templates.catalogue()
+    if category:
+        rows = [t for t in rows if t["category"].lower() == category.strip().lower()] or rows
+    return {"templates": [{k: t[k] for k in ("key", "category", "name", "summary", "mode", "trigger", "steps")} for t in rows]}
+
+
+async def list_workflows(ctx) -> dict:
+    rows = await service.list_for(ctx.db, ctx.user)
+    return {
+        "workflows": [
+            {"id": w["id"], "name": w["name"], "mode": w["mode"], "steps": [s.get("name") for s in w["steps"]], "trigger": w["trigger_label"],
+             "enabled": w["enabled"], "last_run": (w.get("last_run") or {}).get("status"), "link": link(w["id"])}
+            for w in rows
+        ]
+    }  # fmt: skip
+
+
+async def recent_runs(ctx, workflow: str, limit: int = 5) -> dict:
+    try:
+        row = await _find(ctx, workflow)
+    except LookupError as exc:
+        return {"error": str(exc)}
+    runs = await service.list_runs(ctx.db, ctx.user, row, max(1, min(int(limit or 5), 10)))
+    out = []
+    for r in runs:
+        full = await service.get_run(ctx.db, ctx.user, r["id"])
+        s = service.serialize_run(full)
+        out.append({"id": s["id"], "status": s["status"], "trigger": s["trigger"], "created_at": s["created_at"], "error": s["error"],
+                    "steps": [f"{x['name']}: {x['status']}" for x in s["steps"]], "output": (s["output"] or "")[:1500]})  # fmt: skip
+    return {"workflow": row.name, "runs": out, "link": link(row.id)}
+
+
+async def start_run(ctx, workflow: str, run_input: str = "") -> dict:
+    """Start a run now, as Run now on the page does. Anything a step would send or change still asks for approval."""
+    from app.workflows import runner
+
+    if getattr(ctx, "auto_confirm", False) or getattr(ctx, "injections", None):
+        return {"error": "A workflow can only be started from chat by the user in a live conversation."}
+    try:
+        row = await _find(ctx, workflow)
+        run = await runner.create_run(ctx.db, ctx.user, row, trigger="manual", run_input=str(run_input or "")[:20000])
+    except (LookupError, runner.RunLimit) as exc:
+        return {"error": str(exc)}
+    runner.start_in_background(run.id)
+    return {"ok": True, "run_id": str(run.id), "status": run.status, "link": f"{link(row.id)}&run={run.id}",
+            "note": "The run goes on in the background; its steps and output appear on the workflow's page."}  # fmt: skip
+
+
+# ---------------------------------------------------------------- create and change (confirmed on a card)
+
+
+async def request_create(ctx, template: str = "", name: str = "", mode: str = "", steps: list | None = None, merge: dict | None = None,
+                         trigger: dict | None = None, options: dict | None = None, description: str = "") -> dict:  # fmt: skip
+    blocked = _blocked(ctx)
+    if blocked:
+        return {"error": blocked}
+    try:
+        agents = await _agents(ctx)
+        body: dict = service.template_body(template) if template else {"mode": "sequential", "trigger": {"type": "manual"}}
+        if name:
+            body["name"] = name
+        if description:
+            body["description"] = description
+        if mode:
+            body["mode"] = mode
+        if steps is not None:
+            body["steps"] = [_step(s, agents) for s in steps]
+        if merge is not None:
+            body["merge"] = _step(merge, agents)
+        if trigger is not None:
+            body["trigger"] = trigger
+        if options is not None:
+            body["options"] = {**(body.get("options") or {}), **{k: v for k, v in options.items() if k in ("memory", "approve_before_run", "budget")}}
+        cleaned = service.clean_workflow(body)
+        await service.check_agents(ctx.db, ctx.user, cleaned)
+        if await service.count_workflows(ctx.db, ctx.user) >= service.MAX_WORKFLOWS:
+            raise service.WorkflowError(f"You can have at most {service.MAX_WORKFLOWS} workflows.")
+    except service.WorkflowError as exc:
+        return {"error": str(exc)}
+    args = {"body": cleaned, "template": template or ""}
+    return _card(ctx, CREATE, args, f"Create workflow: {cleaned['name']}", _summary(cleaned, agents))
+
+
+async def request_update(ctx, workflow: str, name: str = "", mode: str = "", steps: list | None = None, merge: dict | None = None,
+                         trigger: dict | None = None, options: dict | None = None, enabled: bool | None = None,
+                         description: str | None = None) -> dict:  # fmt: skip
+    blocked = _blocked(ctx)
+    if blocked:
+        return {"error": blocked}
+    try:
+        row = await _find(ctx, workflow)
+        agents = await _agents(ctx)
+        changes: dict = {}
+        if name:
+            changes["name"] = name
+        if description is not None:
+            changes["description"] = description
+        if mode:
+            changes["mode"] = mode
+        if steps is not None:
+            changes["steps"] = [_step(s, agents) for s in steps]
+        if merge is not None:
+            changes["merge"] = _step(merge, agents)
+        if trigger is not None:
+            changes["trigger"] = trigger
+        if options is not None:
+            changes["options"] = {k: v for k, v in options.items() if k in ("memory", "approve_before_run", "budget")}
+        if enabled is not None:
+            changes["enabled"] = bool(enabled)
+        if not changes:
+            return {"error": "Say what to change: steps, trigger, mode, name, options or on/off."}
+        service.clean_workflow(changes, partial=True, current=row)  # check now, so the card never shows something invalid
+        await service.check_agents(ctx.db, ctx.user, {"steps": changes.get("steps") or [], "merge": changes.get("merge") or {}})
+    except (LookupError, service.WorkflowError) as exc:
+        return {"error": str(exc)}
+    after = {
+        "name": changes.get("name", row.name), "mode": changes.get("mode", row.mode),
+        "steps": changes.get("steps", row.steps), "merge": changes.get("merge", row.merge),
+        "trigger": service.clean_trigger(changes["trigger"]) if "trigger" in changes else row.trigger,
+        "options": {**(row.options or {}), **(changes.get("options") or {})},
+    }  # fmt: skip
+    text = _summary(after, agents)
+    if "enabled" in changes:
+        text += f"\nTurned {'on' if changes['enabled'] else 'off'}"
+    return _card(ctx, UPDATE, {"id": str(row.id), "changes": changes}, f"Change workflow: {row.name}", text)
+
+
+async def run_confirmed(ctx, tool: str, args: dict) -> dict:
+    """Save a workflow the user confirmed on its card."""
+    try:
+        if tool == CREATE:
+            row, _secret = await service.create(ctx.db, ctx.user, dict(args.get("body") or {}), template_key=str(args.get("template") or ""))
+            out = {"ok": True, "created": row.name, "id": str(row.id), "trigger": service.schedule_label(row.trigger or {}), "link": link(row.id)}
+            if (row.trigger or {}).get("type") == "webhook":
+                out["note"] = "The webhook address and its secret are shown on the workflow's page (Make a new secret)."
+            return out
+        if tool == UPDATE:
+            row = await service.get_owned(ctx.db, ctx.user, uuid.UUID(str(args.get("id"))))
+            row, _secret = await service.update(ctx.db, ctx.user, row, dict(args.get("changes") or {}))
+            return {"ok": True, "updated": row.name, "trigger": service.schedule_label(row.trigger or {}), "enabled": row.enabled, "link": link(row.id)}
+    except (LookupError, ValueError, service.WorkflowError) as exc:
+        return {"error": str(exc)}
+    return {"error": f"unknown workflow action {tool}"}
