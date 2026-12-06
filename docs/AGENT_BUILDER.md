@@ -37,8 +37,12 @@ Step-by-step instructions for users are in [WORKFLOWS_GUIDE.md](WORKFLOWS_GUIDE.
   | `single` | One step. |
   | `sequential` | Steps run in order. Each step gets the run's input and the previous step's output. A failed step stops the run. |
   | `parallel` | All steps run at once on the same input. The merge step then gets every branch's output and writes the result. A failed branch is reported to the merge step and the run still finishes. |
-  | `router` | Phase 2. A router picks one step for the input. |
-  | `supervisor` | Phase 2. A supervisor agent hands sub-tasks to worker steps and decides when the work is done. |
+  | `router` | A quick small-model decision picks the one step that fits the input; only that step runs. The choice and its reason are kept on the run. If the router can't decide, the first step runs and the run says why. |
+  | `supervisor` | A supervisor hands tasks to the worker steps in rounds (tasks in one round run at the same time), sees their outputs, and decides when the work is done: at most 4 rounds and 6 tasks per run. Its own agent then writes the final answer. Every decision is kept on the run. Without a model it gives each worker its own step once. |
+
+  The lead of a parallel, router or supervisor workflow (the merge step, the router or the supervisor) is stored in
+  the workflow's `merge` field. Router and supervisor decisions use the user's own model choice (Models page) and are
+  metered as `workflow:decisions`. Workers that get a task written by the supervisor run with `untrusted_input`.
 
 - **Triggers:**
   - **manual:** Run now, with optional input.
@@ -93,6 +97,8 @@ Step-by-step instructions for users are in [WORKFLOWS_GUIDE.md](WORKFLOWS_GUIDE.
 | Support | Ticket triage | sequential: classify → route | webhook |
 | Support | Reply from knowledge base | sequential: retrieve → draft → check | webhook |
 | Support | Escalation routing | parallel: severity, account value and history → escalation decision | webhook |
+| Support | Support request router | router: billing, technical or sales | webhook |
+| Marketing | Research brief | supervisor: researcher, analyst and writer | manual |
 
 The catalogue is in `apps/api/app/workflows/templates.py`. Templates only draft and report. Anything they send or
 change goes through approval.
@@ -103,7 +109,7 @@ change goes through approval.
 | --- | --- |
 | Tables `workflows`, `workflow_runs` | `apps/api/app/models.py` (`Workflow`, `WorkflowRun`) |
 | Validation, schedules, CRUD | `apps/api/app/workflows/service.py` |
-| Engine (single, sequential, parallel) | `apps/api/app/workflows/engine.py` |
+| Engine (all modes) | `apps/api/app/workflows/engine.py` |
 | Running a step as an agent, background runs, scheduler | `apps/api/app/workflows/runner.py` |
 | Routes | `apps/api/app/workflows/routes.py` |
 | Templates | `apps/api/app/workflows/templates.py` |
@@ -129,12 +135,12 @@ Run history showed every step's status, time, output and a link to its conversat
    - Run history with per-step output.
    - 13 templates.
    - Builder page on web and desktop.
-2. **Router and supervisor.**
-   - `router`: a cheap model call picks one step from the step names and roles, and the choice and its reason are
+2. **Done: router and supervisor.**
+   - `router`: a small-model call picks one step from the step names and roles; the choice and its reason are
      recorded on the run.
-   - `supervisor`: a supervisor agent gets a `delegate_to_step` tool, with at most 6 delegations per run, and writes
-     the final answer.
-   - Both show their decisions in run history.
+   - `supervisor`: rounds of small-model planning hand tasks to workers (at most 6 per run, parallel within a
+     round), then the supervisor's agent writes the final answer.
+   - Both show their decisions in run history. Two new templates: Support request router and Research brief.
 3. **Building blocks per step.**
    - Saved HTTP API connections: base URL, auth header kept in the vault, allowed methods and hosts, checked for SSRF
      like `urlsafety`. They are exposed to agents as an `http_request` tool.

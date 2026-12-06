@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -16,8 +17,16 @@ from app.models import User, Workflow, WorkflowRun, WorkspaceAgent
 from app.security import random_token
 from app.workflows import templates
 
-MODES = ("single", "sequential", "parallel")
-PLANNED_MODES = ("router", "supervisor")
+MODES = ("single", "sequential", "parallel", "router", "supervisor")
+PLANNED_MODES: tuple[str, ...] = ()
+# Modes with a lead step, kept in the workflow's `merge` field: the merge step, the router or the supervisor.
+LEAD_MODES = ("parallel", "router", "supervisor")
+LEAD_DEFAULTS = {
+    "parallel": ("Merge", "Combine the branch outputs into one clear result. Note any branch that failed."),
+    "router": ("Router", "Pick the one step that fits the input best."),
+    "supervisor": ("Supervisor", "Get the work done well using the workers, then write the final result."),
+}
+RESERVED_IDS = ("merge", "router", "supervisor")
 TRIGGERS = ("manual", "schedule", "webhook")
 SCHEDULE_KINDS = ("interval", "daily", "weekdays", "weekly")
 MAX_STEPS = 8
@@ -58,7 +67,7 @@ def clean_step(raw: dict, index: int) -> dict:
         raise WorkflowError(f"Step {index + 1} needs an instruction.")
     sid = _text(raw.get("id"), 40) or f"s{index + 1}"
     return {
-        "id": sid if sid != "merge" else f"s{index + 1}",
+        "id": sid if sid not in RESERVED_IDS and not re.fullmatch(r"d\d+", sid) else f"s{index + 1}",
         "name": _text(raw.get("name"), 80) or f"Step {index + 1}",
         "agent_id": _agent_ref(raw.get("agent_id")),
         "role": _text(raw.get("role"), 1000),
@@ -184,14 +193,20 @@ def clean_workflow(body: dict, *, partial: bool = False, current: Workflow | Non
         raise WorkflowError("A single-agent workflow has one step. Use sequential or parallel for more.")
     if mode == "parallel" and len(steps_now or []) < 2:
         raise WorkflowError("A parallel workflow needs at least two branches.")
-    if "merge" in body or (not partial and mode == "parallel"):
+    if mode == "router" and len(steps_now or []) < 2:
+        raise WorkflowError("A router workflow needs at least two steps to choose from.")
+    mode_changed = bool(current) and mode != current.mode
+    if mode in LEAD_MODES and ("merge" in body or not partial or mode_changed):
         m = body.get("merge") or {}
+        if mode_changed and "merge" not in body:
+            m = {}
+        name, instruction = LEAD_DEFAULTS[mode]
         out["merge"] = {
-            "name": _text(m.get("name"), 80) or "Merge",
-            "agent_id": _agent_ref(m.get("agent_id")),
+            "name": _text(m.get("name"), 80) or name,
+            # The router is a small-model decision, not an agent turn.
+            "agent_id": None if mode == "router" else _agent_ref(m.get("agent_id")),
             "role": _text(m.get("role"), 1000),
-            "instruction": _text(m.get("instruction"), 6000)
-            or "Combine the branch outputs into one clear result. Note any branch that failed.",
+            "instruction": _text(m.get("instruction"), 6000) or instruction,
         }
     if not partial or "trigger" in body:
         out["trigger"] = clean_trigger(body.get("trigger"))
@@ -242,7 +257,7 @@ def serialize(row: Workflow, tz: ZoneInfo | None = None, *, last_run: dict | Non
         "description": row.description or "",
         "mode": row.mode,
         "steps": list(row.steps or []),
-        "merge": dict(row.merge or {}) if row.mode == "parallel" else None,
+        "merge": dict(row.merge or {}) if row.mode in LEAD_MODES else None,
         "trigger": trigger,
         "trigger_label": schedule_label(trigger),
         "webhook_url": webhook_url(row.id) if trigger.get("type") == "webhook" else None,
@@ -283,7 +298,7 @@ def serialize_run(run: WorkflowRun, *, full: bool = True) -> dict:
 def apply(row: Workflow, data: dict, user: User) -> None:
     for key, value in data.items():
         setattr(row, key, value)
-    if row.mode != "parallel":
+    if row.mode not in LEAD_MODES:
         row.merge = {}
     row.next_run_at = next_run(row.trigger or {}, _tz(user)) if row.enabled else None
 

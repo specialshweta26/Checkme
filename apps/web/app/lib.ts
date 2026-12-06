@@ -1086,15 +1086,18 @@ export async function approveChatApproval(item: ApprovalItem) {
 
 // ---------------------------------------------------------------- Workflows (docs/AGENT_BUILDER.md)
 
-export type WorkflowMode = "single" | "sequential" | "parallel";
+export type WorkflowMode = "single" | "sequential" | "parallel" | "router" | "supervisor";
 export type WorkflowStep = { id?: string; name: string; agent_id?: string | null; role?: string; instruction: string };
 export type WorkflowSchedule = { kind: "interval" | "daily" | "weekdays" | "weekly"; at?: string; weekday?: number; every_minutes?: number };
 export type WorkflowTrigger = { type: "manual" | "schedule" | "webhook"; schedule?: WorkflowSchedule };
 export type StepRecord = {
   id: string;
   name: string;
-  kind: "step" | "merge";
+  kind: "step" | "merge" | "router" | "supervisor" | "delegation";
   agent_id?: string | null;
+  task?: string;
+  decision?: { step: string; reason: string };
+  decisions?: { round: number; action: "delegate" | "finish"; reason: string; tasks?: { worker: string; task: string }[] }[];
   status: "pending" | "running" | "succeeded" | "failed" | "skipped" | "needs_approval";
   input?: string;
   output?: string;

@@ -120,6 +120,32 @@ def make_step_runner(user_id, wf_name: str):
     return run_step
 
 
+def make_decider(user_id):
+    """decide() for router and supervisor workflows: one small-model JSON call with the user's own model choice."""
+
+    async def decide(messages: list[dict]) -> dict:
+        import json
+
+        from app import llm_gateway
+        from app.llm import chat_complete, small_model
+
+        async with SessionLocal() as db:
+            user = await db.get(User, user_id)
+            tokens = await llm_gateway.enter(db, user)
+        try:
+            _meter("workflow:decisions", user_id)
+            resp = await asyncio.wait_for(
+                chat_complete(messages, response_format={"type": "json_object"}, max_tokens=600, model=small_model()), 60
+            )
+        finally:
+            llm_gateway.leave(tokens)
+        raw = resp.choices[0].message.content if hasattr(resp, "choices") else str(resp)
+        out = json.loads(raw or "{}")
+        return out if isinstance(out, dict) else {}
+
+    return decide
+
+
 async def active_runs(db, user_id) -> int:
     return int(
         (
@@ -153,7 +179,7 @@ async def create_run(db, user: User, wf: Workflow, *, trigger: str, run_input: s
     return run
 
 
-async def execute_run(run_id, *, run_step=None) -> None:
+async def execute_run(run_id, *, run_step=None, decide=None) -> None:
     """Run one queued run to the end, saving each step's progress as it goes."""
     async with SessionLocal() as db:
         run = await db.get(WorkflowRun, run_id)
@@ -178,6 +204,7 @@ async def execute_run(run_id, *, run_step=None) -> None:
                 on_change=on_change,
                 untrusted_input=trigger == "webhook",
                 records=[dict(s) for s in (run.steps or [])],
+                decide=decide or make_decider(user_id),
             )
         except Exception as exc:  # noqa: BLE001
             log.exception("workflow run %s failed", run_id)

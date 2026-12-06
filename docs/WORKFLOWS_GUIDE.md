@@ -30,10 +30,10 @@ This guide is for people using Lumio. For the design and the API, see [AGENT_BUI
 
 | Area | Templates |
 | --- | --- |
-| Marketing | Content calendar, Social post drafting, Competitor watch, Lead enrichment |
+| Marketing | Content calendar, Social post drafting, Competitor watch, Lead enrichment, Research brief |
 | HR | Résumé screening, Onboarding checklist, Policy questions |
 | Operations | Daily KPI digest, Invoice and PO reconciliation, Vendor follow-ups |
-| Support | Ticket triage, Reply from knowledge base, Escalation routing |
+| Support | Ticket triage, Reply from knowledge base, Escalation routing, Support request router |
 
 ## Option B: build one from scratch
 
@@ -52,11 +52,11 @@ Under **Team**, pick a mode:
 | **Single agent** | One agent can do the whole task. | One step. |
 | **Sequential** | The work happens in stages, and each stage needs the last one's result. | Steps run in order. Each step gets the run's input and the previous step's output. If a step fails, the steps after it are skipped. |
 | **Parallel + merge** | Several independent views of the same input should be combined. | All branches run at the same time on the same input. A **Merge** step then combines their outputs. If one branch fails, the merge step is told and the run still finishes. |
-
-*Router · Supervisor* is shown greyed out. It isn't available yet.
+| **Router** | Different inputs need different handling, for example billing vs technical tickets. | A quick decision picks the one step that fits the input, and only that step runs. Under **How to choose**, describe when to pick each step. |
+| **Supervisor** | The work needs planning: who does what depends on what earlier workers found. | A supervisor hands tasks to the workers in rounds (up to 6 tasks), reads their results, then writes the final answer. Under **Goal**, say what the team should deliver. |
 
 The flow diagram under the modes shows the steps: **Input → Step 1 → Step 2 → …**, or for parallel,
-**Input → branches → Merge**.
+**Input → branches → Merge**. A router or supervisor workflow shows the lead first, then its steps.
 
 ### 3. Add and edit the steps
 
@@ -70,7 +70,8 @@ The flow diagram under the modes shows the steps: **Input → Step 1 → Step 2 
      the amount of the difference*.
 3. Use **Move up** and **Move down** to change the order, and **Remove** to delete a step.
 4. In parallel mode, also click **Merge** and write how to combine the branches, for example *Combine into one post
-   per channel, with a consistent message*.
+   per channel, with a consistent message*. In router mode, click **Router** and describe how to choose; in
+   supervisor mode, click **Supervisor** and write the goal.
 
 Tips for good instructions:
 
@@ -106,6 +107,7 @@ the workflow off or on. A workflow that is off doesn't run on its schedule or fr
    - its output;
    - the tools it used and any error;
    - **Open conversation**, which opens the step's full conversation with the agent.
+   - For a router, which step it chose and why; for a supervisor, each round's tasks and the reason.
 
 | Status | Meaning |
 | --- | --- |
