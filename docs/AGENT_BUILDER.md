@@ -1,0 +1,143 @@
+# Agent builder and workflows
+
+Lumio already lets each user keep up to 20 agents. Each agent has its own instructions, connectors, skills, memory and
+routines. The agent builder adds **workflows**: one agent or a team of agents that runs a piece of repetitive work end
+to end. A workflow can be started by hand, on a schedule or by a webhook, and every run keeps each step's output.
+
+## Gap review (December 2026)
+
+| Need | What exists | What was missing |
+| --- | --- | --- |
+| **Single agent** | `WorkspaceAgent` (`app/agents`): name, instructions, focus, lessons, limits, its own browser. Runs through `run_deep_agent` (`app/agent/deep.py`). | Nothing structural. A single agent couldn't be packaged with a fixed task, input and trigger as one reusable unit. |
+| **Memory** | User-scoped memory shared by a user's agents (`recall_block`, `app/memory_engine`) and kept apart between users. | Nothing. Steps run as a real agent, so they recall and learn like a chat does. |
+| **Tools** | Per-agent connector and Composio toolkit assignments (`AgentConnector`, `AgentToolkit`), the MCP gateway, built-in Gmail and Outlook, and `web_search` / `web_fetch`. | **Plain HTTP APIs.** There is no saved "API connection" (base URL, auth header, allowed methods) that an agent can call with POST, PUT or PATCH. Planned for phase 3. |
+| **Skills** | Recorded and written skills per agent (`AgentSkill`, `app/skills`), shared through Teams. | Nothing. A step picks an agent and gets that agent's skills. Choosing named skills per step is planned for phase 3. |
+| **Multi-agent** | Group chats (`AgentGroup`), handoffs between agents with receipts (`app/handoffs`), delegated background jobs (`app/jobs`). These are all conversational and ad hoc. | **Defined teams.** There was no saved structure for a sequential pipeline, a parallel fan-out with a merge step, a supervisor or a router. |
+| **Triggers** | Routines (`ScheduledTask`, natural-language schedules), automations for webhooks, mail, meetings and page or inbox watches (`app/automations`). Each runs **one** agent with one instruction. | **Triggers for a multi-step workflow**, and a run history that shows each step's own input, output, timing and failure. |
+| **Run history** | `ScheduledRun` (one row per routine run), job timelines and traces (`app/jobs`). | **Per-step output** for a team run. |
+| **Templates** | Agent "ideas" and focus presets (`agents/focus.py`, `onboarding.py`). | Ready-made **workflows** for real repetitive work in marketing, HR, operations and support. |
+| **Builder UI** | Agent profile editor, routines dashboard, skill flow editor. | A workflow editor with visual steps, a template gallery, run now, and run history. |
+| **Desktop** | The Tauri app loads the web app, so new pages work there with no desktop build. | Nothing. |
+
+## Design
+
+- **A workflow** (`workflows` table) has a name, a **mode**, ordered **steps**, an optional **merge** step and a
+  **trigger**.
+- **A step** names an agent (empty means the user's Chief), a **role** (who this agent is for this step) and an
+  **instruction** (what to do).
+  - A step runs as that agent, so it uses that agent's memory, connectors, Composio toolkits, MCP servers and skills.
+  - Templates use the Chief with a role per step, so a template never uses up the 20-agent limit. Point a step at a
+    specialised agent to give it narrower tools.
+- **Modes:**
+
+  | Mode | How it runs |
+  | --- | --- |
+  | `single` | One step. |
+  | `sequential` | Steps run in order. Each step gets the run's input and the previous step's output. A failed step stops the run. |
+  | `parallel` | All steps run at once on the same input. The merge step then gets every branch's output and writes the result. A failed branch is reported to the merge step and the run still finishes. |
+  | `router` | Phase 2. A router picks one step for the input. |
+  | `supervisor` | Phase 2. A supervisor agent hands sub-tasks to worker steps and decides when the work is done. |
+
+- **Triggers:**
+  - **manual:** Run now, with optional input.
+  - **schedule:** every N minutes (at least 15), daily, weekdays or weekly at a time, in the user's timezone.
+  - **webhook:** `POST /api/workflow-hooks/{id}` with header `X-Lumio-Secret: <secret>`. The JSON body becomes the
+    run's input. An `X-Event-Id` header makes repeated deliveries of the same event run only once.
+- **Safety:**
+  - Input from a webhook and output from earlier steps reach the next step wrapped in tags and labelled as data, not
+    instructions (docs/GUARDRAILS.md).
+  - Steps that read them run with `untrusted_input`, so sending or changing anything for other people still asks.
+  - An action that needs approval parks a background job on the step's conversation, and the run ends as **Waiting for
+    approval**. Nothing outbound happens without the user.
+- **Run history** (`workflow_runs` table) keeps each step's status, input, output, tools used, timing, error and
+  conversation. A run that a restart interrupted is marked failed when the server starts again.
+- **Limits:**
+  - 8 steps per workflow and 30 workflows per user.
+  - 3 runs at once per user.
+  - 64 KB of webhook payload.
+  - 20 runs per workflow per hour from webhooks.
+- **Metering:** each run counts `workflow:runs` and each step counts `workflow:steps` (`meter.count`). Model use is
+  metered as for any agent turn.
+
+## API
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | `/api/workflows` | the user's workflows |
+| GET | `/api/workflows/templates` | the template catalogue |
+| POST | `/api/workflows` | create (body: `name`, `mode`, `steps`, `merge`, `trigger`, …) |
+| POST | `/api/workflows/from-template` | create from a template (`{"template": key}`) |
+| GET / PATCH / DELETE | `/api/workflows/{id}` | read, edit, delete |
+| POST | `/api/workflows/{id}/webhook-secret` | make a new webhook secret, shown once |
+| POST | `/api/workflows/{id}/run` | start a run (`{"input": "…"}`), returns the run at once |
+| GET | `/api/workflows/{id}/runs` | run history |
+| GET | `/api/workflows/runs/{run_id}` | one run with each step's output |
+| POST | `/api/workflow-hooks/{id}` | webhook trigger (no session, needs the secret) |
+
+## Templates
+
+| Area | Template | Mode | Trigger |
+| --- | --- | --- | --- |
+| Marketing | Content calendar | sequential: research → plan → review | weekly |
+| Marketing | Social post drafting | parallel: LinkedIn, X and Instagram writers → editor | manual |
+| Marketing | Competitor watch | parallel: product, pricing and news scouts → analyst | weekly |
+| Marketing | Lead enrichment | sequential: research → qualify → CRM note | webhook |
+| HR | Résumé screening | sequential: requirements → score → shortlist note | manual |
+| HR | Onboarding checklist | sequential: plan → checklist → welcome note | webhook |
+| HR | Policy questions | single: policy answerer | manual |
+| Operations | Daily KPI digest | parallel: sales, support and finance → digest | weekdays |
+| Operations | Invoice and PO reconciliation | sequential: extract → match → exceptions | manual |
+| Operations | Vendor follow-ups | sequential: find overdue → draft follow-ups | weekdays |
+| Support | Ticket triage | sequential: classify → route | webhook |
+| Support | Reply from knowledge base | sequential: retrieve → draft → check | webhook |
+| Support | Escalation routing | parallel: severity, account value and history → escalation decision | webhook |
+
+The catalogue is in `apps/api/app/workflows/templates.py`. Templates only draft and report. Anything they send or
+change goes through approval.
+
+## Where the code is
+
+| Piece | Where |
+| --- | --- |
+| Tables `workflows`, `workflow_runs` | `apps/api/app/models.py` (`Workflow`, `WorkflowRun`) |
+| Validation, schedules, CRUD | `apps/api/app/workflows/service.py` |
+| Engine (single, sequential, parallel) | `apps/api/app/workflows/engine.py` |
+| Running a step as an agent, background runs, scheduler | `apps/api/app/workflows/runner.py` |
+| Routes | `apps/api/app/workflows/routes.py` |
+| Templates | `apps/api/app/workflows/templates.py` |
+| Tests | `apps/api/tests/test_workflows.py` |
+| Builder page | `apps/web/app/workflows/page.tsx` (Profile → Workflows) |
+
+## Phases
+
+1. **Done: workflows, phase 1.**
+   - Single, sequential and parallel-with-merge modes.
+   - Manual, schedule and webhook triggers.
+   - Run history with per-step output.
+   - 13 templates.
+   - Builder page on web and desktop.
+2. **Router and supervisor.**
+   - `router`: a cheap model call picks one step from the step names and roles, and the choice and its reason are
+     recorded on the run.
+   - `supervisor`: a supervisor agent gets a `delegate_to_step` tool, with at most 6 delegations per run, and writes
+     the final answer.
+   - Both show their decisions in run history.
+3. **Building blocks per step.**
+   - Saved HTTP API connections: base URL, auth header kept in the vault, allowed methods and hosts, checked for SSRF
+     like `urlsafety`. They are exposed to agents as an `http_request` tool.
+   - Choose named skills and connectors per step, narrower than the agent's own.
+   - A memory scope per workflow: a workflow keeps notes between runs, such as "last competitor prices".
+4. **Conditions and data passing.**
+   - Step conditions ("only if the previous step found overdue invoices").
+   - Structured output (JSON schema) passed between steps.
+   - Loops over a list, such as one branch per résumé or per vendor.
+   - Retry with backoff per step.
+5. **More triggers and outputs.**
+   - Mail, meeting and page-watch triggers for workflows, reusing `app/automations`.
+   - Deliver the result to email, Slack or a webhook.
+   - Workflow-level approvals before a run starts.
+6. **Sharing and operations.**
+   - Share workflows through Teams, as skills are shared.
+   - Workflow-level budgets (`app/budgets`).
+   - Success and failure counts on the Routines dashboard.
+   - Export and import as JSON.

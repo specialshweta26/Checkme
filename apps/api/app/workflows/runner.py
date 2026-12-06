@@ -1,0 +1,262 @@
+"""Running workflows for real: each step is a turn of a Lumio agent (`run_deep_agent`) in its own conversation, runs
+happen in the background, and a scheduler starts scheduled workflows (docs/AGENT_BUILDER.md)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import func, select, update
+
+from app.db import SessionLocal
+from app.models import ChatMessage, ChatSession, User, Workflow, WorkflowRun, WorkspaceAgent
+from app.security import random_token
+from app.workflows import engine, service
+
+log = logging.getLogger(__name__)
+
+MAX_ACTIVE_PER_USER = 3
+SCHEDULER_EVERY_S = 30
+STALE_AFTER = timedelta(hours=2)
+_tasks: set[asyncio.Task] = set()
+
+
+class RunLimit(RuntimeError):
+    pass
+
+
+def _meter(kind: str, user_id) -> None:
+    try:
+        from app.agent import meter
+
+        meter.count(kind, 1, user_id=user_id, feature="workflows")
+    except Exception:  # noqa: BLE001 - metering never breaks a run
+        log.debug("workflow meter failed", exc_info=True)
+
+
+async def _agent_for(db, user: User, agent_id) -> WorkspaceAgent:
+    from app.agents.service import ensure_default_agent
+
+    if agent_id:
+        row = await db.get(WorkspaceAgent, uuid.UUID(str(agent_id)))
+        if row is not None and row.user_id == user.id:
+            return row
+    return await ensure_default_agent(db, user)
+
+
+async def _hold(db, user, agent, sess, wf_name: str, step_name: str, prompt: str, text: str, pending: list) -> str | None:
+    """An action that needs approval parks a background job on the step's conversation, like a routine does."""
+    from app.jobs import service as jobs
+
+    cards = [p for p in pending if isinstance(p, dict) and p.get("token")]
+    if not cards:
+        return None
+    job = jobs.new_job(
+        user.id,
+        agent=agent,
+        prompt=prompt,
+        title=f"Workflow · {wf_name} · {step_name}"[:200],
+        role="worker",
+        kind="scheduled",
+        session_id=sess.id,
+        history=[],
+    )
+    job.status = "running"
+    job.meta = {**(job.meta or {}), "workflow": True}
+    db.add(job)
+    for ev in jobs.apply_outcome(job, prompt, {"text": text, "pending_confirms": cards}):
+        db.add(ev)
+    agent.unread = True
+    return str(job.id)
+
+
+def make_step_runner(user_id, wf_name: str):
+    """run_step for the engine. Each step gets its own database session, so parallel branches don't share one."""
+
+    async def run_step(step: dict, prompt: str, *, untrusted: bool) -> dict:
+        from app.agent.deep import run_deep_agent
+
+        async with SessionLocal() as db:
+            user = await db.get(User, user_id)
+            if user is None:
+                raise RuntimeError("User is missing.")
+            agent = await _agent_for(db, user, step.get("agent_id"))
+            sess = ChatSession(
+                user_id=user.id,
+                title=f"Workflow · {wf_name} · {step.get('name') or 'Step'}"[:200],
+                state={"workflow": True},
+                agent_id=agent.id,
+            )
+            db.add(sess)
+            await db.flush()
+            request_id = random_token(12)
+            _meter("workflow:steps", user.id)
+            result = await run_deep_agent(
+                db, user, sess.id, request_id, [], prompt,
+                auto_confirm=True, workspace_agent=agent, untrusted_input=untrusted,
+            )  # fmt: skip
+            text = (result.get("text") or "").strip() or "Done."
+            pending = result.get("pending_confirms") or []
+            job_id = await _hold(db, user, agent, sess, wf_name, step.get("name") or "Step", prompt, text, pending)
+            db.add(ChatMessage(session_id=sess.id, user_id=user.id, role="user", content=prompt, request_id=request_id))
+            db.add(
+                ChatMessage(
+                    session_id=sess.id, user_id=user.id, role="assistant", content=text, request_id=request_id,
+                    meta={"used_tools": result.get("used_tools") or [], "workflow": True},
+                )
+            )  # fmt: skip
+            await db.commit()
+            return {
+                "text": text,
+                "used_tools": [str(t) for t in (result.get("used_tools") or [])],
+                "pending": bool(job_id),
+                "job": job_id,
+                "session_id": str(sess.id),
+                "agent_id": str(agent.id),
+            }
+
+    return run_step
+
+
+async def active_runs(db, user_id) -> int:
+    return int(
+        (
+            await db.execute(
+                select(func.count())
+                .select_from(WorkflowRun)
+                .where(WorkflowRun.user_id == user_id, WorkflowRun.status.in_(("queued", "running")))
+            )
+        ).scalar()
+        or 0
+    )
+
+
+async def create_run(db, user: User, wf: Workflow, *, trigger: str, run_input: str, meta: dict | None = None) -> WorkflowRun:
+    if await active_runs(db, user.id) >= MAX_ACTIVE_PER_USER:
+        raise RunLimit(f"{MAX_ACTIVE_PER_USER} workflow runs are already going. Try again when one finishes.")
+    spec = {"name": wf.name, "mode": wf.mode, "steps": wf.steps, "merge": wf.merge}
+    run = WorkflowRun(
+        workflow_id=wf.id,
+        user_id=user.id,
+        trigger=trigger,
+        status="queued",
+        input=(run_input or "")[:20000],
+        steps=engine.new_records(spec),
+        meta={**(meta or {}), "spec": spec},
+    )
+    db.add(run)
+    wf.last_run_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(run)
+    return run
+
+
+async def execute_run(run_id, *, run_step=None) -> None:
+    """Run one queued run to the end, saving each step's progress as it goes."""
+    async with SessionLocal() as db:
+        run = await db.get(WorkflowRun, run_id)
+        if run is None or run.status not in ("queued",):
+            return
+        spec = dict((run.meta or {}).get("spec") or {})
+        run.status = "running"
+        run.started_at = datetime.now(timezone.utc)
+        await db.commit()
+        user_id, trigger, run_input = run.user_id, run.trigger, run.input or ""
+        _meter("workflow:runs", user_id)
+
+        async def on_change(steps: list[dict]) -> None:
+            await db.execute(update(WorkflowRun).where(WorkflowRun.id == run_id).values(steps=[dict(s) for s in steps]))
+            await db.commit()
+
+        try:
+            result = await engine.execute(
+                spec,
+                run_input,
+                run_step=run_step or make_step_runner(user_id, spec.get("name") or "Workflow"),
+                on_change=on_change,
+                untrusted_input=trigger == "webhook",
+                records=[dict(s) for s in (run.steps or [])],
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.exception("workflow run %s failed", run_id)
+            result = {"status": "failed", "output": "", "error": str(exc)[:800] or type(exc).__name__, "steps": None}
+        values = {
+            "status": result["status"],
+            "output": (result.get("output") or "")[:20000],
+            "error": (result.get("error") or "")[:2000],
+            "finished_at": datetime.now(timezone.utc),
+        }
+        if result.get("steps") is not None:
+            values["steps"] = [dict(s) for s in result["steps"]]
+        await db.execute(update(WorkflowRun).where(WorkflowRun.id == run_id).values(**values))
+        await db.commit()
+
+
+def start_in_background(run_id) -> None:
+    task = asyncio.create_task(execute_run(run_id), name=f"workflow-run-{run_id}")
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+
+
+# ---------------------------------------------------------------- scheduler
+
+
+async def fail_interrupted() -> int:
+    """Runs left queued or running by a restart can't finish; mark them failed so they don't block new runs."""
+    cutoff = datetime.now(timezone.utc) - STALE_AFTER
+    async with SessionLocal() as db:
+        res = await db.execute(
+            update(WorkflowRun)
+            .where(WorkflowRun.status.in_(("queued", "running")), WorkflowRun.created_at < cutoff)
+            .values(status="failed", error="The run was interrupted (the server restarted). Run it again.",
+                    finished_at=datetime.now(timezone.utc))
+        )  # fmt: skip
+        await db.commit()
+        return int(res.rowcount or 0)
+
+
+async def tick() -> int:
+    now = datetime.now(timezone.utc)
+    started: list = []
+    async with SessionLocal() as db:
+        rows = (
+            await db.execute(
+                select(Workflow)
+                .where(Workflow.enabled.is_(True), Workflow.next_run_at.is_not(None), Workflow.next_run_at <= now)
+                .order_by(Workflow.next_run_at)
+                .limit(10)
+                .with_for_update(skip_locked=True)
+            )
+        ).scalars().all()
+        for wf in rows:
+            user = await db.get(User, wf.user_id)
+            wf.next_run_at = service.next_run(wf.trigger or {}, service._tz(user) if user else service.ZoneInfo("UTC"))
+            if user is None:
+                wf.enabled = False
+                continue
+            try:
+                run = await create_run(db, user, wf, trigger="schedule", run_input="")
+                started.append(run.id)
+            except RunLimit:
+                log.info("workflow %s skipped: user has too many active runs", wf.id)
+        await db.commit()
+    for rid in started:
+        start_in_background(rid)
+    return len(started)
+
+
+async def scheduler_loop() -> None:
+    await asyncio.sleep(6)
+    while True:
+        try:
+            await fail_interrupted()
+            await tick()
+        except Exception:  # noqa: BLE001
+            log.exception("workflow scheduler tick failed")
+        await asyncio.sleep(SCHEDULER_EVERY_S)
+
+
+async def start_workflow_scheduler() -> asyncio.Task:
+    return asyncio.create_task(scheduler_loop(), name="workflow-scheduler")

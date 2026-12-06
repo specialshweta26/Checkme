@@ -1,0 +1,164 @@
+"""Workflow routes, background runs, webhooks and the scheduler against Postgres (docs/AGENT_BUILDER.md).
+
+Skipped unless CHECKME_TEST_DATABASE_URL is set. Steps run through a fake step runner, so no model is called."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from tests.test_user_memory_db import _user_with_agents, factory  # noqa: F401 - the fixture is used by name
+
+URL = os.environ.get("CHECKME_TEST_DATABASE_URL", "")
+pytestmark = pytest.mark.skipif(not URL, reason="CHECKME_TEST_DATABASE_URL not set")
+
+
+@pytest.fixture
+def wired(factory, monkeypatch):  # noqa: F811
+    from app.workflows import runner
+
+    calls = []
+
+    def fake_runner(user_id, wf_name):
+        async def run_step(step, prompt, *, untrusted):
+            calls.append({"user": user_id, "step": step.get("name"), "prompt": prompt, "untrusted": untrusted})
+            await asyncio.sleep(0.01)
+            return {"text": f"done: {step.get('name')}", "used_tools": [], "pending": False, "session_id": None}
+
+        return run_step
+
+    monkeypatch.setattr(runner, "SessionLocal", factory)
+    monkeypatch.setattr(runner, "make_step_runner", fake_runner)
+    return factory, calls
+
+
+def _client(factory, user):  # noqa: F811
+    from app.db import get_db
+    from app.deps import current_user
+    from app.workflows.routes import hook_router, router
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    app.include_router(hook_router, prefix="/api")
+
+    async def db_dep():
+        async with factory() as db:
+            yield db
+
+    app.dependency_overrides[get_db] = db_dep
+    app.dependency_overrides[current_user] = lambda: user
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://app.test")
+
+
+async def _wait(client, run_id, until=("succeeded", "failed", "needs_approval")):
+    for _ in range(200):
+        r = (await client.get(f"/api/workflows/runs/{run_id}")).json()
+        if r["status"] in until:
+            return r
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"run stuck: {r}")
+
+
+async def test_templates_become_workflows_that_run_sequentially_and_in_parallel(wired):
+    factory, calls = wired
+    user, (chief, writer) = await _user_with_agents(factory, "Writer")
+    async with _client(factory, user) as c:
+        cat = (await c.get("/api/workflows/templates")).json()
+        assert len(cat["templates"]) >= 13
+        seq = (await c.post("/api/workflows/from-template", json={"template": "invoice_po_reconciliation"})).json()
+        par = (await c.post("/api/workflows/from-template", json={"template": "social_posts"})).json()
+        assert seq["mode"] == "sequential" and par["mode"] == "parallel" and par["merge"]["instruction"]
+        # Point one step at a specific agent.
+        steps = seq["steps"]
+        steps[1]["agent_id"] = str(writer.id)
+        patched = (await c.patch(f"/api/workflows/{seq['id']}", json={"steps": steps})).json()
+        assert patched["steps"][1]["agent_id"] == str(writer.id)
+
+        run = (await c.post(f"/api/workflows/{seq['id']}/run", json={"input": "PO-1 vs INV-1"})).json()
+        assert run["status"] == "queued"
+        done = await _wait(c, run["id"])
+        assert done["status"] == "succeeded", done
+        assert [s["status"] for s in done["steps"]] == ["succeeded"] * 3
+        assert done["output"] == "done: Exceptions"
+        assert "done: Extract" in done["steps"][1]["input"]
+
+        prun = (await c.post(f"/api/workflows/{par['id']}/run", json={"input": "launch news"})).json()
+        pdone = await _wait(c, prun["id"])
+        assert pdone["status"] == "succeeded" and pdone["steps"][-1]["kind"] == "merge"
+        assert all(f"done: {n}" in pdone["steps"][-1]["input"] for n in ("LinkedIn", "X thread", "Instagram"))
+
+        listed = (await c.get("/api/workflows")).json()["workflows"]
+        assert {w["id"] for w in listed} == {seq["id"], par["id"]}
+        assert all(w["last_run"]["status"] == "succeeded" for w in listed)
+        history = (await c.get(f"/api/workflows/{seq['id']}/runs")).json()["runs"]
+        assert len(history) == 1 and "output" not in history[0]["steps"][0]
+
+
+async def test_another_user_cannot_see_or_run_a_workflow_or_use_their_agents(wired):
+    factory, _ = wired
+    owner, _ = await _user_with_agents(factory)
+    other, (other_chief,) = await _user_with_agents(factory)
+    async with _client(factory, owner) as c:
+        wf = (await c.post("/api/workflows/from-template", json={"template": "policy_answers"})).json()
+        bad = await c.post(
+            "/api/workflows",
+            json={"name": "X", "mode": "single", "steps": [{"instruction": "x", "agent_id": str(other_chief.id)}]},
+        )
+        assert bad.status_code == 400 and "agent you don't have" in bad.json()["detail"]
+    async with _client(factory, other) as c:
+        assert (await c.get(f"/api/workflows/{wf['id']}")).status_code == 404
+        assert (await c.post(f"/api/workflows/{wf['id']}/run", json={})).status_code == 404
+        assert (await c.get("/api/workflows")).json()["workflows"] == []
+
+
+async def test_webhook_runs_once_per_event_and_needs_the_secret(wired):
+    factory, calls = wired
+    user, _ = await _user_with_agents(factory)
+    async with _client(factory, user) as c:
+        wf = (await c.post("/api/workflows/from-template", json={"template": "ticket_triage"})).json()
+        secret = wf["webhook_secret"]
+        assert wf["webhook_url"].endswith(f"/api/workflow-hooks/{wf['id']}")
+        assert "webhook_secret" not in (await c.get(f"/api/workflows/{wf['id']}")).json()
+        url = f"/api/workflow-hooks/{wf['id']}"
+        assert (await c.post(url, json={"subject": "x"}, headers={"X-Lumio-Secret": "wrong"})).status_code == 404
+        first = (await c.post(url, json={"subject": "Login broken"}, headers={"X-Lumio-Secret": secret, "X-Event-Id": "evt-1"})).json()
+        again = (await c.post(url, json={"subject": "Login broken"}, headers={"X-Lumio-Secret": secret, "X-Event-Id": "evt-1"})).json()
+        assert first["duplicate"] is False and again["duplicate"] is True and again["run_id"] == first["run_id"]
+        done = await _wait(c, first["run_id"])
+        assert done["trigger"] == "webhook" and done["status"] == "succeeded"
+        assert all(call["untrusted"] for call in calls)  # webhook payloads are third-party data
+        assert "Login broken" in calls[0]["prompt"]
+        rotated = (await c.post(f"/api/workflows/{wf['id']}/webhook-secret")).json()["webhook_secret"]
+        assert (await c.post(url, json={}, headers={"X-Lumio-Secret": secret})).status_code == 404
+        assert (await c.post(url, json={}, headers={"X-Lumio-Secret": rotated})).status_code == 200
+
+
+async def test_the_scheduler_starts_due_workflows_and_moves_them_on(wired):
+    from sqlalchemy import update
+
+    from app.models import Workflow
+    from app.workflows import runner
+
+    factory, calls = wired
+    user, _ = await _user_with_agents(factory)
+    async with _client(factory, user) as c:
+        wf = (await c.post("/api/workflows/from-template", json={"template": "kpi_digest"})).json()
+        assert wf["next_run_at"] and wf["trigger_label"] == "Weekdays at 08:30"
+        async with factory() as db:
+            await db.execute(update(Workflow).where(Workflow.id == wf["id"]).values(next_run_at=datetime.now(timezone.utc) - timedelta(minutes=1)))
+            await db.commit()
+        started = await runner.tick()
+        assert started >= 1
+        runs = (await c.get(f"/api/workflows/{wf['id']}/runs")).json()["runs"]
+        assert runs and runs[0]["trigger"] == "schedule"
+        await _wait(c, runs[0]["id"])
+        after = (await c.get(f"/api/workflows/{wf['id']}")).json()
+        assert datetime.fromisoformat(after["next_run_at"]) > datetime.now(timezone.utc)
+        # Turning it off stops scheduling.
+        off = (await c.patch(f"/api/workflows/{wf['id']}", json={"enabled": False})).json()
+        assert off["enabled"] is False and off["next_run_at"] is None

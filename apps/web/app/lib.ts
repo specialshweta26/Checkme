@@ -1083,3 +1083,94 @@ export async function approveChatApproval(item: ApprovalItem) {
   if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Couldn't approve it");
   return String(data.text || "");
 }
+
+// ---------------------------------------------------------------- Workflows (docs/AGENT_BUILDER.md)
+
+export type WorkflowMode = "single" | "sequential" | "parallel";
+export type WorkflowStep = { id?: string; name: string; agent_id?: string | null; role?: string; instruction: string };
+export type WorkflowSchedule = { kind: "interval" | "daily" | "weekdays" | "weekly"; at?: string; weekday?: number; every_minutes?: number };
+export type WorkflowTrigger = { type: "manual" | "schedule" | "webhook"; schedule?: WorkflowSchedule };
+export type StepRecord = {
+  id: string;
+  name: string;
+  kind: "step" | "merge";
+  agent_id?: string | null;
+  status: "pending" | "running" | "succeeded" | "failed" | "skipped" | "needs_approval";
+  input?: string;
+  output?: string;
+  error?: string;
+  used_tools?: string[];
+  session_id?: string | null;
+  job_id?: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  duration_ms?: number | null;
+};
+export type WorkflowRun = {
+  id: string;
+  workflow_id: string;
+  trigger: "manual" | "schedule" | "webhook";
+  status: "queued" | "running" | "succeeded" | "failed" | "needs_approval";
+  input: string;
+  output: string;
+  error: string;
+  steps: StepRecord[];
+  started_at?: string | null;
+  finished_at?: string | null;
+  created_at?: string | null;
+  duration_ms?: number | null;
+};
+export type Workflow = {
+  id: string;
+  name: string;
+  description: string;
+  mode: WorkflowMode;
+  steps: WorkflowStep[];
+  merge: WorkflowStep | null;
+  trigger: WorkflowTrigger;
+  trigger_label: string;
+  webhook_url: string | null;
+  webhook_ready: boolean;
+  webhook_secret?: string;
+  template_key: string;
+  enabled: boolean;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_run?: WorkflowRun | null;
+};
+export type WorkflowTemplate = {
+  key: string;
+  category: string;
+  name: string;
+  summary: string;
+  mode: WorkflowMode;
+  trigger: string;
+  needs: string[];
+  sample_input: string;
+  steps: string[];
+};
+
+async function wfJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: "include",
+    ...init,
+    headers: init?.body ? { "Content-Type": "application/json", ...(init?.headers || {}) } : init?.headers,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(apiError(data, "Something went wrong. Try again."));
+  return data as T;
+}
+
+export const workflowsApi = {
+  list: () => wfJson<{ workflows: Workflow[] }>("/api/workflows").then((d) => d.workflows),
+  templates: () => wfJson<{ templates: WorkflowTemplate[]; categories: string[] }>("/api/workflows/templates"),
+  get: (id: string) => wfJson<Workflow>(`/api/workflows/${id}`),
+  create: (body: Partial<Workflow>) => wfJson<Workflow>("/api/workflows", { method: "POST", body: JSON.stringify(body) }),
+  fromTemplate: (template: string) => wfJson<Workflow>("/api/workflows/from-template", { method: "POST", body: JSON.stringify({ template }) }),
+  update: (id: string, body: Partial<Workflow>) => wfJson<Workflow>(`/api/workflows/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  remove: (id: string) => wfJson<{ ok: boolean }>(`/api/workflows/${id}`, { method: "DELETE" }),
+  newSecret: (id: string) => wfJson<{ webhook_url: string; webhook_secret: string }>(`/api/workflows/${id}/webhook-secret`, { method: "POST" }),
+  run: (id: string, input: string) => wfJson<WorkflowRun>(`/api/workflows/${id}/run`, { method: "POST", body: JSON.stringify({ input }) }),
+  runs: (id: string) => wfJson<{ runs: WorkflowRun[] }>(`/api/workflows/${id}/runs`).then((d) => d.runs),
+  getRun: (runId: string) => wfJson<WorkflowRun>(`/api/workflows/runs/${runId}`),
+};

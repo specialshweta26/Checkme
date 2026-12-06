@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { AppShell } from "../components/AppShell";
-import { IconArrow, IconArtifact, IconData, IconGauge, IconKnow, IconModel, IconPlugSm, IconQuality, IconRoutines, IconRuns, IconSkills, IconVault } from "../components/ProfileIcons";
+import { IconArrow, IconArtifact, IconData, IconGauge, IconKnow, IconModel, IconPlugSm, IconQuality, IconRoutines, IconRuns, IconSkills, IconVault, IconWorkflows } from "../components/ProfileIcons";
 import { getMe, initials, type Me } from "../lib";
 
 // Profile (docs/DESIGN.md "Profile"): who is signed in, and one place for everything the workspace keeps for them:
@@ -132,6 +132,13 @@ export default function ProfilePage() {
             title="Routines"
             body="Work your agents do on a schedule: each agent's routines, how every run went, and what failed and why."
             meta={[show(c.routines, "routine", "routines"), c.failed ? `${c.failed} failed this month` : ""].filter(Boolean).join(" · ")}
+          />
+          <Card
+            href="/workflows"
+            tone="accent"
+            icon={<IconWorkflows size={20} />}
+            title="Workflows"
+            body="Teams of agents for repetitive work: run steps in order or side by side, on a schedule or from a webhook. Start from a template."
           />
           <Card
             href="/quality"
