@@ -1104,7 +1104,16 @@ export type WorkflowStep = {
 };
 export type WorkflowNote = { text: string; at?: string; run_id?: string | null };
 export type WorkflowSchedule = { kind: "interval" | "daily" | "weekdays" | "weekly"; at?: string; weekday?: number; every_minutes?: number };
-export type WorkflowTrigger = { type: "manual" | "schedule" | "webhook"; schedule?: WorkflowSchedule };
+export type WorkflowTrigger = {
+  type: "manual" | "schedule" | "webhook" | "mail" | "meeting" | "page";
+  schedule?: WorkflowSchedule;
+  sender?: string;
+  minutes?: number;
+  url?: string;
+  every_minutes?: number;
+  phrase?: string;
+};
+export type WorkflowDeliver = { on?: "always" | "success" | "failure"; email?: boolean; slack?: string; webhook_url?: string; slack_url?: string };
 export type StepRecord = {
   id: string;
   name: string;
@@ -1132,8 +1141,9 @@ export type StepRecord = {
 export type WorkflowRun = {
   id: string;
   workflow_id: string;
-  trigger: "manual" | "schedule" | "webhook";
-  status: "queued" | "running" | "succeeded" | "failed" | "needs_approval";
+  trigger: "manual" | "schedule" | "webhook" | "mail" | "meeting" | "page";
+  status: "queued" | "running" | "succeeded" | "failed" | "needs_approval" | "awaiting_approval" | "declined" | "expired";
+  deliveries?: { to: string; ok: boolean; detail: string; at?: string }[];
   input: string;
   output: string;
   error: string;
@@ -1160,7 +1170,7 @@ export type Workflow = {
   next_run_at: string | null;
   last_run_at: string | null;
   last_run?: WorkflowRun | null;
-  options?: { memory?: boolean };
+  options?: { memory?: boolean; approve_before_run?: boolean; deliver?: WorkflowDeliver };
   notes?: WorkflowNote[];
 };
 export type WorkflowTemplate = {
@@ -1198,6 +1208,8 @@ export const workflowsApi = {
   run: (id: string, input: string) => wfJson<WorkflowRun>(`/api/workflows/${id}/run`, { method: "POST", body: JSON.stringify({ input }) }),
   runs: (id: string) => wfJson<{ runs: WorkflowRun[] }>(`/api/workflows/${id}/runs`).then((d) => d.runs),
   getRun: (runId: string) => wfJson<WorkflowRun>(`/api/workflows/runs/${runId}`),
+  decide: (runId: string, approve: boolean) =>
+    wfJson<WorkflowRun>(`/api/workflows/runs/${runId}/decision`, { method: "POST", body: JSON.stringify({ approve }) }),
 };
 
 // ---------------------------------------------------------------- API connections (docs/AGENT_BUILDER.md)

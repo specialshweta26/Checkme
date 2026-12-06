@@ -46,6 +46,7 @@ Step-by-step instructions for users are in [WORKFLOWS_GUIDE.md](WORKFLOWS_GUIDE.
 
 - **Triggers:**
   - **manual:** Run now, with optional input.
+  - **mail / meeting / page:** see *Mail, meeting and page triggers* below.
   - **schedule:** every N minutes (at least 15), daily, weekdays or weekly at a time, in the user's timezone.
   - **webhook:** `POST /api/workflow-hooks/{id}` with header `X-Lumio-Secret: <secret>`. The JSON body becomes the
     run's input. An `X-Event-Id` header makes repeated deliveries of the same event run only once.
@@ -78,6 +79,8 @@ Step-by-step instructions for users are in [WORKFLOWS_GUIDE.md](WORKFLOWS_GUIDE.
 | POST | `/api/workflows/{id}/run` | start a run (`{"input": "…"}`), returns the run at once |
 | GET | `/api/workflows/{id}/runs` | run history |
 | GET | `/api/workflows/runs/{run_id}` | one run with each step's output |
+| POST | `/api/workflows/runs/{run_id}/decision` | approve or decline a run waiting to start (`{"approve": true}`) |
+| GET / POST / PATCH / DELETE | `/api/api-connections[/{id}]` | saved HTTP APIs; `POST /{id}/test` tries a GET |
 | POST | `/api/workflow-hooks/{id}` | webhook trigger (no session, needs the secret) |
 
 ## Templates
@@ -157,10 +160,41 @@ Each step can have, in single, sequential and parallel workflows:
 A step that fails now keeps its conversation, so run history links to it even then. Vendor follow-ups uses all four:
 *Find overdue* returns JSON (retried once), and *Draft follow-ups* runs only if `overdue` isn't empty, once per vendor.
 
+## Mail, meeting and page triggers
+
+A workflow with a `mail` (`sender`), `meeting` (`minutes` before) or `page` (`url`, `every_minutes`, optional
+`phrase`) trigger gets a linked automation (`automations` table, owned by the Chief), kept in
+`workflows.options.automation_id` and created, updated, turned off or deleted with the workflow. The existing checks
+fire it: mail after each inbox sync, meetings every minute, pages every N minutes. Then `automations.service.queue_event`
+sees the link and starts a workflow run (`runner.queue_from_automation`) instead of an agent job, once per event
+(`WorkflowRun.meta.event_id`). The event text becomes the run's input, and steps run with `untrusted_input`. Linked
+automations don't appear in Routines.
+
+## Delivering results
+
+`options.deliver = {on: always | success | failure, email, slack, webhook}`, sent after the run ends
+(`app/workflows/deliver.py`) and recorded on the run (`deliveries`):
+
+- **email:** only to the user's own sign-in address, through the mail Lumio sends (Resend, SendGrid or SMTP).
+- **slack:** an incoming-webhook URL (`https://hooks.slack.com/…`), stored encrypted. The browser only sees a hint.
+- **webhook:** a JSON POST (`workflow.run.finished`: status, output, error, link) to an https URL that resolves to a
+  public address, signed with `X-Lumio-Signature: sha256=<HMAC>` using a per-workflow secret kept encrypted.
+  Redirects aren't followed.
+
+A failed delivery is recorded and never fails the run.
+
+## Approval before a run
+
+With `options.approve_before_run`, a run started by its trigger (schedule, webhook, mail, meeting or page) is
+created as `awaiting_approval` and doesn't count toward the 3 active runs. In run history the user can **Approve and
+run** or **Decline** (`POST /api/workflows/runs/{id}/decision`). Unanswered runs expire after 3 days. Runs the user
+starts with Run now never wait.
+
 ## Where the code is
 
 | Piece | Where |
 | --- | --- |
+| Delivery | `apps/api/app/workflows/deliver.py` |
 | Tables `workflows`, `workflow_runs` | `apps/api/app/models.py` (`Workflow`, `WorkflowRun`) |
 | Validation, schedules, CRUD | `apps/api/app/workflows/service.py` |
 | Engine (all modes) | `apps/api/app/workflows/engine.py` |
@@ -204,10 +238,8 @@ Run history showed every step's status, time, output and a link to its conversat
    - Workflow memory: with `options.memory` on, a finished run updates up to 12 short notes, and every step of the
      next run sees them as data.
 4. **Done: conditions and data passing** (see *Conditions, structured output, loops and retries* below).
-5. **More triggers and outputs.**
-   - Mail, meeting and page-watch triggers for workflows, reusing `app/automations`.
-   - Deliver the result to email, Slack or a webhook.
-   - Workflow-level approvals before a run starts.
+5. **Done: more triggers and outputs** (see *Mail, meeting and page triggers*, *Delivering results* and *Approval
+   before a run* below).
 6. **Sharing and operations.**
    - Share workflows through Teams, as skills are shared.
    - Workflow-level budgets (`app/budgets`).

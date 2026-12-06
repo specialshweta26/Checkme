@@ -28,7 +28,12 @@ LEAD_DEFAULTS = {
     "supervisor": ("Supervisor", "Get the work done well using the workers, then write the final result."),
 }
 RESERVED_IDS = ("merge", "router", "supervisor")
-TRIGGERS = ("manual", "schedule", "webhook")
+TRIGGERS = ("manual", "schedule", "webhook", "mail", "meeting", "page")
+# Triggers that run through a linked automation (app/automations), kept in options["automation_id"].
+AUTOMATION_TRIGGERS = ("mail", "meeting", "page")
+# Triggers whose input comes from other people or the web, so steps run with untrusted_input.
+UNTRUSTED_TRIGGERS = ("webhook", "mail", "meeting", "page")
+DELIVER_ON = ("always", "success", "failure")
 SCHEDULE_KINDS = ("interval", "daily", "weekdays", "weekly")
 MAX_STEPS = 8
 MAX_WORKFLOWS = 30
@@ -60,7 +65,7 @@ def _agent_ref(value) -> str | None:
         raise WorkflowError("A step names an unknown agent.") from exc
 
 
-OPTIONS = ("memory",)
+OPTIONS = ("memory", "approve_before_run", "deliver")
 MAX_NOTES = 12
 
 
@@ -80,12 +85,69 @@ def clean_scope(raw) -> dict:
 
 
 def clean_options(raw, current: dict | None = None) -> dict:
+    """memory (bool), approve_before_run (bool) and deliver (where results go). Secrets in deliver are encrypted
+    here and never serialized back (see public_options)."""
     out = dict(current or {})
     if not isinstance(raw, dict):
         raise WorkflowError("Options must be an object.")
-    if "memory" in raw:
-        out["memory"] = bool(raw.get("memory"))
+    for key in ("memory", "approve_before_run"):
+        if key in raw:
+            out[key] = bool(raw.get(key))
+    if "deliver" in raw:
+        out["deliver"] = clean_deliver(raw.get("deliver"), dict((current or {}).get("deliver") or {}))
     return out
+
+
+def clean_deliver(raw, current: dict) -> dict:
+    """{"on": always|success|failure, "email": bool, "slack_url": str|"" , "webhook_url": str|""}. A URL left out keeps
+    the saved one; an empty string removes it."""
+    from app.security import encrypt
+
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise WorkflowError("deliver must be an object.")
+    out = dict(current)
+    if "on" in raw:
+        if raw["on"] not in DELIVER_ON:
+            raise WorkflowError(f"deliver.on must be one of: {', '.join(DELIVER_ON)}.")
+        out["on"] = raw["on"]
+    out.setdefault("on", "always")
+    if "email" in raw:
+        out["email"] = bool(raw["email"])
+    if "slack_url" in raw:
+        url = str(raw.get("slack_url") or "").strip()
+        if not url:
+            out.pop("slack", None)
+        else:
+            if not re.fullmatch(r"https://hooks\.slack\.com/[A-Za-z0-9/_-]{10,300}", url):
+                raise WorkflowError("A Slack delivery needs an incoming-webhook URL (https://hooks.slack.com/…).")
+            out["slack"] = {"enc": encrypt(url), "hint": "hooks.slack.com/…" + url[-4:]}
+    if "webhook_url" in raw:
+        url = str(raw.get("webhook_url") or "").strip()
+        if not url:
+            out.pop("webhook", None)
+        else:
+            if not url.startswith("https://") or len(url) > 500:
+                raise WorkflowError("A webhook delivery needs an https:// URL.")
+            keep = (out.get("webhook") or {}).get("secret_enc") if (out.get("webhook") or {}).get("url") == url else None
+            out["webhook"] = {"url": url, "secret_enc": keep or encrypt(random_token(24))}
+    return out
+
+
+def public_options(options: dict | None) -> dict:
+    """Options for the browser: no encrypted values."""
+    opts = dict(options or {})
+    d = dict(opts.get("deliver") or {})
+    if d:
+        opts["deliver"] = {
+            "on": d.get("on") or "always",
+            "email": bool(d.get("email")),
+            "slack": (d.get("slack") or {}).get("hint") or "",
+            "webhook_url": (d.get("webhook") or {}).get("url") or "",
+        }
+    opts.pop("automation_id", None)
+    return opts
 
 
 def clean_notes(raw) -> list[dict]:
@@ -239,12 +301,43 @@ def clean_trigger(raw: dict | None) -> dict:
         raise WorkflowError(f"Trigger must be one of: {', '.join(TRIGGERS)}.")
     if kind == "schedule":
         return {"type": kind, "schedule": clean_schedule(raw.get("schedule"))}
+    if kind == "mail":
+        sender = " ".join(str(raw.get("sender") or "").split()).lower()[:200]
+        if not sender:
+            raise WorkflowError("A mail trigger needs a sender to watch: an address, @domain or name.")
+        return {"type": kind, "sender": sender}
+    if kind == "meeting":
+        from app.automations.triggers import minutes_before
+
+        return {"type": kind, "minutes": minutes_before(raw.get("minutes") or 15)}
+    if kind == "page":
+        from app.automations import watches
+
+        url = str(raw.get("url") or "").strip()
+        try:
+            url = watches.clean_url(url)
+        except Exception as exc:  # noqa: BLE001
+            raise WorkflowError(f"That page can't be watched: {exc}") from exc
+        from urllib.parse import urlparse
+
+        host = urlparse(url).hostname or ""
+        if not url.startswith(("https://", "http://")) or "://" in url.split("://", 1)[1] or "." not in host:
+            raise WorkflowError("A page trigger needs the page's https:// address.")
+        return {"type": kind, "url": url, "every_minutes": watches.every(raw.get("every_minutes") or 60),
+                "phrase": _text(raw.get("phrase"), 200)}  # fmt: skip
     return {"type": kind}
 
 
 def schedule_label(trigger: dict) -> str:
     if trigger.get("type") == "webhook":
         return "When the webhook is called"
+    if trigger.get("type") == "mail":
+        return f"When mail arrives from {trigger.get('sender') or 'a sender'}"
+    if trigger.get("type") == "meeting":
+        return f"{trigger.get('minutes') or 15} minutes before each meeting"
+    if trigger.get("type") == "page":
+        what = f' shows "{trigger["phrase"]}"' if trigger.get("phrase") else " changes"
+        return f"When {trigger.get('url') or 'the page'}{what}"
     if trigger.get("type") != "schedule":
         return "When you run it"
     s = trigger.get("schedule") or {}
@@ -400,7 +493,7 @@ def serialize(row: Workflow, tz: ZoneInfo | None = None, *, last_run: dict | Non
         "webhook_ready": bool(row.webhook_secret_hash),
         "template_key": row.template_key or "",
         "enabled": bool(row.enabled),
-        "options": dict(row.options or {}),
+        "options": public_options(row.options),
         "notes": list(row.notes or []),
         "next_run_at": row.next_run_at.isoformat() if row.next_run_at else None,
         "last_run_at": row.last_run_at.isoformat() if row.last_run_at else None,
@@ -436,6 +529,7 @@ def serialize_run(run: WorkflowRun, *, full: bool = True) -> dict:
         "finished_at": run.finished_at.isoformat() if run.finished_at else None,
         "created_at": run.created_at.isoformat() if run.created_at else None,
         "duration_ms": dur,
+        "deliveries": list((run.meta or {}).get("deliveries") or []),
     }
 
 
@@ -466,6 +560,8 @@ async def create(db: AsyncSession, user: User, body: dict, *, template_key: str 
         secret = random_token(24)
         row.webhook_secret_hash = hash_secret(secret)
     db.add(row)
+    await db.flush()
+    await sync_automation(db, user, row)
     await db.commit()
     await db.refresh(row)
     return row, secret
@@ -506,9 +602,69 @@ async def update(db: AsyncSession, user: User, row: Workflow, body: dict) -> tup
     if (row.trigger or {}).get("type") == "webhook" and not was_webhook and not row.webhook_secret_hash:
         secret = random_token(24)
         row.webhook_secret_hash = hash_secret(secret)
+    await sync_automation(db, user, row)
     await db.commit()
     await db.refresh(row)
     return row, secret
+
+
+async def sync_automation(db: AsyncSession, user: User, row: Workflow) -> None:
+    """Mail, meeting and page triggers run through a linked automation (app/automations) that starts this workflow.
+    Create, update or remove it to match the workflow. The link is options["automation_id"]."""
+    from app.models import Automation
+
+    trig = row.trigger or {}
+    opts = dict(row.options or {})
+    linked = await db.get(Automation, int(opts["automation_id"])) if opts.get("automation_id") else None
+    if linked is not None and linked.user_id != user.id:
+        linked = None
+    if trig.get("type") not in AUTOMATION_TRIGGERS:
+        if linked is not None:
+            await db.delete(linked)
+        if "automation_id" in opts:
+            opts.pop("automation_id")
+            row.options = opts
+        return
+    kind = trig["type"]
+    if kind == "page":
+        from app.connectors.urlsafety import UnsafeUrl, validate_public_url
+
+        try:
+            await validate_public_url(trig["url"])
+        except UnsafeUrl as exc:
+            raise WorkflowError(f"That page can't be watched: {exc}") from exc
+    pattern = {"mail": trig.get("sender"), "meeting": str(trig.get("minutes") or 15), "page": trig.get("url")}[kind]
+    if linked is None or linked.trigger_type != kind:
+        if linked is not None:
+            await db.delete(linked)
+        from app.agents.service import ensure_default_agent
+
+        chief = await ensure_default_agent(db, user)
+        linked = Automation(user_id=user.id, agent_id=chief.id, trigger_type=kind, requires_approval=True, state={})
+        db.add(linked)
+    if linked.trigger != pattern:
+        linked.state = {}  # a new sender, page or timing starts fresh
+    linked.name = f"Workflow · {row.name}"[:200]
+    linked.trigger = pattern
+    linked.condition = trig.get("phrase") or "" if kind == "page" else ""
+    linked.action = f'Start the workflow "{row.name}".'
+    linked.enabled = bool(row.enabled)
+    linked.every_minutes = int(trig.get("every_minutes") or 60) if kind == "page" else 60
+    await db.flush()
+    opts["automation_id"] = linked.id
+    row.options = opts
+
+
+async def delete_workflow(db: AsyncSession, row: Workflow) -> None:
+    from app.models import Automation
+
+    aid = (row.options or {}).get("automation_id")
+    if aid:
+        linked = await db.get(Automation, int(aid))
+        if linked is not None and linked.user_id == row.user_id:
+            await db.delete(linked)
+    await db.delete(row)
+    await db.commit()
 
 
 async def rotate_secret(db: AsyncSession, row: Workflow) -> str:

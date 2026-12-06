@@ -277,3 +277,79 @@ async def test_vendor_followups_loops_over_structured_output(wired):
         assert draft["condition_result"]["ran"] is True
         listed = (await c.get(f"/api/workflows/{wf['id']}/runs")).json()["runs"][0]
         assert "output" not in listed["steps"][1]["items"][0]  # the list view stays small
+
+
+async def test_mail_trigger_runs_through_a_linked_automation(wired, monkeypatch):
+    from app.automations import service as automations
+    from app.models import Automation
+
+    factory, calls = wired
+    user, _ = await _user_with_agents(factory)
+    async with _client(factory, user) as c:
+        wf = (await c.post("/api/workflows", json={"name": "Invoices in", "mode": "single", "steps": [{"instruction": "file it"}],
+                                                   "trigger": {"type": "mail", "sender": "@supplier.test"}})).json()
+        assert wf["trigger_label"] == "When mail arrives from @supplier.test" and "automation_id" not in wf["options"]
+        async with factory() as db:
+            linked = (await db.execute(Automation.__table__.select().where(Automation.user_id == user.id))).all()
+            assert len(linked) == 1 and linked[0].trigger_type == "mail" and linked[0].trigger == "@supplier.test"
+            assert await automations.list_automations(db, user) == []  # managed on the workflow, not in Routines
+            row = await db.get(Automation, linked[0].id)
+            first = await automations.queue_event(db, row, "msg-1", "mail from @supplier.test", "<mail_event>invoice 77</mail_event>")
+        async with factory() as db:
+            row = await db.get(Automation, linked[0].id)
+            again = await automations.queue_event(db, row, "msg-1", "mail from @supplier.test", "x")
+        assert first["accepted"] and not first["duplicate"] and again["duplicate"] and again["run_id"] == first["run_id"]
+        done = await _wait(c, first["run_id"])
+        assert done["trigger"] == "mail" and done["status"] == "succeeded" and calls[-1]["untrusted"] is True
+        assert "invoice 77" in calls[-1]["prompt"]
+        # Back to manual removes the automation; deleting the workflow would too.
+        manual = (await c.patch(f"/api/workflows/{wf['id']}", json={"trigger": {"type": "manual"}})).json()
+        assert manual["trigger"] == {"type": "manual"}
+        async with factory() as db:
+            assert (await db.execute(Automation.__table__.select().where(Automation.user_id == user.id))).all() == []
+
+
+async def test_runs_can_wait_for_approval_before_they_start_and_deliver_results(wired, monkeypatch):
+    from app.workflows import deliver, runner
+
+    factory, calls = wired
+    posted = []
+
+    async def fake_post(url, body, headers, transport=None):
+        posted.append((url, body, headers))
+        return True, "HTTP 200"
+
+    async def ok(url):
+        return url
+
+    monkeypatch.setattr(deliver, "_post", fake_post)
+    monkeypatch.setattr("app.connectors.urlsafety.validate_public_url", ok)
+    user, _ = await _user_with_agents(factory)
+    async with _client(factory, user) as c:
+        wf = (await c.post("/api/workflows/from-template", json={"template": "ticket_triage"})).json()
+        secret = wf["webhook_secret"]
+        patched = (await c.patch(f"/api/workflows/{wf['id']}", json={"options": {"approve_before_run": True, "deliver": {"webhook_url": "https://example.com/hook"}}})).json()
+        assert patched["options"]["approve_before_run"] and patched["options"]["deliver"]["webhook_url"] == "https://example.com/hook"
+        hit = (await c.post(f"/api/workflow-hooks/{wf['id']}", json={"subject": "x"}, headers={"X-Lumio-Secret": secret})).json()
+        waiting = (await c.get(f"/api/workflows/runs/{hit['run_id']}")).json()
+        assert waiting["status"] == "awaiting_approval" and calls == []
+        approved = (await c.post(f"/api/workflows/runs/{hit['run_id']}/decision", json={"approve": True})).json()
+        assert approved["status"] == "queued"
+        done = await _wait(c, hit["run_id"])
+        assert done["status"] == "succeeded" and calls
+        for _ in range(50):
+            done = (await c.get(f"/api/workflows/runs/{hit['run_id']}")).json()
+            if done["deliveries"]:
+                break
+            await asyncio.sleep(0.02)
+        assert done["deliveries"][0]["to"] == "webhook" and done["deliveries"][0]["ok"] and posted[0][0] == "https://example.com/hook"
+        assert (await c.post(f"/api/workflows/runs/{hit['run_id']}/decision", json={"approve": True})).status_code == 409
+        # A declined run never starts. A manual run doesn't wait.
+        hit2 = (await c.post(f"/api/workflow-hooks/{wf['id']}", json={"subject": "y"}, headers={"X-Lumio-Secret": secret, "X-Event-Id": "e2"})).json()
+        declined = (await c.post(f"/api/workflows/runs/{hit2['run_id']}/decision", json={"approve": False})).json()
+        assert declined["status"] == "declined"
+        manual = (await c.post(f"/api/workflows/{wf['id']}/run", json={"input": "z"})).json()
+        assert manual["status"] == "queued"
+        await _wait(c, manual["id"])
+    async with factory() as db:
+        assert await runner.fail_interrupted() >= 0

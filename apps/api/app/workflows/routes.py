@@ -6,7 +6,7 @@ import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -90,6 +90,23 @@ async def create_from_template(body: FromTemplateIn, user: User = Depends(curren
     return _with_secret(service.serialize(row), secret)
 
 
+@router.post("/runs/{run_id}/decision")
+async def decide_run(run_id: str, body: dict = Body(default={}), user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Approve or decline a run that waits for approval before it starts (options.approve_before_run)."""
+    try:
+        run = await service.get_run(db, user, run_id)
+        run = await runner.decide_start(db, user, run, bool(body.get("approve")))
+    except LookupError as exc:
+        raise _bad(exc) from exc
+    except runner.RunLimit as exc:
+        raise HTTPException(429, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if run.status == "queued":
+        runner.start_in_background(run.id)
+    return service.serialize_run(run)
+
+
 @router.get("/runs/{run_id}")
 async def get_run(run_id: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     try:
@@ -132,8 +149,7 @@ async def delete_workflow(wf_id: str, user: User = Depends(current_user), db: As
         row = await service.get_owned(db, user, wf_id)
     except LookupError as exc:
         raise _bad(exc) from exc
-    await db.delete(row)
-    await db.commit()
+    await service.delete_workflow(db, row)
     return {"ok": True}
 
 

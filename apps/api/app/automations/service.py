@@ -106,7 +106,10 @@ async def list_automations(db: AsyncSession, user: User, agent_id: uuid.UUID | N
     if agent_id is not None:
         stmt = stmt.where(Automation.agent_id == agent_id)
     rows = (await db.execute(stmt)).scalars().all()
-    return [serialize_automation(row) for row in rows]
+    from app.workflows.runner import linked_automation_ids
+
+    hidden = await linked_automation_ids(db, user.id)  # a workflow's own trigger is managed on the workflow
+    return [serialize_automation(row) for row in rows if row.id not in hidden]
 
 
 async def get_owned(db: AsyncSession, user: User, automation_id: int) -> Automation:
@@ -173,6 +176,12 @@ async def accept_webhook(
 async def queue_event(db: AsyncSession, row: Automation, event_id: str, event_name: str, prompt: str, *, agent=None) -> dict:
     """Queue one job for an event. Each event runs once per automation, however many times it's delivered."""
     automation_id = row.id  # a rollback below expires the row
+    from app.workflows import runner as workflow_runner
+
+    linked = await workflow_runner.linked_workflow(db, row)
+    if linked is not None:
+        # A workflow's mail, meeting or page trigger (docs/AGENT_BUILDER.md phase 5): start a run of that workflow.
+        return await workflow_runner.queue_from_automation(db, row, linked, event_id, prompt)
     if agent is None:
         agent = await db.get(WorkspaceAgent, row.agent_id) if row.agent_id else None
     if agent is None or agent.user_id != row.user_id:

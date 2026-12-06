@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 MAX_ACTIVE_PER_USER = 3
 SCHEDULER_EVERY_S = 30
 STALE_AFTER = timedelta(hours=2)
+APPROVAL_EXPIRES = timedelta(days=3)
 _tasks: set[asyncio.Task] = set()
 
 
@@ -179,7 +180,9 @@ async def active_runs(db, user_id) -> int:
 
 
 async def create_run(db, user: User, wf: Workflow, *, trigger: str, run_input: str, meta: dict | None = None) -> WorkflowRun:
-    if await active_runs(db, user.id) >= MAX_ACTIVE_PER_USER:
+    # A run that something other than the user started waits for their OK when the workflow asks for that.
+    hold = trigger != "manual" and bool((wf.options or {}).get("approve_before_run"))
+    if not hold and await active_runs(db, user.id) >= MAX_ACTIVE_PER_USER:
         raise RunLimit(f"{MAX_ACTIVE_PER_USER} workflow runs are already going. Try again when one finishes.")
     spec = {"name": wf.name, "mode": wf.mode, "steps": wf.steps, "merge": wf.merge}
     if (wf.options or {}).get("memory") and wf.notes:
@@ -188,7 +191,7 @@ async def create_run(db, user: User, wf: Workflow, *, trigger: str, run_input: s
         workflow_id=wf.id,
         user_id=user.id,
         trigger=trigger,
-        status="queued",
+        status="awaiting_approval" if hold else "queued",
         input=(run_input or "")[:20000],
         steps=engine.new_records(spec),
         meta={**(meta or {}), "spec": spec},
@@ -224,7 +227,7 @@ async def execute_run(run_id, *, run_step=None, decide=None) -> None:
                 run_step=run_step or make_step_runner(user_id, spec.get("name") or "Workflow"),
                 on_change=on_change,
                 # Webhook payloads are third-party; notes are summaries of earlier outputs, which may quote the web.
-                untrusted_input=trigger == "webhook" or bool(spec.get("notes")),
+                untrusted_input=trigger in service.UNTRUSTED_TRIGGERS or bool(spec.get("notes")),
                 records=[dict(s) for s in (run.steps or [])],
                 decide=decide or make_decider(user_id),
             )
@@ -243,6 +246,53 @@ async def execute_run(run_id, *, run_step=None, decide=None) -> None:
         await db.commit()
         if result["status"] == "succeeded" and result.get("output"):
             await remember(wf_id, run_id, spec.get("name") or "Workflow", result["output"], decide=decide or make_decider(user_id))
+        await send_results(run_id)
+
+
+async def send_results(run_id, *, transport=None) -> list:
+    """Deliver a finished run where its workflow asks (app/workflows/deliver.py). Never fails the run."""
+    from app.workflows import deliver
+
+    try:
+        async with SessionLocal() as db:
+            run = await db.get(WorkflowRun, run_id)
+            wf = await db.get(Workflow, run.workflow_id) if run is not None else None
+            opts = dict(((wf.options or {}).get("deliver") or {}) if wf is not None else {})
+            if not opts or wf is None:
+                return []
+            user = await db.get(User, run.user_id)
+            fin = run.finished_at.isoformat() if run.finished_at else None
+            sent = await deliver.deliver(
+                opts, user, {"id": wf.id, "name": wf.name},
+                {"id": run.id, "status": run.status, "trigger": run.trigger, "output": run.output, "error": run.error, "finished_at": fin},
+                transport=transport,
+            )  # fmt: skip
+            if sent:
+                run.meta = {**(run.meta or {}), "deliveries": sent}
+                await db.commit()
+            return sent
+    except Exception:  # noqa: BLE001
+        log.info("workflow run %s: delivery failed", run_id, exc_info=True)
+        return []
+
+
+async def decide_start(db, user: User, run: WorkflowRun, approve: bool) -> WorkflowRun:
+    """The user's answer to a run waiting for approval before it starts."""
+    if run.status != "awaiting_approval":
+        raise ValueError("This run isn't waiting for approval.")
+    if not approve:
+        run.status = "declined"
+        run.finished_at = datetime.now(timezone.utc)
+        run.error = "You declined this run."
+        await db.commit()
+        return run
+    if await active_runs(db, user.id) >= MAX_ACTIVE_PER_USER:
+        raise RunLimit(f"{MAX_ACTIVE_PER_USER} workflow runs are already going. Approve this one when one finishes.")
+    run.status = "queued"
+    run.meta = {**(run.meta or {}), "approved_at": datetime.now(timezone.utc).isoformat()}
+    await db.commit()
+    await db.refresh(run)
+    return run
 
 
 async def remember(workflow_id, run_id, name: str, output: str, *, decide) -> list | None:
@@ -265,6 +315,45 @@ async def remember(workflow_id, run_id, name: str, output: str, *, decide) -> li
         return None
 
 
+async def linked_workflow(db, row) -> Workflow | None:
+    """The workflow an automation starts, if it is a workflow's mail, meeting or page trigger."""
+    found = (
+        await db.execute(
+            select(Workflow).where(Workflow.user_id == row.user_id, Workflow.options["automation_id"].astext == str(row.id))
+        )
+    ).scalars().first()
+    return found
+
+
+async def linked_automation_ids(db, user_id) -> set[int]:
+    rows = (
+        await db.execute(select(Workflow.options["automation_id"].astext).where(Workflow.user_id == user_id, Workflow.options.has_key("automation_id")))
+    ).scalars().all()
+    return {int(r) for r in rows if r and str(r).isdigit()}
+
+
+async def queue_from_automation(db, row, wf: Workflow, event_id: str, prompt: str) -> dict:
+    """Start a run of `wf` for one mail, meeting or page event, once per event."""
+    kind = row.trigger_type
+    key = f"{kind}:{event_id}"[:255]
+    seen = (
+        await db.execute(select(WorkflowRun.id).where(WorkflowRun.workflow_id == wf.id, WorkflowRun.meta["event_id"].astext == key))
+    ).scalar()
+    if seen is not None:
+        return {"accepted": True, "duplicate": True, "run_id": str(seen)}
+    if not wf.enabled:
+        return {"accepted": False, "duplicate": False, "reason": "workflow is off"}
+    user = await db.get(User, wf.user_id)
+    try:
+        run = await create_run(db, user, wf, trigger=kind, run_input=prompt, meta={"event_id": key})
+    except RunLimit:
+        log.info("workflow %s: %s event skipped, too many active runs", wf.id, kind)
+        return {"accepted": False, "duplicate": False, "reason": "too many active runs"}
+    if run.status == "queued":
+        start_in_background(run.id)
+    return {"accepted": True, "duplicate": False, "run_id": str(run.id), "status": run.status}
+
+
 def start_in_background(run_id) -> None:
     task = asyncio.create_task(execute_run(run_id), name=f"workflow-run-{run_id}")
     _tasks.add(task)
@@ -284,8 +373,13 @@ async def fail_interrupted() -> int:
             .values(status="failed", error="The run was interrupted (the server restarted). Run it again.",
                     finished_at=datetime.now(timezone.utc))
         )  # fmt: skip
+        expired = await db.execute(
+            update(WorkflowRun)
+            .where(WorkflowRun.status == "awaiting_approval", WorkflowRun.created_at < datetime.now(timezone.utc) - APPROVAL_EXPIRES)
+            .values(status="expired", error="Nobody approved this run within 3 days.", finished_at=datetime.now(timezone.utc))
+        )  # fmt: skip
         await db.commit()
-        return int(res.rowcount or 0)
+        return int(res.rowcount or 0) + int(expired.rowcount or 0)
 
 
 async def tick() -> int:
