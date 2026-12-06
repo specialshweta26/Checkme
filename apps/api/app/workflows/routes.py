@@ -1,0 +1,236 @@
+"""Workflow builder API (docs/AGENT_BUILDER.md)."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db import get_db
+from app.deps import current_user
+from app.models import User, Workflow, WorkflowRun
+from app.workflows import runner, service, templates
+
+router = APIRouter(prefix="/workflows", tags=["workflows"])
+hook_router = APIRouter(prefix="/workflow-hooks", tags=["workflows"])
+
+MAX_HOOK_BYTES = 64 * 1024
+HOOK_RUNS_PER_HOUR = 20
+
+
+class WorkflowIn(BaseModel):
+    name: str = Field(default="", max_length=200)
+    description: str = Field(default="", max_length=4000)
+    mode: str = "sequential"
+    steps: list[dict] = Field(default_factory=list)
+    merge: dict | None = None
+    trigger: dict | None = None
+    enabled: bool = True
+
+
+class FromTemplateIn(BaseModel):
+    template: str = Field(min_length=1, max_length=60)
+    name: str | None = Field(default=None, max_length=120)
+
+
+class RunIn(BaseModel):
+    input: str = Field(default="", max_length=20000)
+
+
+def _bad(exc: Exception) -> HTTPException:
+    if isinstance(exc, LookupError):
+        return HTTPException(404, str(exc).strip("'\"") or "Not found.")
+    if isinstance(exc, runner.RunLimit):
+        return HTTPException(429, str(exc))
+    return HTTPException(400, str(exc))
+
+
+def _with_secret(payload: dict, secret: str | None) -> dict:
+    if secret:
+        payload["webhook_secret"] = secret  # shown once; only its hash is stored
+    return payload
+
+
+@router.get("")
+async def list_workflows(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    return {"workflows": await service.list_for(db, user)}
+
+
+@router.get("/templates")
+async def list_templates(user: User = Depends(current_user)):
+    return {"templates": templates.catalogue(), "categories": list(templates.CATEGORIES)}
+
+
+@router.post("")
+async def create_workflow(body: WorkflowIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    data = body.model_dump()
+    if data.get("merge") is None:
+        data.pop("merge")
+    try:
+        row, secret = await service.create(db, user, data)
+    except service.WorkflowError as exc:
+        raise _bad(exc) from exc
+    return _with_secret(service.serialize(row), secret)
+
+
+@router.post("/from-template")
+async def create_from_template(body: FromTemplateIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        data = service.template_body(body.template)
+        if body.name:
+            data["name"] = body.name
+        row, secret = await service.create(db, user, data, template_key=body.template)
+    except service.WorkflowError as exc:
+        raise _bad(exc) from exc
+    return _with_secret(service.serialize(row), secret)
+
+
+@router.get("/runs/{run_id}")
+async def get_run(run_id: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        run = await service.get_run(db, user, run_id)
+    except LookupError as exc:
+        raise _bad(exc) from exc
+    return service.serialize_run(run)
+
+
+@router.get("/{wf_id}")
+async def get_workflow(wf_id: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        row = await service.get_owned(db, user, wf_id)
+    except LookupError as exc:
+        raise _bad(exc) from exc
+    return service.serialize(row)
+
+
+@router.patch("/{wf_id}")
+async def patch_workflow(wf_id: str, request: Request, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise HTTPException(400, "Body must be JSON.") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Body must be a JSON object.")
+    allowed = {"name", "description", "mode", "steps", "merge", "trigger", "enabled"}
+    body = {k: v for k, v in body.items() if k in allowed}
+    try:
+        row = await service.get_owned(db, user, wf_id)
+        row, secret = await service.update(db, user, row, body)
+    except (LookupError, service.WorkflowError) as exc:
+        raise _bad(exc) from exc
+    return _with_secret(service.serialize(row), secret)
+
+
+@router.delete("/{wf_id}")
+async def delete_workflow(wf_id: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        row = await service.get_owned(db, user, wf_id)
+    except LookupError as exc:
+        raise _bad(exc) from exc
+    await db.delete(row)
+    await db.commit()
+    return {"ok": True}
+
+
+@router.post("/{wf_id}/webhook-secret")
+async def new_webhook_secret(wf_id: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        row = await service.get_owned(db, user, wf_id)
+    except LookupError as exc:
+        raise _bad(exc) from exc
+    if (row.trigger or {}).get("type") != "webhook":
+        raise HTTPException(400, "This workflow isn't started by a webhook.")
+    secret = await service.rotate_secret(db, row)
+    return {"webhook_url": service.webhook_url(row.id), "webhook_secret": secret}
+
+
+@router.post("/{wf_id}/run")
+async def run_workflow(wf_id: str, body: RunIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        row = await service.get_owned(db, user, wf_id)
+        run = await runner.create_run(db, user, row, trigger="manual", run_input=body.input)
+    except (LookupError, runner.RunLimit) as exc:
+        raise _bad(exc) from exc
+    runner.start_in_background(run.id)
+    return service.serialize_run(run)
+
+
+@router.get("/{wf_id}/runs")
+async def list_runs(wf_id: str, limit: int = 30, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        row = await service.get_owned(db, user, wf_id)
+    except LookupError as exc:
+        raise _bad(exc) from exc
+    return {"runs": await service.list_runs(db, user, row, limit)}
+
+
+# ---------------------------------------------------------------- webhook trigger (no session; the secret is the key)
+
+
+@hook_router.post("/{wf_id}")
+async def receive_hook(
+    wf_id: str,
+    request: Request,
+    secret: str = Header(default="", alias="X-Lumio-Secret"),
+    legacy_secret: str = Header(default="", alias="X-Checkme-Secret"),
+    event_id: str = Header(default="", alias="X-Event-Id"),
+    idempotency_key: str = Header(default="", alias="Idempotency-Key"),
+    db: AsyncSession = Depends(get_db),
+):
+    raw = await request.body()
+    if len(raw) > MAX_HOOK_BYTES:
+        raise HTTPException(413, f"Payload exceeds {MAX_HOOK_BYTES} bytes.")
+    try:
+        uid = uuid.UUID(wf_id)
+    except ValueError as exc:
+        raise HTTPException(404, "Workflow not found.") from exc
+    row = await db.get(Workflow, uid)
+    # The same answer for a missing workflow and a wrong secret, so a caller learns nothing.
+    if (
+        row is None
+        or (row.trigger or {}).get("type") != "webhook"
+        or not service.secret_matches(secret or legacy_secret, row.webhook_secret_hash)
+    ):
+        raise HTTPException(404, "Workflow not found.")
+    if not row.enabled:
+        raise HTTPException(409, "This workflow is turned off.")
+    text = raw.decode("utf-8", errors="replace").strip()
+    try:
+        text = json.dumps(json.loads(text), ensure_ascii=False, indent=1) if text else ""
+    except json.JSONDecodeError:
+        pass  # plain text is fine too
+    key = (event_id or idempotency_key).strip()[:200]
+    if key:
+        dup = (
+            await db.execute(
+                select(WorkflowRun.id).where(
+                    WorkflowRun.workflow_id == row.id, WorkflowRun.meta["event_id"].astext == key
+                )
+            )
+        ).scalars().first()
+        if dup is not None:
+            return {"accepted": True, "duplicate": True, "run_id": str(dup)}
+    hour_ago = datetime.now(timezone.utc) - timedelta(hours=1)
+    recent = (
+        await db.execute(
+            select(func.count())
+            .select_from(WorkflowRun)
+            .where(WorkflowRun.workflow_id == row.id, WorkflowRun.trigger == "webhook", WorkflowRun.created_at >= hour_ago)
+        )
+    ).scalar() or 0
+    if recent >= HOOK_RUNS_PER_HOUR:
+        raise HTTPException(429, f"This workflow ran {HOOK_RUNS_PER_HOUR} times from webhooks in the last hour.")
+    user = await db.get(User, row.user_id)
+    if user is None:
+        raise HTTPException(404, "Workflow not found.")
+    try:
+        run = await runner.create_run(db, user, row, trigger="webhook", run_input=text, meta={"event_id": key} if key else {})
+    except runner.RunLimit as exc:
+        raise _bad(exc) from exc
+    runner.start_in_background(run.id)
+    return {"accepted": True, "duplicate": False, "run_id": str(run.id), "status": run.status}

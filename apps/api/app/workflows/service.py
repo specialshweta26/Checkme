@@ -1,0 +1,401 @@
+"""Workflows: validation, schedules and storage (docs/AGENT_BUILDER.md)."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import uuid
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import get_settings
+from app.models import User, Workflow, WorkflowRun, WorkspaceAgent
+from app.security import random_token
+from app.workflows import templates
+
+MODES = ("single", "sequential", "parallel")
+PLANNED_MODES = ("router", "supervisor")
+TRIGGERS = ("manual", "schedule", "webhook")
+SCHEDULE_KINDS = ("interval", "daily", "weekdays", "weekly")
+MAX_STEPS = 8
+MAX_WORKFLOWS = 30
+MIN_INTERVAL = 15
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+class WorkflowError(ValueError):
+    pass
+
+
+def _tz(user: User) -> ZoneInfo:
+    try:
+        return ZoneInfo(user.timezone or "UTC")
+    except Exception:  # noqa: BLE001
+        return ZoneInfo("UTC")
+
+
+def _text(value, limit: int) -> str:
+    return str(value or "").strip()[:limit]
+
+
+def _agent_ref(value) -> str | None:
+    if not value:
+        return None
+    try:
+        return str(uuid.UUID(str(value)))
+    except (TypeError, ValueError) as exc:
+        raise WorkflowError("A step names an unknown agent.") from exc
+
+
+def clean_step(raw: dict, index: int) -> dict:
+    if not isinstance(raw, dict):
+        raise WorkflowError("Each step must be an object.")
+    instruction = _text(raw.get("instruction"), 6000)
+    if not instruction:
+        raise WorkflowError(f"Step {index + 1} needs an instruction.")
+    sid = _text(raw.get("id"), 40) or f"s{index + 1}"
+    return {
+        "id": sid if sid != "merge" else f"s{index + 1}",
+        "name": _text(raw.get("name"), 80) or f"Step {index + 1}",
+        "agent_id": _agent_ref(raw.get("agent_id")),
+        "role": _text(raw.get("role"), 1000),
+        "instruction": instruction,
+    }
+
+
+def clean_schedule(raw: dict | None) -> dict:
+    raw = raw or {}
+    kind = raw.get("kind") or "daily"
+    if kind not in SCHEDULE_KINDS:
+        raise WorkflowError(f"Schedule must be one of: {', '.join(SCHEDULE_KINDS)}.")
+    if kind == "interval":
+        try:
+            every = int(raw.get("every_minutes") or 60)
+        except (TypeError, ValueError) as exc:
+            raise WorkflowError("Every how many minutes?") from exc
+        if every < MIN_INTERVAL:
+            raise WorkflowError(f"A workflow can run at most every {MIN_INTERVAL} minutes.")
+        return {"kind": kind, "every_minutes": min(every, 7 * 24 * 60)}
+    at = _text(raw.get("at"), 5) or "09:00"
+    try:
+        hh, mm = (int(p) for p in at.split(":"))
+        if not (0 <= hh < 24 and 0 <= mm < 60):
+            raise ValueError
+    except ValueError as exc:
+        raise WorkflowError("Time must look like 09:30.") from exc
+    out = {"kind": kind, "at": f"{hh:02d}:{mm:02d}"}
+    if kind == "weekly":
+        try:
+            wd = int(raw.get("weekday", 0))
+        except (TypeError, ValueError) as exc:
+            raise WorkflowError("Pick a day of the week.") from exc
+        if not 0 <= wd <= 6:
+            raise WorkflowError("Pick a day of the week.")
+        out["weekday"] = wd
+    return out
+
+
+def clean_trigger(raw: dict | None) -> dict:
+    raw = raw or {}
+    kind = raw.get("type") or "manual"
+    if kind not in TRIGGERS:
+        raise WorkflowError(f"Trigger must be one of: {', '.join(TRIGGERS)}.")
+    if kind == "schedule":
+        return {"type": kind, "schedule": clean_schedule(raw.get("schedule"))}
+    return {"type": kind}
+
+
+def schedule_label(trigger: dict) -> str:
+    if trigger.get("type") == "webhook":
+        return "When the webhook is called"
+    if trigger.get("type") != "schedule":
+        return "When you run it"
+    s = trigger.get("schedule") or {}
+    if s.get("kind") == "interval":
+        m = s.get("every_minutes") or 60
+        return f"Every {m // 60} hours" if m % 60 == 0 and m >= 120 else ("Every hour" if m == 60 else f"Every {m} minutes")
+    at = s.get("at") or "09:00"
+    if s.get("kind") == "weekdays":
+        return f"Weekdays at {at}"
+    if s.get("kind") == "weekly":
+        return f"Every {WEEKDAYS[int(s.get('weekday') or 0)]} at {at}"
+    return f"Every day at {at}"
+
+
+def next_run(trigger: dict, tz: ZoneInfo, after: datetime | None = None) -> datetime | None:
+    """The next time a scheduled workflow is due, in UTC, strictly after `after` (default now)."""
+    if trigger.get("type") != "schedule":
+        return None
+    s = trigger.get("schedule") or {}
+    now = (after or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    if s.get("kind") == "interval":
+        return now + timedelta(minutes=max(MIN_INTERVAL, int(s.get("every_minutes") or 60)))
+    hh, mm = (int(p) for p in (s.get("at") or "09:00").split(":"))
+    local = now.astimezone(tz)
+    cand = local.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    for _ in range(9):
+        if cand > local:
+            ok = True
+            if s.get("kind") == "weekdays":
+                ok = cand.weekday() < 5
+            elif s.get("kind") == "weekly":
+                ok = cand.weekday() == int(s.get("weekday") or 0)
+            if ok:
+                return cand.astimezone(timezone.utc)
+        # Step a calendar day in local time so the wall-clock time survives daylight-saving changes.
+        cand = (cand + timedelta(days=1)).replace(hour=hh, minute=mm, tzinfo=None).replace(tzinfo=tz)
+    return None
+
+
+def clean_workflow(body: dict, *, partial: bool = False, current: Workflow | None = None) -> dict:
+    out: dict = {}
+    if not partial or "name" in body:
+        name = _text(body.get("name"), 120)
+        if not name:
+            raise WorkflowError("Give the workflow a name.")
+        out["name"] = name
+    if "description" in body:
+        out["description"] = _text(body.get("description"), 2000)
+    mode = body.get("mode", current.mode if current else "sequential")
+    if mode in PLANNED_MODES:
+        raise WorkflowError(f"{mode.capitalize()} workflows are coming in a later phase; use sequential or parallel for now.")
+    if mode not in MODES:
+        raise WorkflowError(f"Mode must be one of: {', '.join(MODES)}.")
+    if not partial or "mode" in body:
+        out["mode"] = mode
+    if not partial or "steps" in body:
+        raw_steps = body.get("steps") or []
+        if not isinstance(raw_steps, list) or not raw_steps:
+            raise WorkflowError("Add at least one step.")
+        if len(raw_steps) > MAX_STEPS:
+            raise WorkflowError(f"A workflow can have at most {MAX_STEPS} steps.")
+        steps = [clean_step(s, i) for i, s in enumerate(raw_steps)]
+        seen: set[str] = set()
+        for i, s in enumerate(steps):
+            if s["id"] in seen:
+                s["id"] = f"s{i + 1}-{random_token(3)}"
+            seen.add(s["id"])
+        out["steps"] = steps
+    steps_now = out.get("steps") if "steps" in out else (current.steps if current else [])
+    if mode == "single" and len(steps_now or []) > 1:
+        raise WorkflowError("A single-agent workflow has one step. Use sequential or parallel for more.")
+    if mode == "parallel" and len(steps_now or []) < 2:
+        raise WorkflowError("A parallel workflow needs at least two branches.")
+    if "merge" in body or (not partial and mode == "parallel"):
+        m = body.get("merge") or {}
+        out["merge"] = {
+            "name": _text(m.get("name"), 80) or "Merge",
+            "agent_id": _agent_ref(m.get("agent_id")),
+            "role": _text(m.get("role"), 1000),
+            "instruction": _text(m.get("instruction"), 6000)
+            or "Combine the branch outputs into one clear result. Note any branch that failed.",
+        }
+    if not partial or "trigger" in body:
+        out["trigger"] = clean_trigger(body.get("trigger"))
+    if "enabled" in body:
+        out["enabled"] = bool(body.get("enabled"))
+    return out
+
+
+def _agent_ids(wf: dict) -> set[str]:
+    ids = {s.get("agent_id") for s in wf.get("steps") or [] if s.get("agent_id")}
+    if (wf.get("merge") or {}).get("agent_id"):
+        ids.add(wf["merge"]["agent_id"])
+    return ids
+
+
+async def check_agents(db: AsyncSession, user: User, wf: dict) -> None:
+    ids = _agent_ids(wf)
+    if not ids:
+        return
+    rows = (
+        await db.execute(
+            select(WorkspaceAgent.id).where(
+                WorkspaceAgent.user_id == user.id, WorkspaceAgent.id.in_([uuid.UUID(i) for i in ids])
+            )
+        )
+    ).scalars().all()
+    if len(rows) != len(ids):
+        raise WorkflowError("A step names an agent you don't have.")
+
+
+def hash_secret(secret: str) -> str:
+    return hashlib.sha256((secret or "").encode()).hexdigest()
+
+
+def secret_matches(secret: str, stored: str | None) -> bool:
+    return bool(stored) and hmac.compare_digest(hash_secret(secret), stored or "")
+
+
+def webhook_url(wf_id) -> str:
+    return f"{get_settings().public_web_url}/api/workflow-hooks/{wf_id}"
+
+
+def serialize(row: Workflow, tz: ZoneInfo | None = None, *, last_run: dict | None = None) -> dict:
+    trigger = row.trigger or {"type": "manual"}
+    return {
+        "id": str(row.id),
+        "name": row.name,
+        "description": row.description or "",
+        "mode": row.mode,
+        "steps": list(row.steps or []),
+        "merge": dict(row.merge or {}) if row.mode == "parallel" else None,
+        "trigger": trigger,
+        "trigger_label": schedule_label(trigger),
+        "webhook_url": webhook_url(row.id) if trigger.get("type") == "webhook" else None,
+        "webhook_ready": bool(row.webhook_secret_hash),
+        "template_key": row.template_key or "",
+        "enabled": bool(row.enabled),
+        "next_run_at": row.next_run_at.isoformat() if row.next_run_at else None,
+        "last_run_at": row.last_run_at.isoformat() if row.last_run_at else None,
+        "last_run": last_run,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+def serialize_run(run: WorkflowRun, *, full: bool = True) -> dict:
+    steps = list(run.steps or [])
+    if not full:
+        steps = [{k: v for k, v in s.items() if k not in ("output", "input")} for s in steps]
+    dur = None
+    if run.started_at and run.finished_at:
+        dur = int((run.finished_at - run.started_at).total_seconds() * 1000)
+    return {
+        "id": str(run.id),
+        "workflow_id": str(run.workflow_id),
+        "trigger": run.trigger,
+        "status": run.status,
+        "input": run.input or "",
+        "output": (run.output or "") if full else (run.output or "")[:400],
+        "error": run.error or "",
+        "steps": steps,
+        "started_at": run.started_at.isoformat() if run.started_at else None,
+        "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+        "created_at": run.created_at.isoformat() if run.created_at else None,
+        "duration_ms": dur,
+    }
+
+
+def apply(row: Workflow, data: dict, user: User) -> None:
+    for key, value in data.items():
+        setattr(row, key, value)
+    if row.mode != "parallel":
+        row.merge = {}
+    row.next_run_at = next_run(row.trigger or {}, _tz(user)) if row.enabled else None
+
+
+async def count_workflows(db: AsyncSession, user: User) -> int:
+    return int(
+        (await db.execute(select(func.count()).select_from(Workflow).where(Workflow.user_id == user.id))).scalar() or 0
+    )
+
+
+async def create(db: AsyncSession, user: User, body: dict, *, template_key: str = "") -> tuple[Workflow, str | None]:
+    """Create a workflow. Returns it and, for a webhook trigger, the secret (shown once)."""
+    if await count_workflows(db, user) >= MAX_WORKFLOWS:
+        raise WorkflowError(f"You can have at most {MAX_WORKFLOWS} workflows.")
+    data = clean_workflow(body)
+    await check_agents(db, user, data)
+    row = Workflow(user_id=user.id, template_key=template_key, enabled=True, description="", merge={})
+    apply(row, data, user)
+    secret = None
+    if (row.trigger or {}).get("type") == "webhook":
+        secret = random_token(24)
+        row.webhook_secret_hash = hash_secret(secret)
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return row, secret
+
+
+def template_body(key: str) -> dict:
+    t = templates.get_template(key)
+    if t is None:
+        raise WorkflowError("Unknown template.")
+    return {
+        "name": t["name"],
+        "description": t["summary"],
+        "mode": t["mode"],
+        "steps": [{"id": f"s{i + 1}", **s} for i, s in enumerate(t["steps"])],
+        "merge": t.get("merge") or {},
+        "trigger": t.get("trigger") or {"type": "manual"},
+    }
+
+
+async def get_owned(db: AsyncSession, user: User, wf_id) -> Workflow:
+    try:
+        uid = wf_id if isinstance(wf_id, uuid.UUID) else uuid.UUID(str(wf_id))
+    except (TypeError, ValueError) as exc:
+        raise LookupError("Workflow not found.") from exc
+    row = await db.get(Workflow, uid)
+    if row is None or row.user_id != user.id:
+        raise LookupError("Workflow not found.")
+    return row
+
+
+async def update(db: AsyncSession, user: User, row: Workflow, body: dict) -> tuple[Workflow, str | None]:
+    data = clean_workflow(body, partial=True, current=row)
+    await check_agents(db, user, {"steps": data.get("steps") or [], "merge": data.get("merge") or {}})
+    was_webhook = (row.trigger or {}).get("type") == "webhook"
+    apply(row, data, user)
+    secret = None
+    if (row.trigger or {}).get("type") == "webhook" and not was_webhook and not row.webhook_secret_hash:
+        secret = random_token(24)
+        row.webhook_secret_hash = hash_secret(secret)
+    await db.commit()
+    await db.refresh(row)
+    return row, secret
+
+
+async def rotate_secret(db: AsyncSession, row: Workflow) -> str:
+    secret = random_token(24)
+    row.webhook_secret_hash = hash_secret(secret)
+    await db.commit()
+    return secret
+
+
+async def list_for(db: AsyncSession, user: User) -> list[dict]:
+    rows = (
+        await db.execute(select(Workflow).where(Workflow.user_id == user.id).order_by(Workflow.created_at.desc()))
+    ).scalars().all()
+    last: dict = {}
+    if rows:
+        runs = (
+            await db.execute(
+                select(WorkflowRun)
+                .where(WorkflowRun.user_id == user.id)
+                .order_by(WorkflowRun.created_at.desc())
+                .limit(200)
+            )
+        ).scalars().all()
+        for r in runs:
+            last.setdefault(r.workflow_id, serialize_run(r, full=False))
+    tz = _tz(user)
+    return [serialize(r, tz, last_run=last.get(r.id)) for r in rows]
+
+
+async def list_runs(db: AsyncSession, user: User, wf: Workflow, limit: int = 30) -> list[dict]:
+    rows = (
+        await db.execute(
+            select(WorkflowRun)
+            .where(WorkflowRun.workflow_id == wf.id, WorkflowRun.user_id == user.id)
+            .order_by(WorkflowRun.created_at.desc())
+            .limit(max(1, min(limit, 100)))
+        )
+    ).scalars().all()
+    return [serialize_run(r, full=False) for r in rows]
+
+
+async def get_run(db: AsyncSession, user: User, run_id) -> WorkflowRun:
+    try:
+        uid = run_id if isinstance(run_id, uuid.UUID) else uuid.UUID(str(run_id))
+    except (TypeError, ValueError) as exc:
+        raise LookupError("Run not found.") from exc
+    row = await db.get(WorkflowRun, uid)
+    if row is None or row.user_id != user.id:
+        raise LookupError("Run not found.")
+    return row

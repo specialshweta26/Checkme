@@ -1352,3 +1352,48 @@ class Meeting(Base):
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class Workflow(Base):
+    """One agent or a team of agents that runs a piece of repetitive work (docs/AGENT_BUILDER.md).
+
+    steps: [{id, name, agent_id, role, instruction}]; merge: {agent_id, role, instruction} for parallel runs;
+    trigger: {type: manual | schedule | webhook, schedule: {kind, at, weekday, every_minutes}}."""
+
+    __tablename__ = "workflows"
+    __table_args__ = (Index("ix_workflows_due", "enabled", "next_run_at"),)
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str] = mapped_column(Text, default="")
+    mode: Mapped[str] = mapped_column(String(20), default="sequential")  # single | sequential | parallel
+    steps: Mapped[list] = mapped_column(JSONB, default=list)
+    merge: Mapped[dict] = mapped_column(JSONB, default=dict)
+    trigger: Mapped[dict] = mapped_column(JSONB, default=dict)
+    webhook_secret_hash: Mapped[str | None] = mapped_column(String(64))
+    template_key: Mapped[str] = mapped_column(String(60), default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class WorkflowRun(Base):
+    """One run of a workflow, with each step's input, output, timing and conversation (docs/AGENT_BUILDER.md)."""
+
+    __tablename__ = "workflow_runs"
+    __table_args__ = (Index("ix_workflow_runs_wf_created", "workflow_id", "created_at"),)
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    workflow_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workflows.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    trigger: Mapped[str] = mapped_column(String(20), default="manual")  # manual | schedule | webhook
+    status: Mapped[str] = mapped_column(String(20), default="queued")  # queued | running | succeeded | failed | needs_approval
+    input: Mapped[str] = mapped_column(Text, default="")
+    output: Mapped[str] = mapped_column(Text, default="")
+    error: Mapped[str] = mapped_column(Text, default="")
+    steps: Mapped[list] = mapped_column(JSONB, default=list)
+    meta: Mapped[dict] = mapped_column(JSONB, default=dict)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

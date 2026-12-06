@@ -135,6 +135,7 @@ async def lifespan(_app: FastAPI):
     from app.automations.watches import start_watches
     from app.jobs.worker import start_job_worker
     from app.tasks.scheduler import start_scheduler
+    from app.workflows.runner import start_workflow_scheduler
 
     # PROCESS_ROLE: "all" (one service does everything, the default), "web" (HTTP only) or "worker" (background
     # loops only; a Render background worker running the same image). Every loop is safe to run in several worker
@@ -156,6 +157,7 @@ async def lifespan(_app: FastAPI):
         workers += [
             asyncio.create_task(_reclaim_redis_later(), name="redis-reclaim"),
             await start_scheduler(),
+            await start_workflow_scheduler(),
             await start_job_worker(),
             await start_inbox_worker(),
             await start_mail_push(),
@@ -265,6 +267,12 @@ app.include_router(admin_me_router, prefix="/api")
 from app.teams.routes import router as teams_router  # noqa: E402
 
 app.include_router(teams_router, prefix="/api")
+
+from app.workflows.routes import hook_router as workflow_hook_router  # noqa: E402
+from app.workflows.routes import router as workflows_router  # noqa: E402
+
+app.include_router(workflows_router, prefix="/api")
+app.include_router(workflow_hook_router, prefix="/api")
 
 
 @app.get("/health")

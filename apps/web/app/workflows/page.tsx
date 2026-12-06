@@ -1,0 +1,989 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AppShell } from "../components/AppShell";
+import { AgentAvatar } from "../components/AgentAvatar";
+import { AgentSelect, Select } from "../components/Select";
+import { Markdown } from "../components/Markdown";
+import {
+  chatHref,
+  getMe,
+  loadWorkspace,
+  workflowsApi,
+  type Me,
+  type StepRecord,
+  type Workflow,
+  type WorkflowMode,
+  type WorkflowRun,
+  type WorkflowStep,
+  type WorkflowTemplate,
+  type WorkflowTrigger,
+  type WorkspaceAgent,
+} from "../lib";
+
+// Workflows (docs/AGENT_BUILDER.md): one agent or a team of agents that does a piece of repetitive work end to end.
+// URL: /workflows?tab=mine|templates, /workflows?id=<workflow id>&run=<run id>
+
+const MODE_LABEL: Record<WorkflowMode, string> = { single: "Single agent", sequential: "Sequential", parallel: "Parallel + merge" };
+const MODE_HINT: Record<WorkflowMode, string> = {
+  single: "One agent does the whole task.",
+  sequential: "Steps run in order; each step gets the previous step's output.",
+  parallel: "Branches run at the same time on the same input; a merge step combines them.",
+};
+const STATUS_LABEL: Record<string, string> = {
+  queued: "Queued",
+  pending: "Waiting",
+  running: "Running",
+  succeeded: "Done",
+  failed: "Failed",
+  skipped: "Skipped",
+  needs_approval: "Needs approval",
+};
+const TRIGGER_LABEL: Record<string, string> = { manual: "Run by hand", schedule: "On a schedule", webhook: "Webhook" };
+const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+function params() {
+  if (typeof window === "undefined") return { id: "", run: "", tab: "mine" };
+  const q = new URLSearchParams(window.location.search);
+  return { id: q.get("id") || "", run: q.get("run") || "", tab: q.get("tab") === "templates" ? "templates" : "mine" };
+}
+
+function setUrl(next: { id?: string; run?: string; tab?: string }) {
+  const q = new URLSearchParams();
+  if (next.id) q.set("id", next.id);
+  if (next.run) q.set("run", next.run);
+  if (!next.id && next.tab && next.tab !== "mine") q.set("tab", next.tab);
+  const s = q.toString();
+  window.history.pushState(null, "", `/workflows${s ? `?${s}` : ""}`);
+}
+
+function when(iso?: string | null) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+function secs(ms?: number | null) {
+  if (ms == null) return "";
+  return ms < 1000 ? `${ms} ms` : ms < 60000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms / 60000)} min`;
+}
+
+function StatusBadge({ status }: { status: string }) {
+  return <span className={`wf-status wf-status-${status}`}>{STATUS_LABEL[status] || status}</span>;
+}
+
+function ModeBadge({ mode }: { mode: WorkflowMode }) {
+  return <span className={`wf-mode wf-mode-${mode}`}>{MODE_LABEL[mode] || mode}</span>;
+}
+
+/** A small left-to-right chain of step names, used on cards. */
+function MiniChain({ mode, names }: { mode: WorkflowMode; names: string[] }) {
+  if (mode === "parallel") {
+    const branches = names.filter((n) => n !== "Merge");
+    return (
+      <div className="wf-mini" aria-label={`${branches.join(", ")} in parallel, then merge`}>
+        <span className="wf-mini-stack">
+          {branches.map((n) => (
+            <span key={n} className="wf-mini-node">
+              {n}
+            </span>
+          ))}
+        </span>
+        <span className="wf-mini-arrow" aria-hidden>
+          →
+        </span>
+        <span className="wf-mini-node wf-mini-merge">Merge</span>
+      </div>
+    );
+  }
+  return (
+    <div className="wf-mini" aria-label={names.join(", then ")}>
+      {names.map((n, i) => (
+        <span key={`${n}-${i}`} className="wf-mini-item">
+          {i ? (
+            <span className="wf-mini-arrow" aria-hidden>
+              →
+            </span>
+          ) : null}
+          <span className="wf-mini-node">{n}</span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+export default function WorkflowsPage() {
+  const [me, setMe] = useState<Me | null>(null);
+  const [agents, setAgents] = useState<WorkspaceAgent[]>([]);
+  const [tab, setTab] = useState("mine");
+  const [openId, setOpenId] = useState("");
+  const [openRun, setOpenRun] = useState("");
+  const [workflows, setWorkflows] = useState<Workflow[] | null>(null);
+  const [templates, setTemplates] = useState<WorkflowTemplate[]>([]);
+  const [categories, setCategories] = useState<string[]>([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState("");
+
+  const refresh = useCallback(async () => {
+    try {
+      setWorkflows(await workflowsApi.list());
+    } catch (e: any) {
+      setError(e.message);
+    }
+  }, []);
+
+  useEffect(() => {
+    const p = params();
+    setTab(p.tab);
+    setOpenId(p.id);
+    setOpenRun(p.run);
+    getMe()
+      .then(setMe)
+      .catch(() => (window.location.href = "/login?next=/workflows"));
+    loadWorkspace()
+      .then((w) => setAgents((w.agents || []).filter((a: WorkspaceAgent) => !a.archived)))
+      .catch(() => undefined);
+    workflowsApi
+      .templates()
+      .then((d) => {
+        setTemplates(d.templates);
+        setCategories(d.categories);
+      })
+      .catch(() => undefined);
+    refresh();
+    const onPop = () => {
+      const q = params();
+      setTab(q.tab);
+      setOpenId(q.id);
+      setOpenRun(q.run);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [refresh]);
+
+  function open(id: string, run = "") {
+    setOpenId(id);
+    setOpenRun(run);
+    setUrl({ id, run });
+    window.scrollTo({ top: 0 });
+  }
+
+  function back() {
+    setOpenId("");
+    setOpenRun("");
+    setUrl({ tab });
+    refresh();
+  }
+
+  async function useTemplate(key: string) {
+    setBusy(key);
+    setError("");
+    try {
+      const wf = await workflowsApi.fromTemplate(key);
+      await refresh();
+      if (wf.webhook_secret) sessionStorageSet(`wf-secret-${wf.id}`, wf.webhook_secret);
+      open(wf.id);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function blank() {
+    setBusy("blank");
+    setError("");
+    try {
+      const wf = await workflowsApi.create({
+        name: "New workflow",
+        mode: "sequential",
+        steps: [
+          { name: "Research", role: "", instruction: "Describe what this step should do." },
+          { name: "Write up", role: "", instruction: "Turn the previous step's output into the final result." },
+        ],
+        trigger: { type: "manual" },
+      });
+      await refresh();
+      open(wf.id);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const current = workflows?.find((w) => w.id === openId) || null;
+  const template = current ? templates.find((t) => t.key === current.template_key) : undefined;
+
+  return (
+    <AppShell me={me} current="workflows">
+      <div className="page">
+        <div className="tasks-page wf-page">
+          {openId ? (
+            current ? (
+              <Editor
+                key={current.id}
+                workflow={current}
+                agents={agents}
+                sampleInput={template?.sample_input || ""}
+                initialRun={openRun}
+                onBack={back}
+                onSaved={(wf) => setWorkflows((rows) => (rows || []).map((r) => (r.id === wf.id ? { ...r, ...wf } : r)))}
+                onDeleted={() => {
+                  setWorkflows((rows) => (rows || []).filter((r) => r.id !== current.id));
+                  back();
+                }}
+                onRunOpened={(runId) => setUrl({ id: current.id, run: runId })}
+              />
+            ) : workflows === null ? (
+              <p className="muted">Loading…</p>
+            ) : (
+              <div className="task-empty">
+                <p className="muted">This workflow doesn't exist any more.</p>
+                <button className="btn secondary" onClick={back}>
+                  Back to workflows
+                </button>
+              </div>
+            )
+          ) : (
+            <>
+              <div className="page-hero">
+                <div>
+                  <span className="eyebrow">Profile</span>
+                  <h1>Workflows</h1>
+                  <p className="muted">
+                    Put one agent or a team of agents on repetitive work. Steps run in order or side by side, use each agent's memory, tools and
+                    skills, and start by hand, on a schedule or from a webhook.
+                  </p>
+                </div>
+                <div className="routines-hero-actions">
+                  <button className="btn secondary" type="button" onClick={() => switchTab("templates")}>
+                    Browse templates
+                  </button>
+                  <button className="btn" type="button" disabled={busy === "blank"} onClick={blank}>
+                    {busy === "blank" ? "Creating…" : "New workflow"}
+                  </button>
+                </div>
+              </div>
+              {error ? <p className="err">{error}</p> : null}
+              <div className="tasks-toolbar">
+                <div className="tasks-tabs" role="tablist" aria-label="View">
+                  <button role="tab" aria-selected={tab === "mine"} className={`pill${tab === "mine" ? " on" : ""}`} onClick={() => switchTab("mine")}>
+                    My workflows <span className="pill-count">{workflows?.length ?? 0}</span>
+                  </button>
+                  <button role="tab" aria-selected={tab === "templates"} className={`pill${tab === "templates" ? " on" : ""}`} onClick={() => switchTab("templates")}>
+                    Templates <span className="pill-count">{templates.length}</span>
+                  </button>
+                </div>
+              </div>
+              {tab === "templates" ? (
+                <TemplateGallery templates={templates} categories={categories} busy={busy} onUse={useTemplate} />
+              ) : workflows === null ? (
+                <p className="muted">Loading…</p>
+              ) : workflows.length === 0 ? (
+                <div className="task-empty">
+                  <p className="muted">No workflows yet. Start from a template, such as a daily KPI digest or ticket triage, or build your own.</p>
+                  <button className="btn" onClick={() => switchTab("templates")}>
+                    Browse templates
+                  </button>
+                </div>
+              ) : (
+                <div className="wf-grid">
+                  {workflows.map((w) => (
+                    <button key={w.id} type="button" className="wf-card" onClick={() => open(w.id)}>
+                      <span className="wf-card-head">
+                        <strong>{w.name}</strong>
+                        <ModeBadge mode={w.mode} />
+                      </span>
+                      <MiniChain mode={w.mode} names={[...w.steps.map((s) => s.name), ...(w.mode === "parallel" ? ["Merge"] : [])]} />
+                      <span className="wf-card-foot">
+                        <span className="muted">{w.enabled ? w.trigger_label : "Turned off"}</span>
+                        {w.last_run ? <StatusBadge status={w.last_run.status} /> : <span className="faint">Not run yet</span>}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </AppShell>
+  );
+
+  function switchTab(next: string) {
+    setTab(next);
+    setUrl({ tab: next });
+  }
+}
+
+function sessionStorageSet(key: string, value: string) {
+  try {
+    sessionStorage.setItem(key, value);
+  } catch {
+    /* private mode */
+  }
+}
+
+function sessionStorageTake(key: string) {
+  try {
+    const v = sessionStorage.getItem(key);
+    if (v) sessionStorage.removeItem(key);
+    return v || "";
+  } catch {
+    return "";
+  }
+}
+
+function TemplateGallery({
+  templates,
+  categories,
+  busy,
+  onUse,
+}: {
+  templates: WorkflowTemplate[];
+  categories: string[];
+  busy: string;
+  onUse: (key: string) => void;
+}) {
+  const [cat, setCat] = useState("");
+  const shown = templates.filter((t) => !cat || t.category === cat);
+  return (
+    <>
+      <div className="tasks-tabs wf-cats" role="tablist" aria-label="Area">
+        {["", ...categories].map((c) => (
+          <button key={c || "all"} role="tab" aria-selected={cat === c} className={`pill${cat === c ? " on" : ""}`} onClick={() => setCat(c)}>
+            {c || "All"}
+          </button>
+        ))}
+      </div>
+      <div className="wf-grid">
+        {shown.map((t) => (
+          <article key={t.key} className="wf-card wf-template">
+            <span className="wf-card-head">
+              <span>
+                <span className="eyebrow">{t.category}</span>
+                <strong>{t.name}</strong>
+              </span>
+              <ModeBadge mode={t.mode} />
+            </span>
+            <p className="muted">{t.summary}</p>
+            <MiniChain mode={t.mode} names={t.steps} />
+            <p className="faint wf-needs">
+              {TRIGGER_LABEL[t.trigger] || t.trigger} · Uses {t.needs.join(", ")}
+            </p>
+            <button className="btn small" type="button" disabled={!!busy} onClick={() => onUse(t.key)}>
+              {busy === t.key ? "Adding…" : "Use template"}
+            </button>
+          </article>
+        ))}
+      </div>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- editor
+
+function Editor({
+  workflow,
+  agents,
+  sampleInput,
+  initialRun,
+  onBack,
+  onSaved,
+  onDeleted,
+  onRunOpened,
+}: {
+  workflow: Workflow;
+  agents: WorkspaceAgent[];
+  sampleInput: string;
+  initialRun: string;
+  onBack: () => void;
+  onSaved: (wf: Workflow) => void;
+  onDeleted: () => void;
+  onRunOpened: (runId: string) => void;
+}) {
+  const [draft, setDraft] = useState<Workflow>(workflow);
+  const [selected, setSelected] = useState<string>("");
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [secret, setSecret] = useState(() => sessionStorageTake(`wf-secret-${workflow.id}`));
+  const [runInput, setRunInput] = useState("");
+  const [runs, setRuns] = useState<WorkflowRun[] | null>(null);
+  const [runOpen, setRunOpen] = useState(initialRun);
+  const [starting, setStarting] = useState(false);
+  const chief = agents.find((a) => a.kind === "default") || agents[0];
+
+  const loadRuns = useCallback(async () => {
+    try {
+      const rows = await workflowsApi.runs(workflow.id);
+      setRuns(rows);
+      if (!rows.length) setRunInput((v) => v || sampleInput);
+      return rows;
+    } catch (e: any) {
+      setError(e.message);
+      return [];
+    }
+  }, [workflow.id, sampleInput]);
+
+  useEffect(() => {
+    loadRuns();
+  }, [loadRuns]);
+
+  // Poll while a run is going.
+  const active = (runs || []).some((r) => r.status === "queued" || r.status === "running");
+  useEffect(() => {
+    if (!active) return;
+    const t = window.setInterval(loadRuns, 2500);
+    return () => window.clearInterval(t);
+  }, [active, loadRuns]);
+
+  function change(patch: Partial<Workflow>) {
+    setDraft((d) => ({ ...d, ...patch }));
+    setDirty(true);
+  }
+
+  function changeStep(index: number, patch: Partial<WorkflowStep>) {
+    change({ steps: draft.steps.map((s, i) => (i === index ? { ...s, ...patch } : s)) });
+  }
+
+  function moveStep(index: number, by: number) {
+    const next = [...draft.steps];
+    const [row] = next.splice(index, 1);
+    next.splice(index + by, 0, row);
+    change({ steps: next });
+  }
+
+  function addStep() {
+    const n = draft.steps.length + 1;
+    const step = { id: `s${Date.now().toString(36)}`, name: draft.mode === "parallel" ? `Branch ${n}` : `Step ${n}`, role: "", instruction: "" };
+    change({ steps: [...draft.steps, step], mode: draft.mode === "single" ? "sequential" : draft.mode });
+    setSelected(step.id);
+  }
+
+  function removeStep(index: number) {
+    const next = draft.steps.filter((_, i) => i !== index);
+    change({ steps: next });
+    setSelected("");
+  }
+
+  function setMode(mode: WorkflowMode) {
+    let steps = draft.steps;
+    if (mode === "single") steps = steps.slice(0, 1);
+    if (mode === "parallel" && steps.length < 2) steps = [...steps, { id: `s${Date.now().toString(36)}`, name: "Branch 2", role: "", instruction: "" }];
+    change({
+      mode,
+      steps,
+      merge: mode === "parallel" ? draft.merge || { name: "Merge", role: "Editor.", instruction: "Combine the branch outputs into one clear result." } : null,
+    });
+  }
+
+  async function save() {
+    setSaving(true);
+    setError("");
+    try {
+      const body: Partial<Workflow> = {
+        name: draft.name,
+        description: draft.description,
+        mode: draft.mode,
+        steps: draft.steps,
+        trigger: draft.trigger,
+        enabled: draft.enabled,
+      };
+      if (draft.mode === "parallel") body.merge = draft.merge;
+      const saved = await workflowsApi.update(workflow.id, body);
+      if (saved.webhook_secret) setSecret(saved.webhook_secret);
+      setDraft(saved);
+      onSaved(saved);
+      setDirty(false);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function remove() {
+    if (!window.confirm(`Delete “${workflow.name}” and its run history?`)) return;
+    try {
+      await workflowsApi.remove(workflow.id);
+      onDeleted();
+    } catch (e: any) {
+      setError(e.message);
+    }
+  }
+
+  async function runNow() {
+    if (dirty) await save();
+    setStarting(true);
+    setError("");
+    try {
+      const run = await workflowsApi.run(workflow.id, runInput);
+      setRuns((rows) => [run, ...(rows || [])]);
+      setRunOpen(run.id);
+      onRunOpened(run.id);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  async function rotate() {
+    try {
+      const r = await workflowsApi.newSecret(workflow.id);
+      setSecret(r.webhook_secret);
+    } catch (e: any) {
+      setError(e.message);
+    }
+  }
+
+  const agentById = (id?: string | null) => agents.find((a) => a.id === id) || chief;
+  const sel = draft.steps.findIndex((s) => s.id === selected);
+  const mergeSelected = selected === "merge";
+
+  return (
+    <div className="wf-editor">
+      <button type="button" className="link-btn wf-back" onClick={onBack}>
+        ← All workflows
+      </button>
+      <div className="wf-titlebar">
+        <input className="wf-name" aria-label="Workflow name" value={draft.name} onChange={(e) => change({ name: e.target.value })} />
+        <label className="wf-toggle">
+          <input type="checkbox" checked={draft.enabled} onChange={(e) => change({ enabled: e.target.checked })} />
+          <span>{draft.enabled ? "On" : "Off"}</span>
+        </label>
+        <button className="btn" type="button" disabled={!dirty || saving} onClick={save}>
+          {saving ? "Saving…" : dirty ? "Save" : "Saved"}
+        </button>
+        <button className="btn secondary" type="button" onClick={remove}>
+          Delete
+        </button>
+      </div>
+      <textarea
+        className="wf-desc"
+        aria-label="Description"
+        rows={2}
+        placeholder="What this workflow is for"
+        value={draft.description}
+        onChange={(e) => change({ description: e.target.value })}
+      />
+      {error ? <p className="err">{error}</p> : null}
+
+      <section className="wf-section" aria-label="How the agents work together">
+        <h2 className="wf-h">Team</h2>
+        <div className="wf-modes" role="radiogroup" aria-label="Mode">
+          {(["single", "sequential", "parallel"] as WorkflowMode[]).map((m) => (
+            <button key={m} type="button" role="radio" aria-checked={draft.mode === m} className={`wf-modebtn${draft.mode === m ? " on" : ""}`} onClick={() => setMode(m)}>
+              <strong>{MODE_LABEL[m]}</strong>
+              <span>{MODE_HINT[m]}</span>
+            </button>
+          ))}
+          <div className="wf-modebtn wf-soon" aria-disabled="true">
+            <strong>Router · Supervisor</strong>
+            <span>Coming next: an agent picks or directs the others.</span>
+          </div>
+        </div>
+
+        <FlowCanvas
+          draft={draft}
+          agentById={agentById}
+          selected={selected}
+          onSelect={(id) => setSelected((cur) => (cur === id ? "" : id))}
+          onAdd={draft.steps.length < 8 ? addStep : undefined}
+        />
+
+        {sel >= 0 ? (
+          <StepForm
+            step={draft.steps[sel]}
+            index={sel}
+            count={draft.steps.length}
+            label={draft.mode === "parallel" ? "Branch" : "Step"}
+            agents={agents}
+            chiefId={chief?.id || ""}
+            canRemove={draft.steps.length > (draft.mode === "parallel" ? 2 : 1)}
+            onChange={(p) => changeStep(sel, p)}
+            onMove={(by) => moveStep(sel, by)}
+            onRemove={() => removeStep(sel)}
+            onClose={() => setSelected("")}
+          />
+        ) : null}
+        {mergeSelected && draft.merge ? (
+          <StepForm
+            step={draft.merge}
+            index={-1}
+            count={0}
+            label="Merge"
+            agents={agents}
+            chiefId={chief?.id || ""}
+            canRemove={false}
+            onChange={(p) => change({ merge: { ...(draft.merge as WorkflowStep), ...p } })}
+            onClose={() => setSelected("")}
+          />
+        ) : null}
+      </section>
+
+      <section className="wf-section" aria-label="When it runs">
+        <h2 className="wf-h">Trigger</h2>
+        <TriggerForm trigger={draft.trigger} onChange={(t) => change({ trigger: t })} />
+        {draft.trigger.type === "webhook" ? (
+          <div className="wf-hook">
+            {workflow.webhook_url && workflow.trigger.type === "webhook" ? (
+              <>
+                <p className="muted">
+                  POST JSON to this address with the header <code>X-Lumio-Secret</code>. Add <code>X-Event-Id</code> so a retried delivery runs once.
+                </p>
+                <code className="wf-code">{workflow.webhook_url}</code>
+                {secret ? (
+                  <p className="wf-secret">
+                    Secret (shown once, copy it now): <code>{secret}</code>
+                  </p>
+                ) : (
+                  <button className="btn small secondary" type="button" onClick={rotate}>
+                    Make a new secret
+                  </button>
+                )}
+              </>
+            ) : (
+              <p className="muted">Save to get the webhook address and secret.</p>
+            )}
+          </div>
+        ) : null}
+        {workflow.next_run_at && draft.enabled ? <p className="faint">Next run: {when(workflow.next_run_at)}</p> : null}
+      </section>
+
+      <section className="wf-section" aria-label="Run">
+        <h2 className="wf-h">Run</h2>
+        <label className="wf-field">
+          <span>Input (optional): what this run should work on</span>
+          <textarea rows={3} value={runInput} onChange={(e) => setRunInput(e.target.value)} placeholder="e.g. the job description and résumés, a ticket, a list of competitors" />
+        </label>
+        <div className="wf-run-row">
+          <button className="btn" type="button" disabled={starting || active} onClick={runNow}>
+            {starting ? "Starting…" : active ? "Running…" : dirty ? "Save and run now" : "Run now"}
+          </button>
+          <span className="faint">Agents draft and report; anything they would send or change waits for your approval.</span>
+        </div>
+      </section>
+
+      <section className="wf-section" aria-label="Run history">
+        <h2 className="wf-h">Run history</h2>
+        {runs === null ? (
+          <p className="muted">Loading…</p>
+        ) : runs.length === 0 ? (
+          <p className="muted">No runs yet.</p>
+        ) : (
+          <div className="wf-runs">
+            {runs.map((r) => (
+              <RunItem
+                key={r.id}
+                run={r}
+                open={runOpen === r.id}
+                agentById={agentById}
+                onToggle={() => {
+                  const next = runOpen === r.id ? "" : r.id;
+                  setRunOpen(next);
+                  onRunOpened(next);
+                }}
+              />
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function FlowCanvas({
+  draft,
+  agentById,
+  selected,
+  onSelect,
+  onAdd,
+}: {
+  draft: Workflow;
+  agentById: (id?: string | null) => WorkspaceAgent | undefined;
+  selected: string;
+  onSelect: (id: string) => void;
+  onAdd?: () => void;
+}) {
+  const node = (s: WorkflowStep, i: number, key: string, kind = "step") => {
+    const a = agentById(s.agent_id);
+    return (
+      <button key={key} type="button" className={`wf-node wf-node-${kind}${selected === key ? " on" : ""}`} onClick={() => onSelect(key)} aria-pressed={selected === key}>
+        <span className="wf-node-top">
+          {kind === "merge" ? <span className="wf-node-num">⇢</span> : <span className="wf-node-num">{i + 1}</span>}
+          <strong>{s.name || (kind === "merge" ? "Merge" : `Step ${i + 1}`)}</strong>
+        </span>
+        <span className="wf-node-agent">
+          {a ? <AgentAvatar name={a.name} color={a.color} avatar={a.avatar} className="agent-avatar tiny" /> : null}
+          <span>{a?.name || "Chief"}</span>
+        </span>
+        <span className="wf-node-text">{s.instruction ? s.instruction.slice(0, 110) + (s.instruction.length > 110 ? "…" : "") : <em>Add an instruction</em>}</span>
+      </button>
+    );
+  };
+  const input = (
+    <div className="wf-node wf-node-io" aria-hidden>
+      <strong>Input</strong>
+      <span className="faint">{draft.trigger.type === "webhook" ? "Webhook payload" : draft.trigger.type === "schedule" ? "Scheduled run" : "What you type"}</span>
+    </div>
+  );
+  const add = onAdd ? (
+    <button type="button" className="wf-add" onClick={onAdd}>
+      + Add {draft.mode === "parallel" ? "branch" : "step"}
+    </button>
+  ) : null;
+  if (draft.mode === "parallel") {
+    return (
+      <div className="wf-flow wf-flow-parallel" aria-label="Flow">
+        {input}
+        <div className="wf-arrow" aria-hidden />
+        <div className="wf-branches">
+          {draft.steps.map((s, i) => node(s, i, s.id || `s${i}`))}
+          {add}
+        </div>
+        <div className="wf-arrow" aria-hidden />
+        {draft.merge ? node(draft.merge, 0, "merge", "merge") : null}
+      </div>
+    );
+  }
+  return (
+    <div className="wf-flow" aria-label="Flow">
+      {input}
+      {draft.steps.map((s, i) => (
+        <div key={s.id || i} className="wf-seq-item">
+          <div className="wf-arrow" aria-hidden />
+          {node(s, i, s.id || `s${i}`)}
+        </div>
+      ))}
+      {add ? (
+        <div className="wf-seq-item">
+          <div className="wf-arrow wf-arrow-faint" aria-hidden />
+          {add}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function StepForm({
+  step,
+  index,
+  count,
+  label,
+  agents,
+  chiefId,
+  canRemove,
+  onChange,
+  onMove,
+  onRemove,
+  onClose,
+}: {
+  step: WorkflowStep;
+  index: number;
+  count: number;
+  label: string;
+  agents: WorkspaceAgent[];
+  chiefId: string;
+  canRemove: boolean;
+  onChange: (p: Partial<WorkflowStep>) => void;
+  onMove?: (by: number) => void;
+  onRemove?: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <div className="wf-stepform" role="group" aria-label={`${label} settings`}>
+      <div className="wf-stepform-head">
+        <strong>{index >= 0 ? `${label} ${index + 1}` : label}</strong>
+        <span className="wf-stepform-actions">
+          {onMove && index > 0 ? (
+            <button type="button" className="btn small secondary" onClick={() => onMove(-1)}>
+              Move up
+            </button>
+          ) : null}
+          {onMove && index >= 0 && index < count - 1 ? (
+            <button type="button" className="btn small secondary" onClick={() => onMove(1)}>
+              Move down
+            </button>
+          ) : null}
+          {canRemove && onRemove ? (
+            <button type="button" className="btn small secondary" onClick={onRemove}>
+              Remove
+            </button>
+          ) : null}
+          <button type="button" className="btn small secondary" onClick={onClose}>
+            Done
+          </button>
+        </span>
+      </div>
+      <div className="wf-form-grid">
+        <label className="wf-field">
+          <span>Name</span>
+          <input value={step.name} onChange={(e) => onChange({ name: e.target.value })} />
+        </label>
+        <div className="wf-field">
+          <span>Agent (its memory, tools and skills are used)</span>
+          <AgentSelect value={step.agent_id || chiefId} onChange={(id) => onChange({ agent_id: id === chiefId ? null : id })} label="Agent" agents={agents} />
+        </div>
+      </div>
+      <label className="wf-field">
+        <span>Role for this step</span>
+        <input value={step.role || ""} placeholder="e.g. Fair, structured résumé screener." onChange={(e) => onChange({ role: e.target.value })} />
+      </label>
+      <label className="wf-field">
+        <span>Instruction</span>
+        <textarea rows={4} value={step.instruction} onChange={(e) => onChange({ instruction: e.target.value })} placeholder="What should this step do with the input?" />
+      </label>
+    </div>
+  );
+}
+
+function TriggerForm({ trigger, onChange }: { trigger: WorkflowTrigger; onChange: (t: WorkflowTrigger) => void }) {
+  const s = trigger.schedule || { kind: "daily", at: "09:00" };
+  const setSchedule = (patch: Partial<typeof s>) => onChange({ type: "schedule", schedule: { ...s, ...patch } as WorkflowTrigger["schedule"] });
+  return (
+    <div className="wf-trigger">
+      <div className="tasks-tabs" role="radiogroup" aria-label="Trigger">
+        {(["manual", "schedule", "webhook"] as const).map((t) => (
+          <button
+            key={t}
+            type="button"
+            role="radio"
+            aria-checked={trigger.type === t}
+            className={`pill${trigger.type === t ? " on" : ""}`}
+            onClick={() => onChange(t === "schedule" ? { type: "schedule", schedule: s } : { type: t })}
+          >
+            {TRIGGER_LABEL[t]}
+          </button>
+        ))}
+      </div>
+      {trigger.type === "schedule" ? (
+        <div className="wf-form-grid wf-sched">
+          <div className="wf-field">
+            <span>Repeat</span>
+            <Select
+              value={s.kind}
+              label="Repeat"
+              onChange={(v) => setSchedule({ kind: v as any, every_minutes: v === "interval" ? s.every_minutes || 60 : undefined })}
+              options={[
+                { value: "daily", label: "Every day" },
+                { value: "weekdays", label: "Weekdays" },
+                { value: "weekly", label: "Every week" },
+                { value: "interval", label: "Every few minutes or hours" },
+              ]}
+            />
+          </div>
+          {s.kind === "interval" ? (
+            <label className="wf-field">
+              <span>Every (minutes, at least 15)</span>
+              <input type="number" min={15} step={15} value={s.every_minutes || 60} onChange={(e) => setSchedule({ every_minutes: Number(e.target.value) })} />
+            </label>
+          ) : (
+            <label className="wf-field">
+              <span>At (your time)</span>
+              <input type="time" value={s.at || "09:00"} onChange={(e) => setSchedule({ at: e.target.value })} />
+            </label>
+          )}
+          {s.kind === "weekly" ? (
+            <div className="wf-field">
+              <span>On</span>
+              <Select value={String(s.weekday ?? 0)} label="Day" onChange={(v) => setSchedule({ weekday: Number(v) })} options={WEEKDAYS.map((d, i) => ({ value: String(i), label: d }))} />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function RunItem({
+  run: initial,
+  open,
+  agentById,
+  onToggle,
+}: {
+  run: WorkflowRun;
+  open: boolean;
+  agentById: (id?: string | null) => WorkspaceAgent | undefined;
+  onToggle: () => void;
+}) {
+  const [full, setFull] = useState<WorkflowRun | null>(null);
+  const live = initial.status === "queued" || initial.status === "running";
+  const sig = `${initial.status}:${initial.steps.map((s) => s.status).join(",")}`;
+  const last = useRef("");
+  useEffect(() => {
+    if (!open) return;
+    if (last.current === sig && full) return;
+    last.current = sig;
+    workflowsApi.getRun(initial.id).then(setFull).catch(() => undefined);
+  }, [open, sig, initial.id, full]);
+  const run = full && open ? { ...full, status: initial.status } : initial;
+  const steps = (open && full ? full.steps : initial.steps) as StepRecord[];
+  return (
+    <article className={`wf-run${open ? " open" : ""}`}>
+      <button type="button" className="wf-run-head" onClick={onToggle} aria-expanded={open}>
+        <StatusBadge status={run.status} />
+        <span className="wf-run-when">{when(run.created_at)}</span>
+        <span className="faint">{run.trigger === "schedule" ? "On schedule" : run.trigger === "webhook" ? "Webhook" : "By you"}</span>
+        <span className="wf-run-dots" aria-label="Steps">
+          {initial.steps.map((s) => (
+            <span key={s.id} className={`wf-dot wf-dot-${s.status}`} title={`${s.name}: ${STATUS_LABEL[s.status] || s.status}`} />
+          ))}
+        </span>
+        <span className="faint">{secs(run.duration_ms)}</span>
+      </button>
+      {open ? (
+        <div className="wf-run-body">
+          {run.input ? (
+            <details className="wf-run-input">
+              <summary>Input</summary>
+              <pre>{run.input}</pre>
+            </details>
+          ) : null}
+          {run.error ? <p className="err">{run.error}</p> : null}
+          <ol className="wf-timeline">
+            {steps.map((s) => {
+              const a = agentById(s.agent_id);
+              return (
+                <li key={s.id} className={`wf-tl wf-tl-${s.status}`}>
+                  <div className="wf-tl-head">
+                    <strong>{s.kind === "merge" ? `Merge · ${s.name}` : s.name}</strong>
+                    <StatusBadge status={s.status} />
+                    {a ? <span className="faint">{a.name}</span> : null}
+                    {s.duration_ms != null ? <span className="faint">{secs(s.duration_ms)}</span> : null}
+                    {s.session_id ? (
+                      <a className="link-btn" href={chatHref({ agent: s.agent_id || a?.id, conversation: s.session_id })}>
+                        Open conversation
+                      </a>
+                    ) : null}
+                  </div>
+                  {s.used_tools && s.used_tools.length ? (
+                    <div className="wf-tools">
+                      {s.used_tools.slice(0, 8).map((t, i) => (
+                        <span key={`${t}-${i}`} className="wf-tool">
+                          {t}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                  {s.error ? <p className="err">{s.error}</p> : null}
+                  {s.status === "needs_approval" ? <p className="muted">An action is waiting for your approval in this step's conversation.</p> : null}
+                  {open && full && s.output ? (
+                    <div className="wf-output">
+                      <Markdown text={s.output} />
+                    </div>
+                  ) : s.status === "running" ? (
+                    <p className="faint">Working…</p>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ol>
+          {live ? <p className="faint">This run is still going; it updates by itself.</p> : null}
+        </div>
+      ) : null}
+    </article>
+  );
+}
