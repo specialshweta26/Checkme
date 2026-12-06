@@ -8,7 +8,7 @@ Before a meeting it prepares a brief from the calendar event and what it already
 | Where | How | Hears |
 |---|---|---|
 | Phone (web app saved to the home screen) | The phone's microphone | The room: in-person meetings, or a call on a laptop's speakers |
-| Computer, Chrome or Edge | The call's tab audio (share a tab, tick "Share tab audio") mixed with the microphone | Both sides of a Meet, Zoom or Teams web call, even with headphones |
+| Computer, Chrome or Edge | "A call on this computer": share the call's tab (tick "Share tab audio"), or Entire screen (tick "Share system audio"), mixed with the microphone | Both sides of a web call; with Entire screen, the Zoom or Teams app too (Windows, and recent macOS). Works with headphones |
 | Desktop app (phase 3) | System audio and the microphone, captured natively | Any call app, with headphones |
 
 Limits a web page can't avoid: a phone can't hear a call made on the same phone (the call app takes the microphone),

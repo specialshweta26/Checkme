@@ -241,7 +241,7 @@ Limits: evidence proves the words are on the screen, not what they mean. In one 
 The Meetings page (docs/MEETINGS.md) listens to a meeting without a bot joining the call:
 
 - **Phone:** the web app saved to the home screen uses the phone's microphone, for in-person meetings or a call on another device's speaker. The screen stays awake while it records.
-- **Computer:** in Chrome or Edge, it records a call's tab audio (Meet, Zoom or Teams on the web) mixed with the microphone, so both sides are heard even with headphones.
+- **Computer:** in Chrome or Edge, it records the call's tab audio (Meet, Zoom or Teams on the web), or the whole computer's sound when the user shares Entire screen with "Share system audio", which also covers the Zoom and Teams apps. It's mixed with the microphone, so both sides are heard even with headphones. That makes the web app a meeting assistant on a computer without the desktop app.
 - **Transcript:** recorded in 20-second clips, each transcribed as it arrives, so a reload loses at most one clip. Audio isn't stored.
 - **Questions:** type one, or say "Lumio, …?" in the meeting. The answer uses the transcript, the brief and memory, and shows only to the user.
 - **Notes:** ending the meeting writes a summary, decisions, action items with owners, and open questions.
