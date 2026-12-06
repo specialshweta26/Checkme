@@ -23,6 +23,7 @@ mod grants;
 mod os;
 mod system;
 mod apps;
+mod meeting_audio;
 
 const STDOUT_LIMIT: usize = 200_000;
 const FILE_TEXT_LIMIT: usize = 80_000;
@@ -1392,7 +1393,10 @@ pub fn run() {
             grant_folder_ui,
             open_external,
             revoke_folder_grant,
-            reset_browser_profile
+            reset_browser_profile,
+            meeting_audio::meeting_audio_start,
+            meeting_audio::meeting_audio_take,
+            meeting_audio::meeting_audio_stop
         ])
         .setup(|app| {
             updates::start(app.handle().clone());

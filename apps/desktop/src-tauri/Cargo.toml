@@ -29,6 +29,13 @@ rfd = "0.15"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tauri-plugin-updater = "2"
 
+# The computer's own sound for the meeting assistant (src/meeting_audio.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+screencapturekit = "12"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+cpal = "0.18"
+
 [profile.release]
 panic = "abort"
 lto = true

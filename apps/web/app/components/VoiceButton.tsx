@@ -27,10 +27,13 @@ export function VoiceButton({ onText, disabled }: { onText: (text: string) => vo
   const timer = useRef<number | null>(null);
 
   useEffect(() => {
-    // The desktop app's window can't ask macOS for the microphone until its bundle declares it (a desktop release), so
-    // the button is web-only for now.
+    // The desktop app's window can ask macOS for the microphone only once its bundle declares it (the app says so in
+    // __lumioDesktopCaps); an older app hides the button.
     const supported =
-      typeof window !== "undefined" && !isLumioDesktop() && !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined";
+      typeof window !== "undefined" &&
+      (!isLumioDesktop() || ((window as any).__lumioDesktopCaps || []).includes("microphone")) &&
+      !!navigator.mediaDevices?.getUserMedia &&
+      typeof MediaRecorder !== "undefined";
     if (!supported) return;
     fetch("/api/voice/status", { credentials: "include" })
       .then((r) => (r.ok ? r.json() : { enabled: false }))

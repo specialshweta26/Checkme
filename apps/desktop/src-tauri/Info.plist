@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Lumio listens to meetings you start on the Meetings page, and to voice messages you record.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Lumio transcribes the sound of a call on this computer when you start a meeting on the Meetings page.</string>
+</dict>
+</plist>
