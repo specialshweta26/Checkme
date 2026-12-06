@@ -135,6 +135,28 @@ Profile → **API connections** (`/api/api-connections`, table `api_connections`
   user can forget a note, clear them or turn memory off in the editor. Competitor watch, KPI digest, Vendor
   follow-ups and Content calendar start with memory on.
 
+## Conditions, structured output, loops and retries
+
+Each step can have, in single, sequential and parallel workflows:
+
+- **`condition`:** run the step only if a check on the previous step's output passes (on the run's input for a first
+  step or a parallel branch).
+  - `contains` / `not_contains` look for text.
+  - `field` reads a JSON path (`overdue`, `totals.count`, `rows[0].id`) and compares it with `==`, `!=`, `>`,
+    `>=`, `<`, `<=`, `exists`, `empty` or `not_empty`.
+  - `judge` asks a quick model question. If it can't be asked, the step runs and says so.
+  - A skipped step records why. The next step gets the last step that ran.
+- **`output_schema`:** a JSON Schema. The step must reply with matching JSON (type, required, properties, items,
+  enum, minItems are checked). A mismatch counts as a failure, so retries ask again with what was wrong. The JSON
+  is kept on the run (`data`) and passed to the next step.
+- **`for_each`:** run the step once per item, from a JSON list at `path` in the previous step's output or the run's
+  input, or one item per line when there is no JSON. At most 20 items, up to 5 at a time (3 by default). Each item
+  gets its own record with output and conversation. The step fails only if every item fails.
+- **`retry`:** up to 3 attempts with exponential backoff (5 s by default).
+
+A step that fails now keeps its conversation, so run history links to it even then. Vendor follow-ups uses all four:
+*Find overdue* returns JSON (retried once), and *Draft follow-ups* runs only if `overdue` isn't empty, once per vendor.
+
 ## Where the code is
 
 | Piece | Where |
@@ -181,11 +203,7 @@ Run history showed every step's status, time, output and a link to its conversat
    - Each step can be narrowed to chosen connectors, API connections and skills (`step.scope`), below its agent's own.
    - Workflow memory: with `options.memory` on, a finished run updates up to 12 short notes, and every step of the
      next run sees them as data.
-4. **Conditions and data passing.**
-   - Step conditions ("only if the previous step found overdue invoices").
-   - Structured output (JSON schema) passed between steps.
-   - Loops over a list, such as one branch per résumé or per vendor.
-   - Retry with backoff per step.
+4. **Done: conditions and data passing** (see *Conditions, structured output, loops and retries* below).
 5. **More triggers and outputs.**
    - Mail, meeting and page-watch triggers for workflows, reusing `app/automations`.
    - Deliver the result to email, Slack or a webhook.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -99,6 +100,83 @@ def clean_notes(raw) -> list[dict]:
     return out
 
 
+CONDITION_TYPES = ("contains", "not_contains", "field", "judge")
+
+
+def clean_condition(raw) -> dict | None:
+    if not raw:
+        return None
+    if not isinstance(raw, dict):
+        raise WorkflowError("A step's condition must be an object.")
+    kind = raw.get("type") or "contains"
+    if kind not in CONDITION_TYPES:
+        raise WorkflowError(f"A condition's type must be one of: {', '.join(CONDITION_TYPES)}.")
+    out = {"type": kind, "value": _text(raw.get("value"), 500)}
+    if kind == "field":
+        from app.workflows.engine import CONDITION_OPS
+
+        out["path"] = _text(raw.get("path"), 200)
+        out["op"] = raw.get("op") or "=="
+        if not out["path"]:
+            raise WorkflowError("A field condition needs the field's path, such as overdue or totals.count.")
+        if out["op"] not in CONDITION_OPS:
+            raise WorkflowError(f"A condition's operator must be one of: {', '.join(CONDITION_OPS)}.")
+    elif not out["value"]:
+        raise WorkflowError("A condition needs the text or question to check.")
+    return out
+
+
+def clean_output_schema(raw) -> dict | None:
+    if not raw:
+        return None
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError as exc:
+            raise WorkflowError("The output schema isn't valid JSON.") from exc
+    if not isinstance(raw, dict) or "type" not in raw:
+        raise WorkflowError('The output schema must be a JSON Schema object with a "type", such as {"type": "object"}.')
+    if len(json.dumps(raw)) > 6000:
+        raise WorkflowError("The output schema is too long.")
+    return raw
+
+
+def clean_for_each(raw) -> dict | None:
+    if not raw:
+        return None
+    if not isinstance(raw, dict):
+        raise WorkflowError("A step's for_each must be an object.")
+    src = raw.get("from") or "previous"
+    if src not in ("previous", "input"):
+        raise WorkflowError('for_each.from must be "previous" or "input".')
+    from app.workflows.engine import MAX_ITEMS
+
+    return {
+        "from": src,
+        "path": _text(raw.get("path"), 200),
+        "max": max(1, min(_int(raw.get("max"), MAX_ITEMS), MAX_ITEMS)),
+        "concurrency": max(1, min(_int(raw.get("concurrency"), 3), 5)),
+    }
+
+
+def clean_retry(raw) -> dict | None:
+    if not raw:
+        return None
+    if not isinstance(raw, dict):
+        raise WorkflowError("A step's retry must be an object.")
+    from app.workflows.engine import MAX_ATTEMPTS
+
+    attempts = max(1, min(_int(raw.get("attempts"), 2), MAX_ATTEMPTS))
+    return {"attempts": attempts, "backoff_s": max(1, min(_int(raw.get("backoff_s"), 5), 60))} if attempts > 1 else None
+
+
+def _int(value, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def clean_step(raw: dict, index: int) -> dict:
     if not isinstance(raw, dict):
         raise WorkflowError("Each step must be an object.")
@@ -113,6 +191,12 @@ def clean_step(raw: dict, index: int) -> dict:
         "role": _text(raw.get("role"), 1000),
         "instruction": instruction,
         **({"scope": clean_scope(raw.get("scope"))} if clean_scope(raw.get("scope")) else {}),
+        **{k: v for k, v in (
+            ("condition", clean_condition(raw.get("condition"))),
+            ("output_schema", clean_output_schema(raw.get("output_schema"))),
+            ("for_each", clean_for_each(raw.get("for_each"))),
+            ("retry", clean_retry(raw.get("retry"))),
+        ) if v},
     }
 
 
@@ -234,6 +318,13 @@ def clean_workflow(body: dict, *, partial: bool = False, current: Workflow | Non
         raise WorkflowError("A single-agent workflow has one step. Use sequential or parallel for more.")
     if mode == "parallel" and len(steps_now or []) < 2:
         raise WorkflowError("A parallel workflow needs at least two branches.")
+    for i, st in enumerate(steps_now or []):
+        if (st.get("for_each") or {}).get("from") == "previous" and (i == 0 or mode != "sequential"):
+            raise WorkflowError(f'Step {i + 1} loops over the previous step\'s output, but nothing runs before it. Loop over the input instead.')
+        if st.get("for_each") and mode in ("router", "supervisor"):
+            raise WorkflowError("Loops work in single, sequential and parallel workflows.")
+        if st.get("condition") and mode in ("router", "supervisor"):
+            raise WorkflowError("Conditions work in single, sequential and parallel workflows; a router or supervisor already decides.")
     if mode == "router" and len(steps_now or []) < 2:
         raise WorkflowError("A router workflow needs at least two steps to choose from.")
     mode_changed = bool(current) and mode != current.mode
@@ -322,7 +413,13 @@ def serialize(row: Workflow, tz: ZoneInfo | None = None, *, last_run: dict | Non
 def serialize_run(run: WorkflowRun, *, full: bool = True) -> dict:
     steps = list(run.steps or [])
     if not full:
-        steps = [{k: v for k, v in s.items() if k not in ("output", "input")} for s in steps]
+        def slim(rec: dict) -> dict:
+            out = {k: v for k, v in rec.items() if k not in ("output", "input", "data")}
+            if rec.get("items"):
+                out["items"] = [slim(i) for i in rec["items"]]
+            return out
+
+        steps = [slim(s) for s in steps]
     dur = None
     if run.started_at and run.finished_at:
         dur = int((run.finished_at - run.started_at).total_seconds() * 1000)

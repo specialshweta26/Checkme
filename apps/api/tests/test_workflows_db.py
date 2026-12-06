@@ -28,6 +28,9 @@ def wired(factory, monkeypatch):  # noqa: F811
         async def run_step(step, prompt, *, untrusted):
             calls.append({"user": user_id, "step": step.get("name"), "prompt": prompt, "untrusted": untrusted})
             await asyncio.sleep(0.01)
+            if step.get("output_schema"):
+                text = '{"overdue": [{"vendor": "Acme", "waiting_for": "quote"}, {"vendor": "Globex", "waiting_for": "invoice"}]}'
+                return {"text": text, "used_tools": [], "pending": False, "session_id": None}
             return {"text": f"done: {step.get('name')}", "used_tools": [], "pending": False, "session_id": None}
 
         return run_step
@@ -258,3 +261,19 @@ async def test_api_connections_are_private_and_never_return_the_secret(factory, 
         assert (await c.get("/api/api-connections")).json()["connections"] == []
         assert (await c.patch(f"/api/api-connections/{body['id']}", json={"name": "mine"})).status_code == 404
         assert (await c.delete(f"/api/api-connections/{body['id']}")).status_code == 404
+
+
+async def test_vendor_followups_loops_over_structured_output(wired):
+    factory, calls = wired
+    user, _ = await _user_with_agents(factory)
+    async with _client(factory, user) as c:
+        wf = (await c.post("/api/workflows/from-template", json={"template": "vendor_followups"})).json()
+        assert wf["steps"][1]["for_each"]["from"] == "previous" and wf["steps"][1]["condition"]["op"] == "not_empty"
+        run = await _wait(c, (await c.post(f"/api/workflows/{wf['id']}/run", json={"input": "vendors"})).json()["id"])
+        assert run["status"] == "succeeded", run
+        find, draft = run["steps"]
+        assert find["data"]["overdue"][0]["vendor"] == "Acme"
+        assert [i["name"] for i in draft["items"]] == ["Acme", "Globex"] and all(i["status"] == "succeeded" for i in draft["items"])
+        assert draft["condition_result"]["ran"] is True
+        listed = (await c.get(f"/api/workflows/{wf['id']}/runs")).json()["runs"][0]
+        assert "output" not in listed["steps"][1]["items"][0]  # the list view stays small

@@ -70,8 +70,15 @@ The flow diagram under the modes shows the steps: **Input → Step 1 → Step 2 
      the amount of the difference*.
 3. Optional: under **Tools for this step**, click *narrow it* to choose which connectors, API connections and skills
    this step may use. Leave a group on *all of the agent's* to keep everything.
-4. Use **Move up** and **Move down** to change the order, and **Remove** to delete a step.
-5. In parallel mode, also click **Merge** and write how to combine the branches, for example *Combine into one post
+4. Optional: click **Condition, JSON output, loop or retry** under **Advanced**:
+   - **Run this step only if:** a text check, a JSON field check (such as `overdue` *not empty*) or a quick model
+     question on the previous step's output. A skipped step says why in run history.
+   - **Run once per item:** the step runs for each item in a list (up to 20), for example once per vendor or per
+     résumé. Give the JSON list's path, or leave it empty for one item per line.
+   - **Structured output:** paste a JSON Schema. The step must reply with matching JSON, and the next step gets it.
+   - **Retry:** try the step up to 2 or 3 times if it fails.
+5. Use **Move up** and **Move down** to change the order, and **Remove** to delete a step.
+6. In parallel mode, also click **Merge** and write how to combine the branches, for example *Combine into one post
    per channel, with a consistent message*. In router mode, click **Router** and describe how to choose; in
    supervisor mode, click **Supervisor** and write the goal.
 
