@@ -118,7 +118,7 @@ async def test_input_and_earlier_outputs_are_data_and_steps_that_read_them_are_u
 
 
 async def test_an_unknown_mode_fails_cleanly():
-    res = await engine.execute({"name": "R", "mode": "router", "steps": _steps("A")}, "", run_step=Recorder().run_step, on_change=Recorder().on_change)
+    res = await engine.execute({"name": "R", "mode": "loop", "steps": _steps("A")}, "", run_step=Recorder().run_step, on_change=Recorder().on_change)
     assert res["status"] == "failed" and "isn't available yet" in res["error"]
 
 
@@ -135,7 +135,7 @@ def test_validation_rejects_bad_workflows():
         ({**ok, "steps": _steps(*"ABCDEFGHI")}, "at most 8"),
         ({**ok, "mode": "parallel"}, "at least two branches"),
         ({**ok, "mode": "single", "steps": _steps("A", "B")}, "has one step"),
-        ({**ok, "mode": "supervisor"}, "later phase"),
+        ({**ok, "mode": "router"}, "at least two steps"),
         ({**ok, "mode": "loop"}, "Mode must be"),
         ({**ok, "trigger": {"type": "email"}}, "Trigger must be"),
         ({**ok, "trigger": {"type": "schedule", "schedule": {"kind": "interval", "every_minutes": 5}}}, "every 15 minutes"),
@@ -194,13 +194,13 @@ def test_every_template_is_a_valid_workflow():
         body = service.template_body(t["key"])
         cleaned = service.clean_workflow(body)
         assert cleaned["mode"] == t["mode"]
-        if t["mode"] == "parallel":
+        if t["mode"] in service.LEAD_MODES:
             assert cleaned["merge"]["instruction"] == t["merge"]["instruction"]
     cats = {t["category"] for t in templates.TEMPLATES}
     assert cats == set(templates.CATEGORIES)
     assert len(templates.TEMPLATES) >= 13
     modes = {t["mode"] for t in templates.TEMPLATES}
-    assert {"single", "sequential", "parallel"} <= modes
+    assert set(service.MODES) <= modes
 
 
 def test_the_catalogue_lists_steps_and_a_copy_is_returned():
@@ -218,3 +218,99 @@ def test_webhook_secret_is_checked_by_hash():
     assert service.secret_matches("s3cret", h)
     assert not service.secret_matches("wrong", h)
     assert not service.secret_matches("s3cret", None)
+
+
+# ---------------------------------------------------------------- router and supervisor
+
+
+class Decider:
+    def __init__(self, *answers, fail=False):
+        self.answers = list(answers)
+        self.calls: list[list[dict]] = []
+        self.fail = fail
+
+    async def __call__(self, messages):
+        self.calls.append(messages)
+        if self.fail:
+            raise RuntimeError("model down")
+        return self.answers.pop(0) if self.answers else {"action": "finish", "reason": "enough"}
+
+
+async def test_the_router_runs_only_the_step_it_picks_and_records_why():
+    rec, dec = Recorder(), Decider({"step": "s2", "reason": "It is a billing question."})
+    wf = {"name": "Desk", "mode": "router", "steps": _steps("Tech", "Billing", "Sales"), "merge": {"instruction": "billing vs tech"}}
+    res = await engine.execute(wf, "charged twice", run_step=rec.run_step, on_change=rec.on_change, decide=dec)
+    assert res["status"] == "succeeded" and res["output"] == "OUT[Billing]"
+    assert [c[0] for c in rec.calls] == ["Billing"]
+    kinds = [(s["kind"], s["status"]) for s in res["steps"]]
+    assert kinds == [("router", "succeeded"), ("step", "skipped"), ("step", "succeeded"), ("step", "skipped")]
+    assert res["steps"][0]["decision"] == {"step": "s2", "reason": "It is a billing question."}
+    prompt = dec.calls[0][1]["content"]
+    assert "billing vs tech" in prompt and "<run_input" in prompt and '"id": "s3"' in prompt
+
+
+async def test_the_router_accepts_a_step_name_and_falls_back_to_the_first_step():
+    rec = Recorder()
+    wf = {"name": "Desk", "mode": "router", "steps": _steps("Tech", "Billing")}
+    res = await engine.execute(wf, "x", run_step=rec.run_step, on_change=rec.on_change, decide=Decider({"step": "billing"}))
+    assert res["output"] == "OUT[Billing]"
+    rec2 = Recorder()
+    res2 = await engine.execute(wf, "x", run_step=rec2.run_step, on_change=rec2.on_change, decide=Decider(fail=True))
+    assert res2["status"] == "succeeded" and res2["output"] == "OUT[Tech]"
+    assert "couldn't decide" in res2["steps"][0]["decision"]["reason"]
+
+
+async def test_the_supervisor_delegates_in_rounds_then_writes_the_final_answer():
+    rec = Recorder(delay=0.02)
+    dec = Decider(
+        {"action": "delegate", "tasks": [{"worker": "s1", "task": "find prices"}, {"worker": "s1", "task": "find reviews"}], "reason": "facts first"},
+        {"action": "delegate", "tasks": [{"worker": "Analyst", "task": "compare"}]},
+        {"action": "finish", "reason": "covered"},
+    )
+    wf = {"name": "Brief", "mode": "supervisor", "steps": _steps("Researcher", "Analyst"), "merge": {"name": "Lead", "instruction": "answer it"}}
+    res = await engine.execute(wf, "free tier?", run_step=rec.run_step, on_change=rec.on_change, decide=dec)
+    assert res["status"] == "succeeded" and res["output"] == "OUT[Lead]"
+    names = [c[0] for c in rec.calls]
+    assert names == ["Researcher", "Researcher", "Analyst", "Lead"]
+    assert rec.peak == 2  # the two tasks of round 1 ran at the same time
+    assert "find prices" in rec.calls[0][1] and all(c[2] for c in rec.calls)  # workers read model-written tasks: untrusted
+    sup = res["steps"][0]
+    assert sup["kind"] == "supervisor" and [d["action"] for d in sup["decisions"]] == ["delegate", "delegate", "finish"]
+    assert [s["kind"] for s in res["steps"][1:]] == ["delegation"] * 3 and res["steps"][3]["task"] == "compare"
+    assert "OUT[Researcher]" in rec.calls[2][1] or "OUT[Researcher]" in rec.calls[3][1]
+    assert "OUT[Analyst]" in rec.calls[3][1]
+    # Later rounds see earlier work.
+    assert "find prices" in dec.calls[1][1]["content"]
+
+
+async def test_the_supervisor_is_capped_and_falls_back_without_a_model():
+    rec = Recorder()
+    many = {"action": "delegate", "tasks": [{"worker": "s1", "task": f"t{i}"} for i in range(10)]}
+    wf = {"name": "B", "mode": "supervisor", "steps": _steps("W"), "merge": {}}
+    res = await engine.execute(wf, "", run_step=rec.run_step, on_change=rec.on_change, decide=Decider(many, many))
+    assert len([s for s in res["steps"] if s["kind"] == "delegation"]) == engine.MAX_DELEGATIONS
+    rec2 = Recorder()
+    res2 = await engine.execute({**wf, "steps": _steps("A", "B")}, "", run_step=rec2.run_step, on_change=rec2.on_change, decide=None)
+    assert res2["status"] == "succeeded" and [c[0] for c in rec2.calls] == ["A", "B", "Supervisor"]
+
+
+async def test_a_supervisor_that_hands_out_nothing_fails():
+    rec = Recorder()
+    wf = {"name": "B", "mode": "supervisor", "steps": _steps("W"), "merge": {}}
+    res = await engine.execute(wf, "", run_step=rec.run_step, on_change=rec.on_change, decide=Decider({"action": "finish"}))
+    assert res["status"] == "failed" and "no work" in res["error"] and rec.calls == []
+
+
+def test_router_and_supervisor_validation_and_defaults():
+    steps = _steps("A", "B")
+    r = service.clean_workflow({"name": "R", "mode": "router", "steps": steps, "merge": {"agent_id": None}})
+    assert r["merge"]["name"] == "Router" and r["merge"]["agent_id"] is None and r["merge"]["instruction"]
+    sup = service.clean_workflow({"name": "S", "mode": "supervisor", "steps": steps[:1]})
+    assert sup["merge"]["name"] == "Supervisor"
+    assert service.clean_step({"id": "router", "instruction": "x"}, 0)["id"] == "s1"
+    assert service.clean_step({"id": "d3", "instruction": "x"}, 1)["id"] == "s2"
+    new = engine.new_records({"mode": "router", "steps": steps, "merge": {}})
+    assert [r["kind"] for r in new] == ["router", "step", "step"]
+    assert [r["kind"] for r in engine.new_records({"mode": "supervisor", "steps": steps})] == ["supervisor"]
+    cat = {t["key"]: t for t in templates.catalogue()}
+    assert cat["support_router"]["steps"][0] == "Router" and cat["research_brief"]["steps"][0] == "Supervisor"

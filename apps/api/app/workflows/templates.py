@@ -240,6 +240,43 @@ TEMPLATES: list[dict] = [
             "instruction": "Decide: escalate now / watch / handle normally. Name the team (engineering on-call, account manager, support lead), the reason, the SLA, and a two-line internal summary to post. " + _NO_SEND,
         },
     },
+    {
+        "key": "support_router",
+        "category": "Support",
+        "name": "Support request router",
+        "summary": "Reads an incoming request and sends it to the one specialist that fits: billing, technical or sales.",
+        "mode": "router",
+        "trigger": {"type": "webhook"},
+        "needs": ["your help desk or a form sending a webhook (optional)"],
+        "sample_input": '{"from": "dana@example.com", "subject": "Charged twice this month", "body": "My card shows two charges of $49 on 3 December."}',
+        "steps": [
+            {"name": "Billing", "role": "Billing support specialist.", "instruction": "Handle a billing request: find what the customer is asking about (charge, refund, invoice, plan), list what to check in the billing system, and draft a reply. " + _NO_SEND},
+            {"name": "Technical", "role": "Technical support engineer.", "instruction": "Handle a technical problem: restate it, list likely causes and the first diagnostic steps, and draft a reply asking only for what's missing. " + _NO_SEND},
+            {"name": "Sales", "role": "Sales development rep.", "instruction": "Handle a sales or pricing question: summarise the need, suggest the plan that fits, and draft a friendly reply offering a call. " + _NO_SEND},
+        ],
+        "merge": {
+            "instruction": "Billing: charges, refunds, invoices, plan changes. Technical: errors, bugs, how-to, integrations. Sales: pricing, demos, new purchases, upgrades for new teams.",
+        },
+    },
+    {
+        "key": "research_brief",
+        "category": "Marketing",
+        "name": "Research brief",
+        "summary": "A supervisor splits a research question across a web researcher, an analyst and a writer, then delivers one brief.",
+        "mode": "supervisor",
+        "trigger": {"type": "manual"},
+        "needs": ["web search"],
+        "sample_input": "Should a 20-person logistics software company launch a free tier? Look at what three competitors do.",
+        "steps": [
+            {"name": "Researcher", "role": "Web researcher who always cites sources.", "instruction": "Find facts on the web for the task you are given. Return bullet points, each with its source link."},
+            {"name": "Analyst", "role": "Business analyst.", "instruction": "Analyse the material you are given: compare options, list pros, cons and risks, and give a recommendation with the reasoning."},
+            {"name": "Writer", "role": "Concise business writer.", "instruction": "Write the section you are asked for in plain language, with headings and short paragraphs."},
+        ],
+        "merge": {
+            "role": "Research lead.",
+            "instruction": "Answer the question in the input with a one-page brief: summary, findings with sources, recommendation and open questions. Use the researcher for facts first, then the analyst, then the writer if useful.",
+        },
+    },
 ]
 
 _BY_KEY = {t["key"]: t for t in TEMPLATES}
@@ -248,6 +285,17 @@ _BY_KEY = {t["key"]: t for t in TEMPLATES}
 def get_template(key: str) -> dict | None:
     t = _BY_KEY.get((key or "").strip())
     return copy.deepcopy(t) if t else None
+
+
+def _chain(t: dict) -> list[str]:
+    names = [s["name"] for s in t["steps"]]
+    if t["mode"] == "parallel":
+        return names + ["Merge"]
+    if t["mode"] == "router":
+        return ["Router"] + names
+    if t["mode"] == "supervisor":
+        return ["Supervisor"] + names
+    return names
 
 
 def catalogue() -> list[dict]:
@@ -264,7 +312,7 @@ def catalogue() -> list[dict]:
                 "trigger": t["trigger"].get("type", "manual"),
                 "needs": list(t.get("needs") or []),
                 "sample_input": t.get("sample_input", ""),
-                "steps": [s["name"] for s in t["steps"]] + (["Merge"] if t.get("merge") else []),
+                "steps": _chain(t),
             }
         )
     return out

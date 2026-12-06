@@ -24,12 +24,29 @@ import {
 // Workflows (docs/AGENT_BUILDER.md): one agent or a team of agents that does a piece of repetitive work end to end.
 // URL: /workflows?tab=mine|templates, /workflows?id=<workflow id>&run=<run id>
 
-const MODE_LABEL: Record<WorkflowMode, string> = { single: "Single agent", sequential: "Sequential", parallel: "Parallel + merge" };
+const MODE_LABEL: Record<WorkflowMode, string> = {
+  single: "Single agent",
+  sequential: "Sequential",
+  parallel: "Parallel + merge",
+  router: "Router",
+  supervisor: "Supervisor",
+};
 const MODE_HINT: Record<WorkflowMode, string> = {
   single: "One agent does the whole task.",
   sequential: "Steps run in order; each step gets the previous step's output.",
   parallel: "Branches run at the same time on the same input; a merge step combines them.",
+  router: "A quick decision picks the one step that fits the input; only that step runs.",
+  supervisor: "A supervisor hands tasks to the workers (up to 6), then writes the final answer.",
 };
+const MODES: WorkflowMode[] = ["single", "sequential", "parallel", "router", "supervisor"];
+// Modes with a lead step, kept in `merge`: the merge step, the router or the supervisor.
+const LEAD: Partial<Record<WorkflowMode, { name: string; role: string; instruction: string }>> = {
+  parallel: { name: "Merge", role: "Editor.", instruction: "Combine the branch outputs into one clear result." },
+  router: { name: "Router", role: "", instruction: "Pick the one step that fits the input best." },
+  supervisor: { name: "Supervisor", role: "Team lead.", instruction: "Get the work done well using the workers, then write the final result." },
+};
+const leadNames = (mode: WorkflowMode, steps: string[]) =>
+  mode === "parallel" ? [...steps, "Merge"] : mode === "router" ? ["Router", ...steps] : mode === "supervisor" ? ["Supervisor", ...steps] : steps;
 const STATUS_LABEL: Record<string, string> = {
   queued: "Queued",
   pending: "Waiting",
@@ -78,6 +95,25 @@ function ModeBadge({ mode }: { mode: WorkflowMode }) {
 
 /** A small left-to-right chain of step names, used on cards. */
 function MiniChain({ mode, names }: { mode: WorkflowMode; names: string[] }) {
+  if (mode === "router" || mode === "supervisor") {
+    const lead = mode === "router" ? "Router" : "Supervisor";
+    const rest = names.filter((n) => n !== lead);
+    return (
+      <div className="wf-mini" aria-label={mode === "router" ? `A router picks one of ${rest.join(", ")}` : `A supervisor directs ${rest.join(", ")}`}>
+        <span className="wf-mini-node wf-mini-merge">{lead}</span>
+        <span className="wf-mini-arrow" aria-hidden>
+          {mode === "router" ? "→ one of" : "⇄"}
+        </span>
+        <span className="wf-mini-stack">
+          {rest.map((n) => (
+            <span key={n} className="wf-mini-node">
+              {n}
+            </span>
+          ))}
+        </span>
+      </div>
+    );
+  }
   if (mode === "parallel") {
     const branches = names.filter((n) => n !== "Merge");
     return (
@@ -298,7 +334,7 @@ export default function WorkflowsPage() {
                         <strong>{w.name}</strong>
                         <ModeBadge mode={w.mode} />
                       </span>
-                      <MiniChain mode={w.mode} names={[...w.steps.map((s) => s.name), ...(w.mode === "parallel" ? ["Merge"] : [])]} />
+                      <MiniChain mode={w.mode} names={leadNames(w.mode, w.steps.map((s) => s.name))} />
                       <span className="wf-card-foot">
                         <span className="muted">{w.enabled ? w.trigger_label : "Turned off"}</span>
                         {w.last_run ? <StatusBadge status={w.last_run.status} /> : <span className="faint">Not run yet</span>}
@@ -460,7 +496,7 @@ function Editor({
 
   function addStep() {
     const n = draft.steps.length + 1;
-    const step = { id: `s${Date.now().toString(36)}`, name: draft.mode === "parallel" ? `Branch ${n}` : `Step ${n}`, role: "", instruction: "" };
+    const step = { id: `s${Date.now().toString(36)}`, name: draft.mode === "parallel" ? `Branch ${n}` : draft.mode === "supervisor" ? `Worker ${n}` : `Step ${n}`, role: "", instruction: "" };
     change({ steps: [...draft.steps, step], mode: draft.mode === "single" ? "sequential" : draft.mode });
     setSelected(step.id);
   }
@@ -474,12 +510,10 @@ function Editor({
   function setMode(mode: WorkflowMode) {
     let steps = draft.steps;
     if (mode === "single") steps = steps.slice(0, 1);
-    if (mode === "parallel" && steps.length < 2) steps = [...steps, { id: `s${Date.now().toString(36)}`, name: "Branch 2", role: "", instruction: "" }];
-    change({
-      mode,
-      steps,
-      merge: mode === "parallel" ? draft.merge || { name: "Merge", role: "Editor.", instruction: "Combine the branch outputs into one clear result." } : null,
-    });
+    if ((mode === "parallel" || mode === "router") && steps.length < 2)
+      steps = [...steps, { id: `s${Date.now().toString(36)}`, name: mode === "parallel" ? "Branch 2" : "Step 2", role: "", instruction: "" }];
+    const lead = LEAD[mode];
+    change({ mode, steps, merge: lead ? (draft.mode === mode && draft.merge ? draft.merge : { ...lead, agent_id: null }) : null });
   }
 
   async function save() {
@@ -494,7 +528,7 @@ function Editor({
         trigger: draft.trigger,
         enabled: draft.enabled,
       };
-      if (draft.mode === "parallel") body.merge = draft.merge;
+      if (LEAD[draft.mode]) body.merge = draft.merge;
       const saved = await workflowsApi.update(workflow.id, body);
       if (saved.webhook_secret) setSecret(saved.webhook_secret);
       setDraft(saved);
@@ -577,16 +611,12 @@ function Editor({
       <section className="wf-section" aria-label="How the agents work together">
         <h2 className="wf-h">Team</h2>
         <div className="wf-modes" role="radiogroup" aria-label="Mode">
-          {(["single", "sequential", "parallel"] as WorkflowMode[]).map((m) => (
+          {MODES.map((m) => (
             <button key={m} type="button" role="radio" aria-checked={draft.mode === m} className={`wf-modebtn${draft.mode === m ? " on" : ""}`} onClick={() => setMode(m)}>
               <strong>{MODE_LABEL[m]}</strong>
               <span>{MODE_HINT[m]}</span>
             </button>
           ))}
-          <div className="wf-modebtn wf-soon" aria-disabled="true">
-            <strong>Router · Supervisor</strong>
-            <span>Coming next: an agent picks or directs the others.</span>
-          </div>
         </div>
 
         <FlowCanvas
@@ -602,10 +632,10 @@ function Editor({
             step={draft.steps[sel]}
             index={sel}
             count={draft.steps.length}
-            label={draft.mode === "parallel" ? "Branch" : "Step"}
+            label={draft.mode === "parallel" ? "Branch" : draft.mode === "supervisor" ? "Worker" : "Step"}
             agents={agents}
             chiefId={chief?.id || ""}
-            canRemove={draft.steps.length > (draft.mode === "parallel" ? 2 : 1)}
+            canRemove={draft.steps.length > (draft.mode === "parallel" || draft.mode === "router" ? 2 : 1)}
             onChange={(p) => changeStep(sel, p)}
             onMove={(by) => moveStep(sel, by)}
             onRemove={() => removeStep(sel)}
@@ -617,10 +647,11 @@ function Editor({
             step={draft.merge}
             index={-1}
             count={0}
-            label="Merge"
+            label={LEAD[draft.mode]?.name || "Merge"}
             agents={agents}
             chiefId={chief?.id || ""}
             canRemove={false}
+            lead={draft.mode}
             onChange={(p) => change({ merge: { ...(draft.merge as WorkflowStep), ...p } })}
             onClose={() => setSelected("")}
           />
@@ -716,12 +747,18 @@ function FlowCanvas({
     return (
       <button key={key} type="button" className={`wf-node wf-node-${kind}${selected === key ? " on" : ""}`} onClick={() => onSelect(key)} aria-pressed={selected === key}>
         <span className="wf-node-top">
-          {kind === "merge" ? <span className="wf-node-num">⇢</span> : <span className="wf-node-num">{i + 1}</span>}
+          {kind === "merge" ? <span className="wf-node-num">⇢</span> : kind === "router" ? <span className="wf-node-num">⑂</span> : kind === "supervisor" ? <span className="wf-node-num">★</span> : <span className="wf-node-num">{i + 1}</span>}
           <strong>{s.name || (kind === "merge" ? "Merge" : `Step ${i + 1}`)}</strong>
         </span>
         <span className="wf-node-agent">
-          {a ? <AgentAvatar name={a.name} color={a.color} avatar={a.avatar} className="agent-avatar tiny" /> : null}
-          <span>{a?.name || "Chief"}</span>
+          {kind === "router" ? (
+            <span>Quick decision</span>
+          ) : (
+            <>
+              {a ? <AgentAvatar name={a.name} color={a.color} avatar={a.avatar} className="agent-avatar tiny" /> : null}
+              <span>{a?.name || "Chief"}</span>
+            </>
+          )}
         </span>
         <span className="wf-node-text">{s.instruction ? s.instruction.slice(0, 110) + (s.instruction.length > 110 ? "…" : "") : <em>Add an instruction</em>}</span>
       </button>
@@ -735,9 +772,25 @@ function FlowCanvas({
   );
   const add = onAdd ? (
     <button type="button" className="wf-add" onClick={onAdd}>
-      + Add {draft.mode === "parallel" ? "branch" : "step"}
+      + Add {draft.mode === "parallel" ? "branch" : draft.mode === "supervisor" ? "worker" : "step"}
     </button>
   ) : null;
+  if ((draft.mode === "router" || draft.mode === "supervisor") && draft.merge) {
+    const router = draft.mode === "router";
+    return (
+      <div className="wf-flow wf-flow-parallel" aria-label="Flow">
+        {input}
+        <div className="wf-arrow" aria-hidden />
+        {node(draft.merge, 0, "merge", draft.mode)}
+        <div className="wf-arrow" aria-hidden />
+        <p className="faint wf-flow-note">{router ? "Runs exactly one of:" : "Hands tasks to any of these workers, in rounds:"}</p>
+        <div className="wf-branches">
+          {draft.steps.map((s, i) => node(s, i, s.id || `s${i}`))}
+          {add}
+        </div>
+      </div>
+    );
+  }
   if (draft.mode === "parallel") {
     return (
       <div className="wf-flow wf-flow-parallel" aria-label="Flow">
@@ -783,7 +836,9 @@ function StepForm({
   onMove,
   onRemove,
   onClose,
+  lead,
 }: {
+  lead?: WorkflowMode;
   step: WorkflowStep;
   index: number;
   count: number;
@@ -826,18 +881,35 @@ function StepForm({
           <span>Name</span>
           <input value={step.name} onChange={(e) => onChange({ name: e.target.value })} />
         </label>
-        <div className="wf-field">
-          <span>Agent (its memory, tools and skills are used)</span>
-          <AgentSelect value={step.agent_id || chiefId} onChange={(id) => onChange({ agent_id: id === chiefId ? null : id })} label="Agent" agents={agents} />
-        </div>
+        {lead === "router" ? (
+          <p className="faint wf-field">The router is a quick model decision, not an agent turn, so it has no agent.</p>
+        ) : (
+          <div className="wf-field">
+            <span>{lead === "supervisor" ? "Agent that writes the final answer" : "Agent (its memory, tools and skills are used)"}</span>
+            <AgentSelect value={step.agent_id || chiefId} onChange={(id) => onChange({ agent_id: id === chiefId ? null : id })} label="Agent" agents={agents} />
+          </div>
+        )}
       </div>
+      {lead === "router" ? null : (
+        <label className="wf-field">
+          <span>{lead === "supervisor" ? "Supervisor's role" : "Role for this step"}</span>
+          <input value={step.role || ""} placeholder="e.g. Fair, structured résumé screener." onChange={(e) => onChange({ role: e.target.value })} />
+        </label>
+      )}
       <label className="wf-field">
-        <span>Role for this step</span>
-        <input value={step.role || ""} placeholder="e.g. Fair, structured résumé screener." onChange={(e) => onChange({ role: e.target.value })} />
-      </label>
-      <label className="wf-field">
-        <span>Instruction</span>
-        <textarea rows={4} value={step.instruction} onChange={(e) => onChange({ instruction: e.target.value })} placeholder="What should this step do with the input?" />
+        <span>{lead === "router" ? "How to choose" : lead === "supervisor" ? "Goal" : "Instruction"}</span>
+        <textarea
+          rows={4}
+          value={step.instruction}
+          onChange={(e) => onChange({ instruction: e.target.value })}
+          placeholder={
+            lead === "router"
+              ? "e.g. Billing: charges and refunds. Technical: errors and bugs. Sales: pricing and demos."
+              : lead === "supervisor"
+                ? "What the team should deliver, and which workers to use first"
+                : "What should this step do with the input?"
+          }
+        />
       </label>
     </div>
   );
@@ -952,7 +1024,9 @@ function RunItem({
               return (
                 <li key={s.id} className={`wf-tl wf-tl-${s.status}`}>
                   <div className="wf-tl-head">
-                    <strong>{s.kind === "merge" ? `Merge · ${s.name}` : s.name}</strong>
+                    <strong>
+                      {s.kind === "merge" ? `Merge · ${s.name}` : s.kind === "router" ? `Router` : s.kind === "supervisor" ? `Supervisor · ${s.name}` : s.kind === "delegation" ? `Task for ${s.name}` : s.name}
+                    </strong>
                     <StatusBadge status={s.status} />
                     {a ? <span className="faint">{a.name}</span> : null}
                     {s.duration_ms != null ? <span className="faint">{secs(s.duration_ms)}</span> : null}
@@ -970,6 +1044,18 @@ function RunItem({
                         </span>
                       ))}
                     </div>
+                  ) : null}
+                  {s.task ? <p className="wf-task">“{s.task}”</p> : null}
+                  {s.decisions && s.decisions.length ? (
+                    <ol className="wf-decisions">
+                      {s.decisions.map((d) => (
+                        <li key={d.round}>
+                          <strong>Round {d.round}:</strong>{" "}
+                          {d.action === "finish" ? "finished" : `handed out ${d.tasks?.length || 0} task${(d.tasks?.length || 0) === 1 ? "" : "s"} (${(d.tasks || []).map((t) => t.worker).join(", ")})`}
+                          {d.reason ? <span className="faint"> — {d.reason}</span> : null}
+                        </li>
+                      ))}
+                    </ol>
                   ) : null}
                   {s.error ? <p className="err">{s.error}</p> : null}
                   {s.status === "needs_approval" ? <p className="muted">An action is waiting for your approval in this step's conversation.</p> : null}

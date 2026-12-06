@@ -32,8 +32,20 @@ def wired(factory, monkeypatch):  # noqa: F811
 
         return run_step
 
+    def fake_decider(user_id):
+        async def decide(messages):
+            text = messages[-1]["content"]
+            if "route one piece of work" in messages[0]["content"]:
+                return {"step": "s1" if "charged" in text else "s2", "reason": "fake"}
+            if '"status"' in text:  # something was done already
+                return {"action": "finish", "reason": "done"}
+            return {"action": "delegate", "tasks": [{"worker": "s1", "task": "facts"}, {"worker": "s2", "task": "analyse"}]}
+
+        return decide
+
     monkeypatch.setattr(runner, "SessionLocal", factory)
     monkeypatch.setattr(runner, "make_step_runner", fake_runner)
+    monkeypatch.setattr(runner, "make_decider", fake_decider)
     return factory, calls
 
 
@@ -162,3 +174,23 @@ async def test_the_scheduler_starts_due_workflows_and_moves_them_on(wired):
         # Turning it off stops scheduling.
         off = (await c.patch(f"/api/workflows/{wf['id']}", json={"enabled": False})).json()
         assert off["enabled"] is False and off["next_run_at"] is None
+
+
+async def test_router_and_supervisor_templates_run_through_the_routes(wired):
+    factory, calls = wired
+    user, _ = await _user_with_agents(factory)
+    async with _client(factory, user) as c:
+        router = (await c.post("/api/workflows/from-template", json={"template": "support_router"})).json()
+        sup = (await c.post("/api/workflows/from-template", json={"template": "research_brief"})).json()
+        assert router["mode"] == "router" and router["merge"]["name"] == "Router"
+        assert sup["mode"] == "supervisor" and sup["merge"]["instruction"]
+        r = await _wait(c, (await c.post(f"/api/workflows/{router['id']}/run", json={"input": "I was charged twice"})).json()["id"])
+        assert r["status"] == "succeeded" and r["output"] == "done: Billing"
+        assert [s["status"] for s in r["steps"]] == ["succeeded", "succeeded", "skipped", "skipped"]
+        s = await _wait(c, (await c.post(f"/api/workflows/{sup['id']}/run", json={"input": "free tier?"})).json()["id"])
+        assert s["status"] == "succeeded" and s["output"] == "done: Supervisor"
+        assert [x["kind"] for x in s["steps"]] == ["supervisor", "delegation", "delegation"]
+        assert s["steps"][0]["decisions"][0]["action"] == "delegate"
+        # Switching a workflow's mode gives it the new mode's lead.
+        sw = (await c.patch(f"/api/workflows/{sup['id']}", json={"mode": "router"})).json()
+        assert sw["mode"] == "router" and sw["merge"]["name"] == "Router"
