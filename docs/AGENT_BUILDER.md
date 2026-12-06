@@ -4,6 +4,8 @@ Lumio already lets each user keep up to 20 agents. Each agent has its own instru
 routines. The agent builder adds **workflows**: one agent or a team of agents that runs a piece of repetitive work end
 to end. A workflow can be started by hand, on a schedule or by a webhook, and every run keeps each step's output.
 
+Step-by-step instructions for users are in [WORKFLOWS_GUIDE.md](WORKFLOWS_GUIDE.md).
+
 ## Gap review (December 2026)
 
 | Need | What exists | What was missing |
