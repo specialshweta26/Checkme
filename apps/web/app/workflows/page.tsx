@@ -17,6 +17,7 @@ import {
   type ApiConnection,
   type ConnectorSummary,
   type StepScope,
+  type WorkflowDeliver,
   type Me,
   type StepRecord,
   type Workflow,
@@ -66,8 +67,19 @@ const STATUS_LABEL: Record<string, string> = {
   failed: "Failed",
   skipped: "Skipped",
   needs_approval: "Needs approval",
+  awaiting_approval: "Waiting for your OK",
+  declined: "Declined",
+  expired: "Expired",
 };
-const TRIGGER_LABEL: Record<string, string> = { manual: "Run by hand", schedule: "On a schedule", webhook: "Webhook" };
+const TRIGGER_LABEL: Record<string, string> = {
+  manual: "Run by hand",
+  schedule: "On a schedule",
+  webhook: "Webhook",
+  mail: "When mail arrives",
+  meeting: "Before meetings",
+  page: "When a page changes",
+};
+const RUN_TRIGGER: Record<string, string> = { schedule: "On schedule", webhook: "Webhook", mail: "From mail", meeting: "Before a meeting", page: "Page changed" };
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
 function params() {
@@ -375,6 +387,19 @@ function sessionStorageSet(key: string, value: string) {
   }
 }
 
+/** Options as the server takes them: deliver sends slack_url only when typed, so a saved URL is kept. */
+function saveOptions(o: Workflow["options"]) {
+  const opts: Record<string, any> = { memory: !!o?.memory, approve_before_run: !!o?.approve_before_run };
+  if (o?.deliver) {
+    const d = o.deliver;
+    const out: Record<string, any> = { on: d.on || "always", email: !!d.email, webhook_url: d.webhook_url || "" };
+    if (d.slack_url !== undefined && d.slack_url !== "") out.slack_url = d.slack_url;
+    if (d.slack_url === "" && !d.slack) out.slack_url = "";
+    opts.deliver = out;
+  }
+  return opts;
+}
+
 function sessionStorageTake(key: string) {
   try {
     const v = sessionStorage.getItem(key);
@@ -546,7 +571,7 @@ function Editor({
         steps: draft.steps,
         trigger: draft.trigger,
         enabled: draft.enabled,
-        options: draft.options || {},
+        options: saveOptions(draft.options),
       };
       if (notesDirty) body.notes = draft.notes || [];
       if (LEAD[draft.mode]) body.merge = draft.merge;
@@ -757,6 +782,24 @@ function Editor({
         ) : null}
       </section>
 
+      <section className="wf-section" aria-label="Results and approval">
+        <h2 className="wf-h">Results</h2>
+        <DeliverForm
+          deliver={draft.options?.deliver || {}}
+          onChange={(d) => change({ options: { ...(draft.options || {}), deliver: d } })}
+        />
+        {draft.trigger.type !== "manual" ? (
+          <label className="wf-toggle">
+            <input
+              type="checkbox"
+              checked={!!draft.options?.approve_before_run}
+              onChange={(e) => change({ options: { ...(draft.options || {}), approve_before_run: e.target.checked } })}
+            />
+            Ask me before each run that its trigger starts (runs you start yourself don&apos;t ask)
+          </label>
+        ) : null}
+      </section>
+
       <section className="wf-section" aria-label="Run">
         <h2 className="wf-h">Run</h2>
         <label className="wf-field">
@@ -789,6 +832,14 @@ function Editor({
                   const next = runOpen === r.id ? "" : r.id;
                   setRunOpen(next);
                   onRunOpened(next);
+                }}
+                onDecide={async (approve) => {
+                  try {
+                    await workflowsApi.decide(r.id, approve);
+                    await loadRuns();
+                  } catch (e: any) {
+                    setError(e.message);
+                  }
                 }}
               />
             ))}
@@ -1001,14 +1052,26 @@ function TriggerForm({ trigger, onChange }: { trigger: WorkflowTrigger; onChange
   return (
     <div className="wf-trigger">
       <div className="tasks-tabs" role="radiogroup" aria-label="Trigger">
-        {(["manual", "schedule", "webhook"] as const).map((t) => (
+        {(["manual", "schedule", "webhook", "mail", "meeting", "page"] as const).map((t) => (
           <button
             key={t}
             type="button"
             role="radio"
             aria-checked={trigger.type === t}
             className={`pill${trigger.type === t ? " on" : ""}`}
-            onClick={() => onChange(t === "schedule" ? { type: "schedule", schedule: s } : { type: t })}
+            onClick={() =>
+              onChange(
+                t === "schedule"
+                  ? { type: "schedule", schedule: s }
+                  : t === "mail"
+                    ? { type: "mail", sender: trigger.sender || "" }
+                    : t === "meeting"
+                      ? { type: "meeting", minutes: trigger.minutes || 15 }
+                      : t === "page"
+                        ? { type: "page", url: trigger.url || "https://", every_minutes: trigger.every_minutes || 60, phrase: trigger.phrase || "" }
+                        : { type: t },
+              )
+            }
           >
             {TRIGGER_LABEL[t]}
           </button>
@@ -1049,6 +1112,83 @@ function TriggerForm({ trigger, onChange }: { trigger: WorkflowTrigger; onChange
           ) : null}
         </div>
       ) : null}
+      {trigger.type === "mail" ? (
+        <label className="wf-field">
+          <span>From (an address, @domain or name) — checked after each inbox sync</span>
+          <input value={trigger.sender || ""} placeholder="e.g. @supplier.com or billing@acme.com" onChange={(e) => onChange({ ...trigger, sender: e.target.value })} />
+        </label>
+      ) : null}
+      {trigger.type === "meeting" ? (
+        <label className="wf-field">
+          <span>Minutes before each meeting on your calendar</span>
+          <input type="number" min={1} max={240} value={trigger.minutes || 15} onChange={(e) => onChange({ ...trigger, minutes: Number(e.target.value) })} />
+        </label>
+      ) : null}
+      {trigger.type === "page" ? (
+        <div className="wf-form-grid">
+          <label className="wf-field">
+            <span>Page address</span>
+            <input value={trigger.url || ""} placeholder="https://example.com/pricing" onChange={(e) => onChange({ ...trigger, url: e.target.value })} />
+          </label>
+          <label className="wf-field">
+            <span>Check every (minutes, at least 15)</span>
+            <input type="number" min={15} step={15} value={trigger.every_minutes || 60} onChange={(e) => onChange({ ...trigger, every_minutes: Number(e.target.value) })} />
+          </label>
+          <label className="wf-field">
+            <span>Only when it shows (optional)</span>
+            <input value={trigger.phrase || ""} placeholder="e.g. In stock" onChange={(e) => onChange({ ...trigger, phrase: e.target.value })} />
+          </label>
+        </div>
+      ) : null}
+      {trigger.type === "mail" || trigger.type === "meeting" || trigger.type === "page" ? (
+        <p className="faint">What arrives (the mail, the meeting or the page change) becomes the run&apos;s input, treated as data from outside.</p>
+      ) : null}
+    </div>
+  );
+}
+
+/** Where a finished run's result goes (phase 5). URLs are stored encrypted; only a hint comes back. */
+function DeliverForm({ deliver, onChange }: { deliver: WorkflowDeliver; onChange: (d: WorkflowDeliver) => void }) {
+  return (
+    <div className="wf-scope">
+      <div className="wf-form-grid">
+        <div className="wf-field">
+          <span>Send results</span>
+          <Select
+            label="When"
+            value={deliver.on || "always"}
+            onChange={(v) => onChange({ ...deliver, on: v as any })}
+            options={[
+              { value: "always", label: "After every run" },
+              { value: "success", label: "Only when it succeeds" },
+              { value: "failure", label: "Only when it fails" },
+            ]}
+          />
+        </div>
+        <label className="wf-check">
+          <input type="checkbox" checked={!!deliver.email} onChange={(e) => onChange({ ...deliver, email: e.target.checked })} />
+          Email me the result
+        </label>
+      </div>
+      <label className="wf-field">
+        <span>Slack incoming-webhook URL{deliver.slack ? ` (saved: ${deliver.slack}; type a new one to replace it)` : ""}</span>
+        <input
+          value={deliver.slack_url ?? ""}
+          placeholder={deliver.slack ? "Leave empty to keep the saved one" : "https://hooks.slack.com/services/…"}
+          onChange={(e) => onChange({ ...deliver, slack_url: e.target.value })}
+        />
+      </label>
+      {deliver.slack ? (
+        <div>
+          <button type="button" className="link-btn" onClick={() => onChange({ ...deliver, slack: "", slack_url: "" })}>
+            Stop sending to Slack
+          </button>
+        </div>
+      ) : null}
+      <label className="wf-field">
+        <span>Webhook URL (a signed JSON POST: header X-Lumio-Signature)</span>
+        <input value={deliver.webhook_url || ""} placeholder="https://example.com/hooks/lumio" onChange={(e) => onChange({ ...deliver, webhook_url: e.target.value })} />
+      </label>
     </div>
   );
 }
@@ -1058,14 +1198,16 @@ function RunItem({
   open,
   agentById,
   onToggle,
+  onDecide,
 }: {
+  onDecide?: (approve: boolean) => void;
   run: WorkflowRun;
   open: boolean;
   agentById: (id?: string | null) => WorkspaceAgent | undefined;
   onToggle: () => void;
 }) {
   const [full, setFull] = useState<WorkflowRun | null>(null);
-  const live = initial.status === "queued" || initial.status === "running";
+  const live = initial.status === "queued" || initial.status === "running" || initial.status === "awaiting_approval";
   const sig = `${initial.status}:${initial.steps.map((s) => s.status).join(",")}`;
   const last = useRef("");
   useEffect(() => {
@@ -1081,7 +1223,7 @@ function RunItem({
       <button type="button" className="wf-run-head" onClick={onToggle} aria-expanded={open}>
         <StatusBadge status={run.status} />
         <span className="wf-run-when">{when(run.created_at)}</span>
-        <span className="faint">{run.trigger === "schedule" ? "On schedule" : run.trigger === "webhook" ? "Webhook" : "By you"}</span>
+        <span className="faint">{RUN_TRIGGER[run.trigger] || "By you"}</span>
         <span className="wf-run-dots" aria-label="Steps">
           {initial.steps.map((s) => (
             <span key={s.id} className={`wf-dot wf-dot-${s.status}`} title={`${s.name}: ${STATUS_LABEL[s.status] || s.status}`} />
@@ -1097,7 +1239,29 @@ function RunItem({
               <pre>{run.input}</pre>
             </details>
           ) : null}
+          {run.status === "awaiting_approval" ? (
+            <div className="wf-run-row">
+              <span>This run was started by its trigger and waits for your OK.</span>
+              <button className="btn small" type="button" onClick={() => onDecide?.(true)}>
+                Approve and run
+              </button>
+              <button className="btn small secondary" type="button" onClick={() => onDecide?.(false)}>
+                Decline
+              </button>
+            </div>
+          ) : null}
           {run.error ? <p className="err">{run.error}</p> : null}
+          {run.deliveries && run.deliveries.length ? (
+            <p className="faint">
+              Delivered:{" "}
+              {run.deliveries.map((d, i) => (
+                <span key={`${d.to}-${i}`} className={d.ok ? "" : "err"}>
+                  {i ? " · " : ""}
+                  {d.to} {d.ok ? "✓" : `✗ (${d.detail})`}
+                </span>
+              ))}
+            </p>
+          ) : null}
           <ol className="wf-timeline">
             {steps.map((s) => {
               const a = agentById(s.agent_id);

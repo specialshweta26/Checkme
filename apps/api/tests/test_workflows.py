@@ -502,3 +502,87 @@ def test_phase4_validation():
         service.clean_workflow({"name": "R", "mode": "router", "steps": [{"instruction": "a", "condition": {"type": "contains", "value": "x"}}, {"instruction": "b"}]})
     vf = service.clean_workflow(service.template_body("vendor_followups"))
     assert vf["steps"][1]["for_each"]["path"] == "overdue" and vf["steps"][0]["output_schema"]["required"] == ["overdue"]
+
+
+# ---------------------------------------------------------------- phase 5: triggers, delivery, approval before a run
+
+
+def test_mail_meeting_and_page_triggers():
+    assert service.clean_trigger({"type": "mail", "sender": "  Billing@Acme.com "}) == {"type": "mail", "sender": "billing@acme.com"}
+    assert service.clean_trigger({"type": "meeting", "minutes": "30"})["minutes"] == 30
+    page = service.clean_trigger({"type": "page", "url": "https://example.com/pricing", "every_minutes": 5, "phrase": "Sold out"})
+    assert page["url"].startswith("https://example.com") and page["every_minutes"] >= 15 and page["phrase"] == "Sold out"
+    with pytest.raises(service.WorkflowError, match="sender"):
+        service.clean_trigger({"type": "mail"})
+    with pytest.raises(service.WorkflowError):
+        service.clean_trigger({"type": "page", "url": "ftp://x"})
+    assert service.schedule_label({"type": "mail", "sender": "@acme.com"}) == "When mail arrives from @acme.com"
+    assert "before each meeting" in service.schedule_label({"type": "meeting", "minutes": 10})
+    assert 'shows "Sold out"' in service.schedule_label(page)
+    assert service.next_run({"type": "mail"}, ZoneInfo("UTC")) is None
+
+
+def test_delivery_options_keep_secrets_out_of_the_browser():
+    from app.security import decrypt
+
+    opts = service.clean_options({"deliver": {"on": "failure", "email": True, "slack_url": "https://hooks.slack.com/services/T0/B0/abcdefghijkl", "webhook_url": "https://example.com/hook"}})
+    d = opts["deliver"]
+    assert decrypt(d["slack"]["enc"]).endswith("abcdefghijkl") and decrypt(d["webhook"]["secret_enc"])
+    shown = service.public_options({**opts, "automation_id": 5})
+    assert shown["deliver"] == {"on": "failure", "email": True, "slack": "hooks.slack.com/…ijkl", "webhook_url": "https://example.com/hook"}
+    assert "automation_id" not in shown and "enc" not in str(shown)
+    same = service.clean_options({"deliver": {"webhook_url": "https://example.com/hook"}}, opts)
+    assert same["deliver"]["webhook"]["secret_enc"] == d["webhook"]["secret_enc"]  # same URL keeps its signing secret
+    cleared = service.clean_options({"deliver": {"slack_url": ""}}, opts)
+    assert "slack" not in cleared["deliver"] and cleared["deliver"]["email"] is True
+    for bad in ({"on": "sometimes"}, {"slack_url": "https://evil.test/x"}, {"webhook_url": "http://example.com"}):
+        with pytest.raises(service.WorkflowError):
+            service.clean_options({"deliver": bad})
+
+
+async def test_deliveries_post_signed_results_and_respect_when():
+    import json as _json
+
+    import httpx
+
+    from app.workflows import deliver
+
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200)
+
+    opts = service.clean_options({"deliver": {"on": "always", "slack_url": "https://hooks.slack.com/services/T0/B0/abcdefghijkl", "webhook_url": "https://example.com/hook"}})["deliver"]
+    wf = {"id": "w1", "name": "KPI digest"}
+    run = {"id": "r1", "status": "succeeded", "trigger": "schedule", "output": "Revenue up 4%", "error": "", "finished_at": None}
+    out = await deliver.deliver(opts, None, wf, run, transport=httpx.MockTransport(handler))
+    assert [o["to"] for o in out] == ["slack", "webhook"] and all(o["ok"] for o in out)
+    slack, hook = seen
+    assert "*KPI digest* finished" in _json.loads(slack.content)["text"]
+    body = _json.loads(hook.content)
+    assert body["status"] == "succeeded" and body["output"] == "Revenue up 4%" and body["url"].endswith("/workflows?id=w1&run=r1")
+    from app.security import decrypt
+
+    assert hook.headers["x-lumio-signature"] == deliver.sign(decrypt(opts["webhook"]["secret_enc"]), hook.content)
+    assert deliver.wanted({"on": "failure"}, "succeeded") is False and deliver.wanted({"on": "success"}, "succeeded") is True
+    assert deliver.wanted({}, "running") is False
+    assert await deliver.deliver({**opts, "on": "failure"}, None, wf, run) == []
+
+
+async def test_email_delivery_goes_only_to_the_user(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.auth import mailer
+    from app.workflows import deliver
+
+    sent = []
+
+    async def fake_send(to, subject, text, page):
+        sent.append((to, subject, text))
+        return True
+
+    monkeypatch.setattr(mailer, "configured", lambda: True)
+    monkeypatch.setattr(mailer, "send", fake_send)
+    out = await deliver.deliver({"email": True}, SimpleNamespace(email="me@example.com"), {"id": "w", "name": "Digest"}, {"id": "r", "status": "failed", "output": "", "error": "boom"})
+    assert out[0]["ok"] and sent[0][0] == "me@example.com" and "failed" in sent[0][1] and "boom" in sent[0][2]

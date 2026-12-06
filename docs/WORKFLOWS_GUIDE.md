@@ -104,8 +104,24 @@ Under **Trigger**, pick one:
   time in your own timezone, the day of the week, or the number of minutes (at least 15). After you save, the page shows
   **Next run**.
 - **Webhook:** another app starts the workflow by sending data to it. See *Start a workflow from another app* below.
+- **When mail arrives:** an address, `@domain` or name to watch. Each new matching mail starts a run with the mail as
+  its input. Needs a connected mailbox.
+- **Before meetings:** runs a set number of minutes before each meeting on your calendar, with the meeting as input.
+- **When a page changes:** a public web page checked every 15 minutes or more. Optionally, only when it shows a
+  phrase such as *In stock*.
 
-### 6. Save
+### 6. Optional: send the results and ask before runs
+
+Under **Results**:
+
+- **Send results:** after every run, only when it succeeds, or only when it fails.
+- **Email me the result:** sends it to your own sign-in address.
+- **Slack:** paste a Slack incoming-webhook URL to post each result to a channel.
+- **Webhook:** an https URL that gets a signed JSON POST with the status and output.
+- **Ask me before each run that its trigger starts:** scheduled, webhook, mail, meeting and page runs wait in run
+  history until you click **Approve and run** or **Decline**. They expire after 3 days.
+
+### 7. Save
 
 Click **Save**. The button shows **Saved** when there is nothing left to save. Use the switch next to the name to turn
 the workflow off or on. A workflow that is off doesn't run on its schedule or from its webhook.
@@ -141,6 +157,8 @@ the workflow off or on. A workflow that is off doesn't run on its schedule or fr
 | Succeeded | Every step finished. The last step's output, or the merge output, is the result. |
 | Failed | A step failed. Open the run to see which step and why. |
 | Needs approval | An agent wants to send or change something. Open that step's conversation and approve or decline it. |
+| Waiting for your OK | The workflow asks before triggered runs. Click **Approve and run** or **Decline**. |
+| Declined / Expired | You declined the run, or nobody answered within 3 days. |
 
 ## Start a workflow from another app (webhook)
 
