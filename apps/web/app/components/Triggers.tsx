@@ -3,11 +3,12 @@
 import { useEffect, useState } from "react";
 import { deleteTrigger, listTriggers, updateTrigger, type Trigger } from "../lib";
 
-// Triggers (docs/LLD.md "Automations that send directly"): "45 minutes before each meeting" and "when mail from X
-// arrives". Shown in an agent's Routines panel and on the Routines page, where they can be paused, edited or deleted.
+// Triggers (docs/LLD.md "Automations that send directly"): "45 minutes before each meeting", "when mail from X
+// arrives" and webhook events. Shown in an agent's Routines panel and on the Routines page, where they can be paused, edited or deleted.
 
 function what(t: Trigger) {
   if (t.trigger_type === "meeting") return `${t.trigger} minutes before each meeting`;
+  if (t.trigger_type === "webhook") return `When the "${t.trigger}" webhook event arrives`;
   return `When mail from ${t.trigger} arrives`;
 }
 
@@ -71,7 +72,7 @@ function TriggerRow({ t, onChanged, onError }: { t: Trigger; onChanged: () => vo
                 <input aria-label="Minutes before each meeting" type="number" min={1} max={1440} value={trigger} onChange={(e) => setTrigger(e.target.value)} style={{ width: 80 }} />
               </label>
             ) : (
-              <input aria-label="Sender to watch" value={trigger} onChange={(e) => setTrigger(e.target.value)} />
+              <input aria-label={t.trigger_type === "webhook" ? "Webhook event" : "Sender to watch"} value={trigger} onChange={(e) => setTrigger(e.target.value)} />
             )}
             <textarea aria-label="What it does" rows={4} value={action} onChange={(e) => setAction(e.target.value)} />
             <div className="row" style={{ gap: 6 }}>

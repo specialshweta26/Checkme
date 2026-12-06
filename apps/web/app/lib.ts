@@ -970,7 +970,7 @@ export type Trigger = {
   id: number;
   name: string;
   trigger: string;
-  trigger_type: "meeting" | "mail";
+  trigger_type: "meeting" | "mail" | "webhook";
   condition: string;
   action: string;
   enabled: boolean;
@@ -979,7 +979,7 @@ export type Trigger = {
 };
 export async function listTriggers(agentId?: string | null) {
   const data = await skillCall<{ automations: (Trigger & { trigger_type: string })[] }>(`/api/automations${qs({ agent_id: agentId })}`, {}, "Couldn't load triggers");
-  return data.automations.filter((a): a is Trigger => a.trigger_type === "meeting" || a.trigger_type === "mail");
+  return data.automations.filter((a): a is Trigger => a.trigger_type === "meeting" || a.trigger_type === "mail" || a.trigger_type === "webhook");
 }
 export const updateTrigger = (id: number, changes: Partial<Pick<Trigger, "enabled" | "requires_approval" | "name" | "action" | "condition" | "trigger">>) =>
   skillCall<Trigger>(`/api/automations/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(changes) }, "Couldn't change it");
