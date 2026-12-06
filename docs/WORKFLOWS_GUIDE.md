@@ -68,8 +68,10 @@ The flow diagram under the modes shows the steps: **Input → Step 1 → Step 2 
    - **Role for this step:** who the agent is here, for example *Careful accounts-payable analyst*.
    - **Instruction:** what to do with the input, for example *List every invoice line that doesn't match its PO, with
      the amount of the difference*.
-3. Use **Move up** and **Move down** to change the order, and **Remove** to delete a step.
-4. In parallel mode, also click **Merge** and write how to combine the branches, for example *Combine into one post
+3. Optional: under **Tools for this step**, click *narrow it* to choose which connectors, API connections and skills
+   this step may use. Leave a group on *all of the agent's* to keep everything.
+4. Use **Move up** and **Move down** to change the order, and **Remove** to delete a step.
+5. In parallel mode, also click **Merge** and write how to combine the branches, for example *Combine into one post
    per channel, with a consistent message*. In router mode, click **Router** and describe how to choose; in
    supervisor mode, click **Supervisor** and write the goal.
 
@@ -80,7 +82,13 @@ Tips for good instructions:
   difference*.
 - Ask for a draft, not an action. Anything an agent would send or change waits for your approval anyway.
 
-### 4. Choose the trigger
+### 4. Optional: let the workflow remember between runs
+
+Under **Memory**, tick **Remember between runs**. After each successful run, Lumio keeps a few short notes, such as
+last week's prices or which invoices were already chased, and every step sees them on the next run. You can
+**Forget** a note or **Clear all notes**.
+
+### 5. Choose the trigger
 
 Under **Trigger**, pick one:
 
@@ -90,10 +98,21 @@ Under **Trigger**, pick one:
   **Next run**.
 - **Webhook:** another app starts the workflow by sending data to it. See *Start a workflow from another app* below.
 
-### 5. Save
+### 6. Save
 
 Click **Save**. The button shows **Saved** when there is nothing left to save. Use the switch next to the name to turn
 the workflow off or on. A workflow that is off doesn't run on its schedule or from its webhook.
+
+## Call your own API from a workflow
+
+1. Open the profile menu → **API connections** → **Add API**.
+2. Enter a name, the base URL (for example `https://api.example.com/v1`), what it's for, and if it needs a key the
+   header (`Authorization` or `X-Api-Key`) and its value. The value is stored encrypted and never shown again.
+3. Tick the methods agents may use. GET and HEAD run at once; POST, PUT, PATCH and DELETE ask you first.
+4. Optional: tick the agents that may use it. None ticked means every agent.
+5. Click **Save**, then **Test with GET** on a path to check it works.
+6. In a workflow step, write an instruction that names it, for example *Use the shop API to list open orders
+   (GET /orders?status=open)*.
 
 ## Run it and read the results
 

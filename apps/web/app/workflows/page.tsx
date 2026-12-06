@@ -1,15 +1,22 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { AgentSelect, Select } from "../components/Select";
 import { Markdown } from "../components/Markdown";
 import {
+  apiConnectionsApi,
   chatHref,
   getMe,
+  listConnectorSummaries,
+  listSkills,
   loadWorkspace,
   workflowsApi,
+  type AgentSkill,
+  type ApiConnection,
+  type ConnectorSummary,
+  type StepScope,
   type Me,
   type StepRecord,
   type Workflow,
@@ -20,6 +27,9 @@ import {
   type WorkflowTrigger,
   type WorkspaceAgent,
 } from "../lib";
+
+// What a step can be narrowed to (phase 3): the user's connectors and saved APIs, loaded once per editor.
+const ToolsContext = createContext<{ connectors: ConnectorSummary[]; apis: ApiConnection[] }>({ connectors: [], apis: [] });
 
 // Workflows (docs/AGENT_BUILDER.md): one agent or a team of agents that does a piece of repetitive work end to end.
 // URL: /workflows?tab=mine|templates, /workflows?id=<workflow id>&run=<run id>
@@ -452,7 +462,15 @@ function Editor({
   const [runs, setRuns] = useState<WorkflowRun[] | null>(null);
   const [runOpen, setRunOpen] = useState(initialRun);
   const [starting, setStarting] = useState(false);
+  const [notesDirty, setNotesDirty] = useState(false);
+  const [tools, setTools] = useState<{ connectors: ConnectorSummary[]; apis: ApiConnection[] }>({ connectors: [], apis: [] });
   const chief = agents.find((a) => a.kind === "default") || agents[0];
+
+  useEffect(() => {
+    Promise.all([listConnectorSummaries(), apiConnectionsApi.list().then((d) => d.connections).catch(() => [] as ApiConnection[])]).then(([connectors, apis]) =>
+      setTools({ connectors, apis }),
+    );
+  }, []);
 
   const loadRuns = useCallback(async () => {
     try {
@@ -527,13 +545,16 @@ function Editor({
         steps: draft.steps,
         trigger: draft.trigger,
         enabled: draft.enabled,
+        options: draft.options || {},
       };
+      if (notesDirty) body.notes = draft.notes || [];
       if (LEAD[draft.mode]) body.merge = draft.merge;
       const saved = await workflowsApi.update(workflow.id, body);
       if (saved.webhook_secret) setSecret(saved.webhook_secret);
       setDraft(saved);
       onSaved(saved);
       setDirty(false);
+      setNotesDirty(false);
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -608,6 +629,7 @@ function Editor({
       />
       {error ? <p className="err">{error}</p> : null}
 
+      <ToolsContext.Provider value={tools}>
       <section className="wf-section" aria-label="How the agents work together">
         <h2 className="wf-h">Team</h2>
         <div className="wf-modes" role="radiogroup" aria-label="Mode">
@@ -658,6 +680,8 @@ function Editor({
         ) : null}
       </section>
 
+      </ToolsContext.Provider>
+
       <section className="wf-section" aria-label="When it runs">
         <h2 className="wf-h">Trigger</h2>
         <TriggerForm trigger={draft.trigger} onChange={(t) => change({ trigger: t })} />
@@ -685,6 +709,51 @@ function Editor({
           </div>
         ) : null}
         {workflow.next_run_at && draft.enabled ? <p className="faint">Next run: {when(workflow.next_run_at)}</p> : null}
+      </section>
+
+      <section className="wf-section" aria-label="Memory between runs">
+        <h2 className="wf-h">Memory</h2>
+        <label className="wf-toggle">
+          <input type="checkbox" checked={!!draft.options?.memory} onChange={(e) => change({ options: { ...(draft.options || {}), memory: e.target.checked } })} />
+          Remember between runs: after each successful run, short notes (prices, counts, what was handled) are kept and every step sees them next
+          time.
+        </label>
+        {(draft.notes || []).length ? (
+          <>
+            <ul className="wf-notes">
+              {(draft.notes || []).map((n, i) => (
+                <li key={`${i}-${n.text}`}>
+                  <span>{n.text}</span>
+                  <button
+                    type="button"
+                    className="link-btn"
+                    aria-label={`Forget: ${n.text}`}
+                    onClick={() => {
+                      change({ notes: (draft.notes || []).filter((_, j) => j !== i) });
+                      setNotesDirty(true);
+                    }}
+                  >
+                    Forget
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <div>
+              <button
+                type="button"
+                className="btn small secondary"
+                onClick={() => {
+                  change({ notes: [] });
+                  setNotesDirty(true);
+                }}
+              >
+                Clear all notes
+              </button>
+            </div>
+          </>
+        ) : draft.options?.memory ? (
+          <p className="faint">No notes yet. They appear after the next successful run.</p>
+        ) : null}
       </section>
 
       <section className="wf-section" aria-label="Run">
@@ -911,6 +980,7 @@ function StepForm({
           }
         />
       </label>
+      {lead === "router" ? null : <ScopeEditor scope={step.scope} agentId={step.agent_id || chiefId} onChange={(scope) => onChange({ scope })} />}
     </div>
   );
 }
@@ -1074,5 +1144,75 @@ function RunItem({
         </div>
       ) : null}
     </article>
+  );
+}
+
+
+/** Narrow a step's tools below its agent's (phase 3). A group left on "all" passes no list, so the agent keeps everything. */
+function ScopeEditor({ scope, agentId, onChange }: { scope?: StepScope; agentId: string; onChange: (s: StepScope | undefined) => void }) {
+  const { connectors, apis } = useContext(ToolsContext);
+  const [skills, setSkills] = useState<AgentSkill[]>([]);
+  const [open, setOpen] = useState(!!scope && Object.keys(scope).length > 0);
+  useEffect(() => {
+    if (!open || !agentId) return;
+    listSkills(agentId)
+      .then((d) => setSkills(d.skills || []))
+      .catch(() => setSkills([]));
+  }, [open, agentId]);
+  const groups: { key: keyof StepScope; label: string; items: { id: string; name: string }[] }[] = [
+    { key: "connectors", label: "Connectors", items: connectors.map((c) => ({ id: c.id, name: c.name })) },
+    { key: "apis", label: "API connections", items: apis.map((a) => ({ id: a.slug, name: a.name })) },
+    { key: "skills", label: "Skills", items: skills.map((k) => ({ id: k.id, name: k.name })) },
+  ];
+  function set(key: keyof StepScope, value: string[] | undefined) {
+    const next: StepScope = { ...(scope || {}) };
+    if (value === undefined) delete next[key];
+    else next[key] = value;
+    onChange(Object.keys(next).length ? next : undefined);
+  }
+  const narrowed = groups.filter((g) => scope?.[g.key] !== undefined).length;
+  return (
+    <div className="wf-field">
+      <span>Tools for this step</span>
+      {!open ? (
+        <div>
+          <button type="button" className="link-btn" onClick={() => setOpen(true)}>
+            {narrowed ? `Narrowed (${narrowed} group${narrowed === 1 ? "" : "s"}) · change` : "Uses all of the agent's tools · narrow it"}
+          </button>
+        </div>
+      ) : (
+        <div className="wf-scope">
+          {groups.map((g) => {
+            const chosen = scope?.[g.key];
+            return (
+              <div key={g.key} className="wf-scope-group" role="group" aria-label={g.label}>
+                <label className="wf-check">
+                  <input type="checkbox" checked={chosen === undefined} onChange={(e) => set(g.key, e.target.checked ? undefined : [])} />
+                  <strong>{g.label}:</strong> all of the agent&apos;s
+                </label>
+                {chosen !== undefined ? (
+                  g.items.length ? (
+                    <div className="wf-checks">
+                      {g.items.map((it) => (
+                        <label key={it.id} className="wf-check">
+                          <input
+                            type="checkbox"
+                            checked={chosen.includes(it.id)}
+                            onChange={() => set(g.key, chosen.includes(it.id) ? chosen.filter((x) => x !== it.id) : [...chosen, it.id])}
+                          />
+                          {it.name}
+                        </label>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="faint">None to choose from: this step gets no {g.label.toLowerCase()}.</span>
+                  )
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }

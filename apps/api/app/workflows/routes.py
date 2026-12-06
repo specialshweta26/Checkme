@@ -116,7 +116,7 @@ async def patch_workflow(wf_id: str, request: Request, user: User = Depends(curr
         raise HTTPException(400, "Body must be JSON.") from exc
     if not isinstance(body, dict):
         raise HTTPException(400, "Body must be a JSON object.")
-    allowed = {"name", "description", "mode", "steps", "merge", "trigger", "enabled"}
+    allowed = {"name", "description", "mode", "steps", "merge", "trigger", "enabled", "options", "notes"}
     body = {k: v for k, v in body.items() if k in allowed}
     try:
         row = await service.get_owned(db, user, wf_id)

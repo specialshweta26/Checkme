@@ -1087,7 +1087,9 @@ export async function approveChatApproval(item: ApprovalItem) {
 // ---------------------------------------------------------------- Workflows (docs/AGENT_BUILDER.md)
 
 export type WorkflowMode = "single" | "sequential" | "parallel" | "router" | "supervisor";
-export type WorkflowStep = { id?: string; name: string; agent_id?: string | null; role?: string; instruction: string };
+export type StepScope = { connectors?: string[]; skills?: string[]; apis?: string[] };
+export type WorkflowStep = { id?: string; name: string; agent_id?: string | null; role?: string; instruction: string; scope?: StepScope };
+export type WorkflowNote = { text: string; at?: string; run_id?: string | null };
 export type WorkflowSchedule = { kind: "interval" | "daily" | "weekdays" | "weekly"; at?: string; weekday?: number; every_minutes?: number };
 export type WorkflowTrigger = { type: "manual" | "schedule" | "webhook"; schedule?: WorkflowSchedule };
 export type StepRecord = {
@@ -1140,6 +1142,8 @@ export type Workflow = {
   next_run_at: string | null;
   last_run_at: string | null;
   last_run?: WorkflowRun | null;
+  options?: { memory?: boolean };
+  notes?: WorkflowNote[];
 };
 export type WorkflowTemplate = {
   key: string;
@@ -1177,3 +1181,36 @@ export const workflowsApi = {
   runs: (id: string) => wfJson<{ runs: WorkflowRun[] }>(`/api/workflows/${id}/runs`).then((d) => d.runs),
   getRun: (runId: string) => wfJson<WorkflowRun>(`/api/workflows/runs/${runId}`),
 };
+
+// ---------------------------------------------------------------- API connections (docs/AGENT_BUILDER.md)
+
+export type ApiConnection = {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  base_url: string;
+  auth_header: string;
+  has_secret: boolean;
+  allowed_methods: string[];
+  agent_ids: string[];
+};
+export type ApiConnectionBody = Partial<Omit<ApiConnection, "id" | "slug" | "has_secret">> & { auth_value?: string };
+
+export const apiConnectionsApi = {
+  list: () => wfJson<{ connections: ApiConnection[]; methods: string[] }>("/api/api-connections"),
+  create: (body: ApiConnectionBody) => wfJson<ApiConnection>("/api/api-connections", { method: "POST", body: JSON.stringify(body) }),
+  update: (id: string, body: ApiConnectionBody) => wfJson<ApiConnection>(`/api/api-connections/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  remove: (id: string) => wfJson<{ ok: boolean }>(`/api/api-connections/${id}`, { method: "DELETE" }),
+  test: (id: string, path: string) =>
+    wfJson<{ ok: boolean; status?: number; content_type?: string; preview?: string; error?: string }>(`/api/api-connections/${id}/test`, {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+};
+
+export type ConnectorSummary = { id: string; name: string; slug: string; kind: string; enabled: boolean };
+export async function listConnectorSummaries(): Promise<ConnectorSummary[]> {
+  const d = await wfJson<{ connectors: ConnectorSummary[] }>("/api/connectors").catch(() => ({ connectors: [] as ConnectorSummary[] }));
+  return (d.connectors || []).filter((c) => c.slug !== "computer");
+}

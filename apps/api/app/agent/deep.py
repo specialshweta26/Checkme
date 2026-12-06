@@ -150,6 +150,7 @@ class RunContext:
     check_results: dict = field(default_factory=dict)  # last run_checks per repo (for the PR body)
     check_attempts: dict = field(default_factory=dict)
     toolkit_assignments: dict = field(default_factory=dict)
+    api_connections: dict = field(default_factory=dict)  # saved HTTP APIs this agent may call (app/api_connections)
     scratchpad: list = field(default_factory=list)  # this-chat checklist (scratchpad_*)
     active_skills: list = field(default_factory=list)  # skills routed to / loaded by this task
     task_key: str = ""  # isolates this task's skill state (app/skills/task_state.py)
@@ -3661,6 +3662,9 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         ),
     ]
     tools.extend(extra_harness_tools(ctx))
+    from app.api_connections import tool as api_tool
+
+    tools.extend(api_tool.tools(ctx))
     tools.extend(
         [
         StructuredTool.from_function(
@@ -5296,6 +5300,9 @@ async def _run_deep_agent(
     # Only this agent's own connectors (plus the shared computer and marketplace). A teammate's connector is used by
     # asking that teammate, who runs with its own (docs/GUARDRAILS.md "Roles").
     conns = filter_connectors(conns, getattr(workspace_agent, "id", None), [], assignments)
+    from app.workflows import scope as step_scope
+
+    conns = step_scope.filter_connectors(conns)  # a workflow step can be narrower than its agent (phase 3)
     mentions = dict(mentions or {})
     if teammate_depth:
         mentions["handoff"] = True
@@ -5320,6 +5327,14 @@ async def _run_deep_agent(
         job=job,
         toolkit_assignments=toolkits,
     )
+    if db is not None:
+        try:
+            from app.api_connections.service import for_agent as _apis_for
+
+            ctx.api_connections = await _apis_for(db, user, workspace_agent, step_scope.allowed("apis"))
+        except Exception:  # noqa: BLE001 - a turn without API connections still works
+            log.info("api connections not loaded", exc_info=True)
+            await db.rollback()
     from app.agent import cancel as _turn_run
 
     _run = _turn_run.current.get()
@@ -5361,7 +5376,7 @@ async def _run_deep_agent(
 
         _t = _time.monotonic()
         try:
-            all_skills = await list_skills(db, user, getattr(workspace_agent, "id", None))
+            all_skills = step_scope.filter_skills(await list_skills(db, user, getattr(workspace_agent, "id", None)))
         except Exception:  # noqa: BLE001
             log.info("skills: loading the skill index failed", exc_info=True)
             await db.rollback()

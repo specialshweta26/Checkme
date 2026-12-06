@@ -59,6 +59,46 @@ def _agent_ref(value) -> str | None:
         raise WorkflowError("A step names an unknown agent.") from exc
 
 
+OPTIONS = ("memory",)
+MAX_NOTES = 12
+
+
+def clean_scope(raw) -> dict:
+    """A step's narrower tools: {"connectors": [...], "skills": [...], "apis": [...]}; a missing key means all."""
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for key in ("connectors", "skills", "apis"):
+        value = raw.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, list):
+            raise WorkflowError(f"A step's {key} must be a list.")
+        out[key] = [str(v)[:80] for v in value if str(v).strip()][:50]
+    return out
+
+
+def clean_options(raw, current: dict | None = None) -> dict:
+    out = dict(current or {})
+    if not isinstance(raw, dict):
+        raise WorkflowError("Options must be an object.")
+    if "memory" in raw:
+        out["memory"] = bool(raw.get("memory"))
+    return out
+
+
+def clean_notes(raw) -> list[dict]:
+    if not isinstance(raw, list):
+        raise WorkflowError("Notes must be a list.")
+    now = datetime.now(timezone.utc).isoformat()
+    out = []
+    for item in raw[:MAX_NOTES]:
+        text = _text(item.get("text") if isinstance(item, dict) else item, 500)
+        if text:
+            out.append({"text": text, "at": (item.get("at") if isinstance(item, dict) else None) or now, "run_id": (item.get("run_id") if isinstance(item, dict) else None)})
+    return out
+
+
 def clean_step(raw: dict, index: int) -> dict:
     if not isinstance(raw, dict):
         raise WorkflowError("Each step must be an object.")
@@ -72,6 +112,7 @@ def clean_step(raw: dict, index: int) -> dict:
         "agent_id": _agent_ref(raw.get("agent_id")),
         "role": _text(raw.get("role"), 1000),
         "instruction": instruction,
+        **({"scope": clean_scope(raw.get("scope"))} if clean_scope(raw.get("scope")) else {}),
     }
 
 
@@ -212,6 +253,10 @@ def clean_workflow(body: dict, *, partial: bool = False, current: Workflow | Non
         out["trigger"] = clean_trigger(body.get("trigger"))
     if "enabled" in body:
         out["enabled"] = bool(body.get("enabled"))
+    if "options" in body:
+        out["options"] = clean_options(body.get("options"), dict(current.options or {}) if current is not None else {})
+    if "notes" in body:
+        out["notes"] = clean_notes(body.get("notes"))
     return out
 
 
@@ -264,6 +309,8 @@ def serialize(row: Workflow, tz: ZoneInfo | None = None, *, last_run: dict | Non
         "webhook_ready": bool(row.webhook_secret_hash),
         "template_key": row.template_key or "",
         "enabled": bool(row.enabled),
+        "options": dict(row.options or {}),
+        "notes": list(row.notes or []),
         "next_run_at": row.next_run_at.isoformat() if row.next_run_at else None,
         "last_run_at": row.last_run_at.isoformat() if row.last_run_at else None,
         "last_run": last_run,
@@ -315,7 +362,7 @@ async def create(db: AsyncSession, user: User, body: dict, *, template_key: str 
         raise WorkflowError(f"You can have at most {MAX_WORKFLOWS} workflows.")
     data = clean_workflow(body)
     await check_agents(db, user, data)
-    row = Workflow(user_id=user.id, template_key=template_key, enabled=True, description="", merge={})
+    row = Workflow(user_id=user.id, template_key=template_key, enabled=True, description="", merge={}, options={}, notes=[])
     apply(row, data, user)
     secret = None
     if (row.trigger or {}).get("type") == "webhook":
@@ -338,6 +385,7 @@ def template_body(key: str) -> dict:
         "steps": [{"id": f"s{i + 1}", **s} for i, s in enumerate(t["steps"])],
         "merge": t.get("merge") or {},
         "trigger": t.get("trigger") or {"type": "manual"},
+        "options": dict(t.get("options") or {}),
     }
 
 

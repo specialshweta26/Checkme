@@ -12,7 +12,7 @@ Step-by-step instructions for users are in [WORKFLOWS_GUIDE.md](WORKFLOWS_GUIDE.
 | --- | --- | --- |
 | **Single agent** | `WorkspaceAgent` (`app/agents`): name, instructions, focus, lessons, limits, its own browser. Runs through `run_deep_agent` (`app/agent/deep.py`). | Nothing structural. A single agent couldn't be packaged with a fixed task, input and trigger as one reusable unit. |
 | **Memory** | User-scoped memory shared by a user's agents (`recall_block`, `app/memory_engine`) and kept apart between users. | Nothing. Steps run as a real agent, so they recall and learn like a chat does. |
-| **Tools** | Per-agent connector and Composio toolkit assignments (`AgentConnector`, `AgentToolkit`), the MCP gateway, built-in Gmail and Outlook, and `web_search` / `web_fetch`. | **Plain HTTP APIs.** There is no saved "API connection" (base URL, auth header, allowed methods) that an agent can call with POST, PUT or PATCH. Planned for phase 3. |
+| **Tools** | Per-agent connector and Composio toolkit assignments (`AgentConnector`, `AgentToolkit`), the MCP gateway, built-in Gmail and Outlook, and `web_search` / `web_fetch`. | **Plain HTTP APIs** (a saved base URL, auth header and allowed methods) were missing. Added in phase 3 as API connections. |
 | **Skills** | Recorded and written skills per agent (`AgentSkill`, `app/skills`), shared through Teams. | Nothing. A step picks an agent and gets that agent's skills. Choosing named skills per step is planned for phase 3. |
 | **Multi-agent** | Group chats (`AgentGroup`), handoffs between agents with receipts (`app/handoffs`), delegated background jobs (`app/jobs`). These are all conversational and ad hoc. | **Defined teams.** There was no saved structure for a sequential pipeline, a parallel fan-out with a merge step, a supervisor or a router. |
 | **Triggers** | Routines (`ScheduledTask`, natural-language schedules), automations for webhooks, mail, meetings and page or inbox watches (`app/automations`). Each runs **one** agent with one instruction. | **Triggers for a multi-step workflow**, and a run history that shows each step's own input, output, timing and failure. |
@@ -103,6 +103,38 @@ Step-by-step instructions for users are in [WORKFLOWS_GUIDE.md](WORKFLOWS_GUIDE.
 The catalogue is in `apps/api/app/workflows/templates.py`. Templates only draft and report. Anything they send or
 change goes through approval.
 
+## API connections
+
+Profile → **API connections** (`/api/api-connections`, table `api_connections`) saves an HTTP API for agents:
+
+- **Fields:** name (its slug is what agents use), base URL, a description agents read to pick it, an auth header and
+  value (the value is encrypted with `app.security.encrypt` and never sent back to the browser), the allowed methods,
+  and which agents may use it (none ticked means every agent).
+- **Tool:** `http_request(connection, method, path, query, body, headers)` is added to an agent's tools when it has
+  at least one connection it may use. Auth is added by Lumio, never by the model.
+- **Safety:**
+  - Requests stay on the base URL's scheme, host, port and path. Full URLs, `..` segments and fragments are refused.
+  - Redirects are not followed.
+  - Every request resolves to a public address (`app/connectors/urlsafety.py`) and has a 30 s timeout. Responses are
+    cut at 1 MB.
+  - GET and HEAD run at once; their responses are third-party content (the turn becomes untrusted and the response is
+    checked for injected instructions).
+  - Any other method asks for approval with a card that shows the exact request, unless an unattended run may approve
+    its own action (no third-party content yet in the turn). The approval covers that exact request once.
+- **Test:** the page's *Test with GET* button calls one path, so the user can check the URL and auth.
+
+## Step tools and workflow memory
+
+- **Step scope:** `step.scope = {"connectors": [ids], "apis": [slugs], "skills": [ids]}`. A missing key means
+  everything the agent has; an empty list means none. The runner sets `app/workflows/scope.STEP_SCOPE` around the
+  step's agent turn and `run_deep_agent` filters connectors, API connections and skills with it. The shared computer
+  always stays.
+- **Memory:** `workflows.options.memory` turns it on and `workflows.notes` holds the notes. After a successful run a
+  small-model call rewrites the notes from the run's result (at most 12, 300 characters each). Steps get them in a
+  `<workflow_notes>` data block and, because the notes summarise earlier outputs, run with `untrusted_input`. The
+  user can forget a note, clear them or turn memory off in the editor. Competitor watch, KPI digest, Vendor
+  follow-ups and Content calendar start with memory on.
+
 ## Where the code is
 
 | Piece | Where |
@@ -113,7 +145,10 @@ change goes through approval.
 | Running a step as an agent, background runs, scheduler | `apps/api/app/workflows/runner.py` |
 | Routes | `apps/api/app/workflows/routes.py` |
 | Templates | `apps/api/app/workflows/templates.py` |
-| Tests | `apps/api/tests/test_workflows.py` |
+| Step scope | `apps/api/app/workflows/scope.py` |
+| API connections and `http_request` | `apps/api/app/api_connections/` (`service.py`, `tool.py`, `routes.py`) |
+| API connections page | `apps/web/app/api-connections/page.tsx` (Profile → API connections) |
+| Tests | `apps/api/tests/test_workflows.py`, `test_workflows_db.py`, `test_api_connections.py` |
 | Builder page | `apps/web/app/workflows/page.tsx` (Profile → Workflows) |
 
 ## Live test (6 December 2026, production)
@@ -141,11 +176,11 @@ Run history showed every step's status, time, output and a link to its conversat
    - `supervisor`: rounds of small-model planning hand tasks to workers (at most 6 per run, parallel within a
      round), then the supervisor's agent writes the final answer.
    - Both show their decisions in run history. Two new templates: Support request router and Research brief.
-3. **Building blocks per step.**
-   - Saved HTTP API connections: base URL, auth header kept in the vault, allowed methods and hosts, checked for SSRF
-     like `urlsafety`. They are exposed to agents as an `http_request` tool.
-   - Choose named skills and connectors per step, narrower than the agent's own.
-   - A memory scope per workflow: a workflow keeps notes between runs, such as "last competitor prices".
+3. **Done: building blocks per step.**
+   - Saved HTTP API connections (see *API connections* below), called by agents with the `http_request` tool.
+   - Each step can be narrowed to chosen connectors, API connections and skills (`step.scope`), below its agent's own.
+   - Workflow memory: with `options.memory` on, a finished run updates up to 12 short notes, and every step of the
+     next run sees them as data.
 4. **Conditions and data passing.**
    - Step conditions ("only if the previous step found overdue invoices").
    - Structured output (JSON schema) passed between steps.

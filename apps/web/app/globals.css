@@ -5282,3 +5282,13 @@ button.wf-card:hover { border-color: var(--line-strong); background: var(--lift)
   .wf-branches .wf-node { width: 100%; }
   .wf-run-dots { margin-left: 0; }
 }
+
+/* API connections and per-step tools (docs/AGENT_BUILDER.md phase 3) */
+.wf-checks { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+.wf-check { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-sm); }
+.api-test-path { flex: 1; min-width: 0; max-width: 360px; }
+.api-test-out { white-space: pre-wrap; word-break: break-word; margin: 0; }
+.wf-scope { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px dashed var(--line-strong); border-radius: var(--radius-xs); }
+.wf-scope-group { display: grid; gap: 4px; }
+.wf-notes { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.wf-notes li { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--space-2); padding: var(--space-2) var(--space-3); background: var(--lift); border-radius: var(--radius-xs); font-size: var(--text-sm); }
