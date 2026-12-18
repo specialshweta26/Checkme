@@ -134,6 +134,7 @@ async def lifespan(_app: FastAPI):
     from app.automations.triggers import start_meeting_triggers
     from app.automations.watches import start_watches
     from app.jobs.worker import start_job_worker
+    from app.meetings.bot import start_bot_scheduler
     from app.tasks.scheduler import start_scheduler
     from app.workflows.runner import start_workflow_scheduler
 
@@ -162,6 +163,7 @@ async def lifespan(_app: FastAPI):
             await start_inbox_worker(),
             await start_mail_push(),
             await start_meeting_triggers(),
+            await start_bot_scheduler(),
             await start_watches(),
             await start_memory_worker(),
             await start_memory_learner(),

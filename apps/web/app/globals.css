@@ -5098,6 +5098,8 @@ button.routine-tile:hover { border-color: var(--line-strong); }
 .meet-source input { margin-top: 2px; }
 .meet-consent { display: flex; gap: var(--space-2); align-items: flex-start; font-size: var(--text-sm); }
 .meet-start-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.meet-row:has(.meet-bot-consent) { flex-wrap: wrap; }
+.meet-bot-consent { flex-basis: 100%; display: grid; gap: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--line); }
 .meet-live, .meet-notes { display: grid; gap: var(--space-4); }
 .meet-live-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
 .meet-live-title { flex: 1; min-width: 200px; display: grid; gap: 2px; }

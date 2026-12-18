@@ -1356,13 +1356,14 @@ class Meeting(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     title: Mapped[str] = mapped_column(String(300), default="")
-    source: Mapped[str] = mapped_column(String(20), default="mic")  # mic | tab | desktop
+    source: Mapped[str] = mapped_column(String(20), default="mic")  # mic | tab | desktop | bot
     status: Mapped[str] = mapped_column(String(20), default="recording")  # planned | recording | done
     event: Mapped[dict] = mapped_column(JSONB, default=dict)  # the calendar event it was prepared from
     brief: Mapped[str] = mapped_column(Text, default="")
     transcript: Mapped[list] = mapped_column(JSONB, default=list)  # [{seq, at, text}]
     questions: Mapped[list] = mapped_column(JSONB, default=list)  # [{q, a, at, spoken}]
     notes: Mapped[dict] = mapped_column(JSONB, default=dict)
+    bot: Mapped[dict] = mapped_column(JSONB, default=dict)  # the meeting bot, if one was sent (app/meetings/bot.py)
     seconds: Mapped[float] = mapped_column(Float, default=0.0)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
