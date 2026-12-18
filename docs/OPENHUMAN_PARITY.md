@@ -1,0 +1,282 @@
+# OpenHuman parity: gap analysis and plan
+
+[OpenHuman](https://github.com/samcarrington/openhuman) is an open-source desktop agent written in Rust. It is
+licensed GPL, so **Checkme re-implements its ideas in its own code and copies none of it**. This doc covers:
+
+- what OpenHuman does well (read at v0.63.7: `src/openhuman/{subconscious,flows,agent,memory,channels,meet,media,tools}`,
+  `gitbooks/features/*`, `docs/`);
+- what Checkme already has;
+- the gap, and a plan phase by phase.
+
+**Out of scope:**
+- OpenHuman's crypto agent economy (tiny.place, x402 USDC payments, wallet).
+- The Memory Tree / Obsidian vault. Memoryx is replacing that area (`app/org_knowledge`, branch
+  `feat/memoryx-org-knowledge`).
+
+**Rules for every phase:**
+- Tests, then PR, CI, merge, Render deploy, and a live check on production.
+- Fixes are generic: nothing is special-cased for one site, tenant or prompt.
+- Paid providers (image/video generation, the meeting bot) wait for the user's choice of provider.
+
+## Summary
+
+| # | Group | OpenHuman | Checkme today | Gap | Session |
+|---|---|---|---|---|---|
+| 1 | Background loop and goals | Subconscious tick, long-term goals, a goal per thread with a token budget, a task board per thread, morning briefing | Today board (`app/today`), routines, watches, the jobs runner, approvals | No user goals, no thread goal or budget, no per-chat board, no loop over "what changed", no morning briefing | Own session |
+| 2 | Tool-output compression and pre-turn context | TokenJuice: compresses by content type, keeps the original (CCR), meters savings; SuperContext scout on the first turn | `compact_payload` (JSON outline over 12k chars), `inspect_result`, `context_trim` (old pages), memory recall every turn | No per-type compressors (HTML, logs, search, code, JSON tables), no savings meter, no first-turn scout over files and connectors | This session |
+| 3 | Workflows | tinyflows: 15 node kinds, durable checkpoints, resume after approval or restart, a canvas, app-event triggers, `propose_workflow` with a save card | 5 modes, conditions, loops, retries, approvals before a run, webhook/schedule/mail/meeting/page triggers, workflows by chat | A run interrupted by a restart fails after 2 h; no resume from an approval; agent steps only; no canvas; no Composio triggers; the chat agent saves workflows directly, with no proposal card | Own session |
+| 4 | Split brain | A reflex agent triages and briefs the deep core; workers return a `question` or an `Incomplete` root cause, never silence | `fast_path` picks a plan kind; teammates and handoffs; staff jobs | Triage doesn't hand a brief; a stuck worker can end silent or as a generic failure | Own session |
+| 5 | Messaging channels | 17 platforms behind one send/listen contract; native email (IMAP IDLE + SMTP) | WhatsApp (Twilio or Meta) in `app/channels` | Slack, Telegram, Discord, Teams, Signal, native email | Own session |
+| 6 | Image and video generation | `media_generation` tools via a backend provider; cost per request | None | Everything; needs a paid provider | Own session (asks first) |
+| 7 | Meeting bot | Backend browser bot joins Meet (Recall.ai calendar option); in-call wake phrase | No-bot meeting assistant, phases 1-3 built (`docs/MEETINGS.md`) | Phase 5: a bot for Meet, Zoom, Teams, Webex; paid | Same session as 6 (asks first) |
+
+## 1. Background loop and goals
+
+### What OpenHuman does
+- **Subconscious tick** (`subconscious/heartbeat`, `executor.rs`, `decision_log.rs`):
+  - Every 5 minutes or more, it loads due tasks and builds a situation report from memory and the workspace.
+  - A cheap model decides **skip / act / escalate** for each task.
+  - A read-only task that wants to write raises an approval card. "Go ahead" re-runs it with write access.
+  - If a tick fails, the "last seen" mark doesn't move, so the next tick covers the same window. Ticks never stack:
+    a new tick cancels the one still running.
+- **Long-term goals:**
+  - About 8 items, each with a stable id.
+  - The agent reads them and has add/edit tools.
+  - A `reflect` pass adds goals the user has clearly started and retires dropped ones, with minimal changes.
+- **Thread goal:**
+  - One per conversation, with an objective and status `active | paused | budget_limited | complete`, plus an
+    optional token budget.
+  - Opt-in idle continuation: one extra turn after a quiet period, which can't loop.
+- **Task board per thread:**
+  - Card statuses: todo, in_progress, awaiting_approval, ready, blocked, done, rejected.
+  - Each card can carry a plan, acceptance criteria, an assignee, an approval mode, notes and evidence.
+  - The agent and the user edit the same board. Deleting cards is off by default.
+- **Morning briefing:**
+  - Greets the user at their real local hour.
+  - Four buckets: Highlights, Action items, Mentions, FYI.
+  - Never invents anything. A quiet day gets one line.
+
+### What Checkme has to build on
+- `app/today/board.py`: needs-you, working, finished and routines.
+- `memory_engine/routines.py`, automations and watches.
+- The jobs runner, approvals queue and per-agent budgets.
+- LangChain's `TodoListMiddleware`. This is the model's scratch list, not a shared board.
+
+### Plan
+1. **Goals.**
+   - Store: a `goals` table (user_id, short id, text, status, source=user|agent, timestamps), with at most 12
+     active.
+   - API and Today panel to list, add, edit and retire goals.
+   - Agent tools `goals_list` / `goals_add` / `goals_update`.
+   - Active goals go into the per-turn context, about 500 tokens at most.
+2. **Thread goal and budget.**
+   - `chat_sessions.goal` as JSON: objective, status, budget, used.
+   - Tokens are metered from the existing `meter.py`. A turn over budget stops substantive work and asks the user to
+     raise it.
+   - Agent tools `goal_set` / `goal_get` / `goal_complete`.
+3. **Task board per conversation.**
+   - A `board_cards` table keyed by session, using the statuses above.
+   - Tools `todo_list` / `todo_add` / `todo_update`, with no delete tool.
+   - A side panel in chat.
+4. **Background loop.**
+   - A tick per user every 15 minutes or more, running in the existing scheduler. It collects what changed since
+     the last mark: new inbox items, finished or failed jobs, watch hits, calendar in the next 24 h, goals.
+   - A small model decides skip / note / escalate for each goal.
+   - Escalate opens an approval card or a read-only job. The loop itself never sends anything.
+   - The mark moves only when a tick succeeds.
+5. **Morning briefing.**
+   - Once a day at the user's local 07:30, on by default but switchable, using the four buckets.
+   - Shown on Today and optionally delivered through the user's default channel (WhatsApp today).
+6. **Goal reflect.** A weekly or on-demand pass that proposes goal changes. They are shown for one-click accept and
+   not applied silently.
+
+## 2. Tool-output compression and pre-turn context (this session)
+
+### What OpenHuman does
+- **TokenJuice compression pipeline:**
+  1. A size gate (2 KB).
+  2. Detect the kind: JSON, diff, HTML, search, code, log or plain text. An explicit hint wins, then MIME, then a
+     per-tool prior, then cheap heuristics.
+  3. Run one compressor per kind. If the output doesn't shrink, pass the original through.
+  4. Store the original when the compression is lossy and big enough.
+  5. Append a marker with a retrieval token, plus a read-only `retrieve` tool (full text or a line range).
+- **Savings meter:** tokens and dollars saved, by model and by compressor.
+- **What each compressor keeps:**
+  - JSON: arrays of objects become a table. Over about 40 rows it keeps the head, the tail, error rows and outliers.
+  - Logs: errors, warnings, stack traces and summaries.
+  - Search: hits grouped by file and ranked, with `[+N more]`.
+  - Code: signatures and imports, with long bodies collapsed.
+  - HTML: readable text.
+  - Diff: changed lines only.
+- **SuperContext:**
+  - On the first turn of a new thread, a read-only scout on a cheap model reads memory, files and integrations.
+  - It returns a bounded `[context_bundle]…[/context_bundle]`, which is validated and prepended to the message.
+  - If the bundle is missing or malformed, the turn starts cold rather than broken.
+
+### What Checkme has
+- `deep.compact_payload` turns any result over `MAX_TOOL_CHARS` into an outline plus a `result_id`. `inspect_result`
+  and `aggregate_result` reread the stored result.
+- `context_trim` shrinks old page results before each model call.
+- `load_memory` recalls memory on every turn, within an 8 s limit.
+
+### Gap
+- Text that is not JSON (HTML, logs, search hits, code, long prose) is either passed whole or cut. It is never
+  compressed by type.
+- Nothing is measured, so the savings can't be shown.
+- A new chat knows memory but not the user's recent files, connected apps, open jobs or board.
+
+### Plan
+- **2a Compression middleware** (`app/agent/compress/`):
+  - A LangChain `wrap_tool_call` middleware runs on every tool result before the model sees it. It detects the
+    kind, picks a compressor, and passes the original through when nothing shrinks.
+  - Tools whose results the agent must see whole are skipped, such as `inspect_result` and connector data that the
+    existing outline already handles.
+  - Lossy results keep the original in the turn's result store, so `inspect_result` gets a new `text`/`lines`
+    access path and no second retrieval tool is needed.
+  - Tokens and estimated cost saved are recorded per turn in the run trace (`ctx.call_timings` / run store), and per
+    user per day in a small `compression_stats` table. An admin endpoint and the run trace show them.
+  - Off switch: `TOOL_COMPRESSION=false`.
+- **2b First-turn scout** (`app/agent/scout.py`):
+  - On the first turn of a new chat, a read-only pass gathers four sources in parallel, each with its own time limit:
+    - memory recall (already loaded);
+    - the user's recent files and attachments matching the message;
+    - connected apps (names and what each can do);
+    - open jobs, approvals and Today items relevant to the message.
+  - If the gathered context is large, a small model condenses it into a bundle of 1,500 tokens at most, inside
+    `[context_bundle]` tags.
+  - Only a well-formed bundle is injected, as data in the turn context. On any error or timeout the turn goes ahead
+    without it.
+  - Switch: `FIRST_TURN_SCOUT=true` by default. Skipped for fast-path quick answers, jobs and teammates.
+
+## 3. Workflows
+
+### What OpenHuman does
+- **15 node kinds:** trigger, agent, tool_call, http_request, code (JavaScript/Python), condition, switch, transform,
+  split_out, merge, output_parser, sub_workflow, memory, dedup, loop.
+- **Durable checkpoints:**
+  - A run pauses at an approval gate or a restart and resumes exactly where it stopped (`flows_resume`).
+  - A per-flow lock stops a schedule burst from running the same flow twice at once.
+- **Canvas:** nodes and edges, plus a run inspector that polls every 2 s.
+- **App-event triggers:** toolkit + trigger slug from the integration provider, for example a new Gmail thread or a
+  Linear ticket.
+- **Proposals:**
+  - `propose_workflow` only validates and describes a graph. It never saves one.
+  - The only way to create a workflow is the user clicking **Save & enable** on the card.
+- **Trust:** the trigger payload stays untrusted. It can fill arguments but never add actions.
+
+### What Checkme has
+- Modes: single, sequential, parallel, router and supervisor.
+- Step features: conditions, JSON output, for_each, retries, step scope, workflow memory, approval before a run,
+  delivery.
+- Triggers: webhook, schedule, mail, meeting and page.
+- Workflows by chat (`workflows/chat_tools.py`), which saves the workflow directly.
+
+### Gap and plan
+1. **Resumable runs:**
+   - Each step record is already saved after it ends. A restart re-queues runs that were `running` and continues
+     from the first step that isn't done, instead of failing them after 2 h.
+   - A step waiting for approval parks the run as `waiting_approval`. Approving resumes it.
+   - A lock per workflow stops two scheduled runs from overlapping.
+2. **New step types**, none of which call an agent:
+   - `code`: a small sandboxed Python expression or function over `input` and `steps`, with time and memory limits
+     and no imports or I/O.
+   - `transform`: a JSON path pick/rename/template.
+   - `dedup`: drops items seen in earlier runs, keyed by a field, stored per workflow.
+   - `sub_workflow`: runs another of the user's workflows with this step's input, up to depth 3.
+   - `merge`: joins earlier outputs as concat, object or zip.
+3. **Canvas:** a read-and-arrange graph view in the editor showing the trigger, steps, mode edges, branches and
+   loops, with run status on each node. Editing stays in the existing form. Positions are saved in
+   `options.layout`.
+4. **Composio triggers:**
+   - A `trigger.kind = "app_event"` with toolkit + trigger slug (for example `SLACK_RECEIVE_MESSAGE`,
+     `GITHUB_ISSUE_ADDED_EVENT`, `STRIPE_CHARGE_SUCCEEDED_TRIGGER`), subscribed through Composio.
+   - Events arrive on a signed webhook. The payload is untrusted input.
+5. **Proposal card:**
+   - The chat tool creates a draft (`status=proposed`, not enabled, no triggers armed) and shows a card with the
+     steps in plain words.
+   - **Save & enable** on the card is the only path to an enabled workflow.
+
+## 4. Split brain
+
+### What OpenHuman does
+- A reflex agent answers in seconds or hands the deep core a brief: what is wanted, never how to do it.
+- The core works in bounded supersteps with parallel workers.
+- A no-progress circuit breaker stops loops.
+- A stuck child returns a `question`, which pauses until the user answers and then resumes, or an `Incomplete`
+  root-cause summary. It never returns silence.
+- Long sessions are kept bounded by 20:1 history compression.
+
+### Plan
+1. **Triage:**
+   - Inbound channel messages, webhooks and mail triggers first go to a small-model triage step. It returns one of
+     three outcomes:
+     - `reply`, a short answer;
+     - `brief`, with goal, constraints, known facts and what done looks like;
+     - `ignore`.
+   - A `brief` starts the deep agent with the brief as its task, instead of the raw message.
+2. **Worker contract:**
+   - Teammate, staff and supervisor workers end in one of three states:
+     - `done`, with a result;
+     - `question`, which parks the job as `waiting_input` and resumes when the user answers;
+     - `incomplete`, with a root cause, what was tried and the next step.
+   - A no-progress breaker trips after N tool calls with no new information. A run that times out or crashes writes
+     an `incomplete` report.
+3. **History compression** for long channel threads: a rolling summary every K turns.
+
+## 5. Messaging channels
+
+### What OpenHuman does
+- One send/listen contract, so the agent loop has no code per platform.
+- Capabilities are declared per channel: typing, drafts, threads, reactions.
+- A default channel receives proactive sends.
+- Native email: IMAP IDLE (refreshed every 29 minutes), SMTP with attachments, and an `allowed_senders` allowlist.
+
+### Plan
+- Generalise `app/channels/provider.py` (WhatsApp only today) into a provider registry: `send`, `parse_inbound`,
+  `verify`, and declared capabilities.
+- A default-channel setting is used by the briefing, watches and workflow delivery.
+- Order, from easiest and most asked for:
+  1. Telegram (Bot API webhook).
+  2. Slack (Events API + bot token; Composio OAuth is already there for acting in Slack).
+  3. Discord (interactions webhook + bot).
+  4. Native email (IMAP IDLE worker + SMTP, allowlist required, empty means deny-all).
+  5. Microsoft Teams (Bot Framework).
+  6. Signal (signal-cli REST, only where the user runs it themselves).
+- Each channel links to a user the same way WhatsApp does: a link code, stored sender ids, and webhook signature
+  checks.
+
+## 6. Image and video generation (paid; ask first)
+
+### What OpenHuman does
+- Tools submit a request to a provider, poll until it finishes, download the signed URL and persist it.
+- The cost per request is recorded.
+
+### Plan
+- `generate_image` / `generate_video` tools behind a provider interface.
+- Results are saved as attachments and shown inline.
+- Each call is metered against the agent budget and needs approval above a set cost.
+- Candidate providers, with the user to choose: OpenAI Images, Google Imagen/Veo, fal.ai, Replicate, Runway.
+- Nothing is built against a paid API until the user has chosen.
+
+## 7. Meeting bot (paid; ask first)
+
+### What OpenHuman does
+- A backend headless browser joins Meet as a guest and captures captions.
+- In-call wake phrase → orchestrator → speech.
+- A calendar watcher auto-joins meetings.
+
+### Plan (MEETINGS.md phase 5)
+- A bot provider interface. Candidates: Recall.ai (Meet, Zoom, Teams, Webex), MeetingBaaS, or self-hosted.
+- The bot's transcript feeds the existing meeting assistant: transcript, questions, notes, action items.
+- Calendar opt-in per meeting. Not built until the user chooses a provider and approves the cost.
+
+## Status
+
+| Phase | State | PR |
+|---|---|---|
+| Parity doc | This PR | |
+| 2a Compression | Planned | |
+| 2b First-turn scout | Planned | |
+| 3 Workflows | Planned | |
+| 1, 4, 5 | Planned | |
+| 6, 7 | Waiting for the user's choice of provider | |
