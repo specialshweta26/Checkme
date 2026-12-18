@@ -28,7 +28,7 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 | 4 | Split brain | A reflex agent triages and briefs the deep core; workers return a `question` or an `Incomplete` root cause, never silence | `fast_path` picks a plan kind; teammates and handoffs; staff jobs | Triage doesn't hand a brief; a stuck worker can end silent or as a generic failure | Own session |
 | 5 | Messaging channels | 17 platforms behind one send/listen contract; native email (IMAP IDLE + SMTP) | WhatsApp (Twilio or Meta) in `app/channels` | Slack, Telegram, Discord, Teams, Signal, native email | Own session |
 | 6 | Image and video generation | `media_generation` tools via a backend provider; cost per request | `generate_image` on OpenAI Images (BYOK, platform fallback), metered, approval above a cost (`docs/MEDIA.md`) | Video: no provider chosen | Own session |
-| 7 | Meeting bot | Backend browser bot joins Meet (Recall.ai calendar option); in-call wake phrase | No-bot meeting assistant, phases 1-3 built (`docs/MEETINGS.md`) | Phase 5: a bot for Meet, Zoom, Teams, Webex; paid | Same session as 6 (asks first) |
+| 7 | Meeting bot | Backend browser bot joins Meet (Recall.ai calendar option); in-call wake phrase | Self-hosted caption bot for Meet, Zoom, Teams, Webex in a per-bot E2B sandbox; calendar opt-in (`docs/MEETINGS.md` "Bot") | Auto-join rules, speaking in the call, audio capture without captions | Same session as 6 |
 
 ## 1. Background loop and goals
 
@@ -269,10 +269,16 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 - In-call wake phrase → orchestrator → speech.
 - A calendar watcher auto-joins meetings.
 
-### Plan (MEETINGS.md phase 5)
-- A bot provider interface. Candidates: Recall.ai (Meet, Zoom, Teams, Webex), MeetingBaaS, or self-hosted.
-- The bot's transcript feeds the existing meeting assistant: transcript, questions, notes, action items.
-- Calendar opt-in per meeting. Not built until the user chooses a provider and approves the cost.
+### Plan and status (MEETINGS.md phase 5)
+- Provider chosen by the user (December 2026): **self-hosted**, with one E2B Desktop sandbox per bot (the E2B account
+  Lumio already pays for; about $0.10 to $0.20 per bot-hour).
+- Built (`docs/MEETINGS.md` "Bot", `app/meetings/bot.py`, `app/meetings/meetbot.py`):
+  - A `BotProvider` interface, with `E2BBotRunner` as the provider.
+  - A guest bot for Meet, Zoom, Teams and Webex that reads the call's captions.
+  - Its lines feed the existing transcript, the "Lumio, …?" questions, and the notes and action items.
+  - Per-meeting opt-in from the calendar (**Send Lumio bot**, scheduled for later meetings), or sent to any link.
+  - A Stop button, and minutes metered.
+- Still to do: auto-join rules, speaking in the call, and audio capture for calls without captions.
 
 ## Status
 
@@ -283,6 +289,6 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 | 2b First-turn scout | Planned | |
 | 3 Workflows | Planned | |
 | 1, 4, 5 | Planned | |
-| 6 Images (OpenAI, BYOK + platform) | Built | (this PR) |
+| 6 Images (OpenAI, BYOK + platform) | Built, deployed | PR 336 |
 | 6 Video | No provider chosen | |
-| 7 Meeting bot (self-hosted) | In progress | |
+| 7 Meeting bot (self-hosted, E2B) | Built | (this PR) |

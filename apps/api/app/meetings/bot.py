@@ -1,0 +1,413 @@
+"""The meeting bot (docs/MEETINGS.md "Bot", phase 5): Lumio joins a Meet, Zoom, Teams or Webex call for the user and
+its captions become the meeting's transcript, so the questions, notes and action items work as for a recorded meeting.
+
+- ``BotProvider`` is the contract: ``start(spec)`` returns a handle, ``stop(handle)`` ends the bot. The provider the user
+  chose is self-hosted: ``E2BBotRunner`` starts one short-lived E2B Desktop sandbox per bot (never the user's own
+  computer), installs Chromium, uploads ``meetbot.py`` and runs it. Another service (Recall.ai, MeetingBaaS) would be
+  another class here; the routes, transcript and notes don't change.
+- The bot posts what it hears to ``POST /api/meetings/bot/ingest`` with a token signed for that one meeting.
+- State lives in ``meetings.bot`` (JSONB): {state, platform, join_url, handle, at, note, started_at, ended_at, minutes}.
+  States: scheduled → starting → joining → waiting_admission → in_call → ended | failed | stopped.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Protocol
+from urllib.parse import urlparse
+
+from app.config import get_settings
+
+log = logging.getLogger(__name__)
+
+TOKEN_KIND = "meetbot"
+LIVE = ("starting", "joining", "waiting_admission", "in_call")
+FINAL = ("ended", "failed", "stopped")
+BOT_STATES = ("scheduled", *LIVE, *FINAL)
+SCRIPT = Path(__file__).with_name("meetbot.py")
+REMOTE_DIR = "/home/user/meetbot"
+_HOSTS = {
+    "meet": re.compile(r"^meet\.google\.com$"),
+    "zoom": re.compile(r"(^|\.)zoom\.(us|com)$|(^|\.)zoomgov\.com$"),
+    "teams": re.compile(r"^teams\.(microsoft|live)\.com$|^teams\.cloud\.microsoft$"),
+    "webex": re.compile(r"(^|\.)webex\.com$"),
+}
+PLATFORM_NAMES = {"meet": "Google Meet", "zoom": "Zoom", "teams": "Microsoft Teams", "webex": "Webex"}
+
+
+class BotError(ValueError):
+    """Refused, with a message safe to show."""
+
+
+def platform_of(url: str) -> str:
+    """meet | zoom | teams | webex, or "" for a link the bot can't join."""
+    try:
+        parsed = urlparse(str(url or "").strip())
+    except ValueError:
+        return ""
+    if parsed.scheme != "https":
+        return ""
+    host = (parsed.hostname or "").lower()
+    return next((name for name, pattern in _HOSTS.items() if pattern.search(host)), "")
+
+
+def clean_join_url(url: str) -> tuple[str, str]:
+    text = str(url or "").strip()
+    if len(text) > 1000:
+        raise BotError("That link is too long.")
+    platform = platform_of(text)
+    if not platform:
+        raise BotError("The bot can join Google Meet, Zoom, Microsoft Teams and Webex links (https only).")
+    if platform == "meet" and not re.search(r"meet\.google\.com/[a-z]{3,4}-[a-z]{4}-[a-z]{3,4}|meet\.google\.com/lookup/", text, re.I):
+        raise BotError("That isn't a Google Meet meeting link (like https://meet.google.com/abc-defg-hij).")
+    return text, platform
+
+
+def bot_name(user: Any) -> str:
+    first = str(getattr(user, "name", "") or "").strip().split(" ")[0][:30]
+    return f"Lumio notetaker ({first})" if first else "Lumio notetaker"
+
+
+def ingest_token(meeting_id: Any, minutes: int) -> str:
+    from app.agent.confirm import sign_confirm
+
+    return sign_confirm(TOKEN_KIND, {"meeting": str(meeting_id)}, ttl=int(minutes) * 60 + 3 * 3600)
+
+
+def read_token(token: str) -> str:
+    """The meeting id a bot token was signed for, or ""."""
+    from app.agent.confirm import read_confirm
+
+    try:
+        data = read_confirm(str(token or ""))
+    except Exception:  # noqa: BLE001 - malformed
+        return ""
+    if not data or data.get("kind") != TOKEN_KIND:
+        return ""
+    return str((data.get("payload") or {}).get("meeting") or "")
+
+
+def ingest_url() -> str:
+    return f"{get_settings().public_web_url.rstrip('/')}/api/meetings/bot/ingest"
+
+
+def max_minutes() -> int:
+    return max(5, min(int(get_settings().meeting_bot_max_minutes or 120), 240))
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def public(bot: dict | None) -> dict | None:
+    """What the page sees: no handle."""
+    if not bot:
+        return None
+    out = {k: bot.get(k) for k in ("state", "platform", "join_url", "at", "note", "started_at", "ended_at", "minutes")}
+    out["platform_name"] = PLATFORM_NAMES.get(str(bot.get("platform") or ""), "")
+    return out
+
+
+def advance(bot: dict, status: str, note: str = "") -> dict:
+    """The bot's state after it reported ``status``. A finished bot stays finished; a stopped one too."""
+    bot = dict(bot or {})
+    current = bot.get("state")
+    if current in FINAL:
+        return bot
+    if status in BOT_STATES and status not in ("scheduled", "starting"):
+        bot["state"] = status
+    if note:
+        bot["note"] = str(note)[:300]
+    if status == "in_call" and not bot.get("in_call_at"):
+        bot["in_call_at"] = now_iso()
+    if bot.get("state") in FINAL:
+        bot["ended_at"] = now_iso()
+    return bot
+
+
+def bot_minutes(bot: dict) -> float:
+    try:
+        start = datetime.fromisoformat(str(bot.get("started_at")))
+        end = datetime.fromisoformat(str(bot.get("ended_at") or now_iso()))
+    except (TypeError, ValueError):
+        return 0.0
+    return round(max(0.0, (end - start).total_seconds() / 60), 1)
+
+
+def add_lines(transcript: list, lines: list) -> tuple[list, list[dict]]:
+    """Append caption lines as transcript segments ("Speaker: text"); returns (transcript, the new segments)."""
+    from app.meetings import service
+
+    out = list(transcript or [])
+    added: list[dict] = []
+    seq = max([int(s.get("seq") or 0) for s in out] or [-1]) + 1
+    for line in (lines or [])[:50]:
+        if not isinstance(line, dict):
+            continue
+        said = " ".join(str(line.get("text") or "").split())[:2000]
+        if not said:
+            continue
+        speaker = " ".join(str(line.get("speaker") or "").split())[:60]
+        text = f"{speaker}: {said}" if speaker and speaker != "Someone" else said
+        try:
+            at = max(0.0, min(float(line.get("at") or 0), 6 * 3600.0))
+        except (TypeError, ValueError):
+            at = 0.0
+        out = service.add_segment(out, seq, at, text)
+        added.append({"seq": seq, "at": round(at, 1), "text": text, "said": said})
+        seq += 1
+    return out, added
+
+
+# --- providers --------------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class BotSpec:
+    meeting_id: str
+    join_url: str
+    platform: str
+    name: str
+    ingest_url: str
+    token: str
+    max_minutes: int
+
+
+class BotProvider(Protocol):
+    name: str
+
+    async def start(self, spec: BotSpec) -> str: ...
+
+    async def stop(self, handle: str) -> None: ...
+
+
+INSTALL = (
+    "(python3 -c 'import playwright' 2>/dev/null || python3 -m pip install -q --user playwright "
+    "|| python3 -m pip install -q --user --break-system-packages playwright) "
+    "&& (python3 -m playwright install --with-deps chromium >/tmp/pw-install.log 2>&1 "
+    "|| python3 -m playwright install chromium >>/tmp/pw-install.log 2>&1)"
+)
+
+
+class E2BBotRunner:
+    """Self-hosted: one E2B Desktop sandbox per bot, killed when the bot ends (or when its timeout passes)."""
+
+    name = "e2b"
+
+    def _create(self, spec: BotSpec) -> Any:
+        from app.connectors import e2b_box
+
+        sdk = e2b_box._sdk()
+        s = get_settings()
+        kwargs: dict[str, Any] = {
+            "resolution": e2b_box.RESOLUTION,
+            "timeout": spec.max_minutes * 60 + 15 * 60,  # a backstop: the sandbox dies even if nobody stops it
+            "metadata": {"app": "checkme", "checkme_bot": spec.meeting_id},
+            "api_key": e2b_box._api_key(),
+        }
+        if (s.e2b_template or "").strip():
+            kwargs["template"] = s.e2b_template.strip()
+        return sdk.Sandbox.create(**kwargs)
+
+    def _launch(self, spec: BotSpec) -> str:
+        from app.connectors import e2b_box
+
+        sbx = self._create(spec)
+        try:
+            e2b_box._ensure_desktop(sbx)
+            res = sbx.commands.run(INSTALL, timeout=600)
+            if int(getattr(res, "exit_code", 0) or 0) != 0:
+                raise BotError("The bot's browser didn't install.")
+            sbx.files.write(f"{REMOTE_DIR}/meetbot.py", SCRIPT.read_text())
+            env = {
+                "DISPLAY": e2b_box.DISPLAY, "JOIN_URL": spec.join_url, "PLATFORM": spec.platform, "BOT_NAME": spec.name,
+                "INGEST_URL": spec.ingest_url, "TOKEN": spec.token, "MAX_SECONDS": str(spec.max_minutes * 60),
+                "ADMIT_WAIT_S": str(get_settings().meeting_bot_admit_wait_s),
+            }  # fmt: skip
+            sbx.commands.run(f"python3 {REMOTE_DIR}/meetbot.py > /tmp/meetbot.log 2>&1", background=True, envs=env, timeout=0)
+            return str(sbx.sandbox_id)
+        except Exception:
+            try:
+                sbx.kill()
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+
+    async def start(self, spec: BotSpec) -> str:
+        return await asyncio.to_thread(self._launch, spec)
+
+    def _kill(self, handle: str) -> None:
+        from app.connectors import e2b_box
+
+        sdk = e2b_box._sdk()
+        try:
+            sdk.Sandbox.kill(handle, api_key=e2b_box._api_key())
+        except Exception as exc:  # noqa: BLE001 - already gone
+            log.info("bot sandbox kill: %s", type(exc).__name__)
+
+    async def stop(self, handle: str) -> None:
+        if handle:
+            await asyncio.to_thread(self._kill, handle)
+
+
+_override: BotProvider | None = None
+
+
+def provider() -> BotProvider | None:
+    """The bot runner, or None when the server can't run bots (no E2B key)."""
+    if _override is not None:
+        return _override
+    if not (get_settings().e2b_api_key or "").strip():
+        return None
+    return E2BBotRunner()
+
+
+def use_provider(p: BotProvider | None) -> None:
+    """Tests swap in a fake runner."""
+    global _override
+    _override = p
+
+
+# --- lifecycle --------------------------------------------------------------------------------------------------------
+
+_tasks: set[asyncio.Task] = set()
+
+
+async def launch(meeting_id: Any) -> None:
+    """Start the bot for a meeting whose bot is "starting". Runs as a background task: installing the browser takes
+    a minute or two."""
+    from sqlalchemy import select
+
+    from app.db import SessionLocal
+    from app.models import Meeting, User
+
+    p = provider()
+    async with SessionLocal() as db:
+        m = (await db.execute(select(Meeting).where(Meeting.id == meeting_id))).scalar_one_or_none()
+        if m is None or (m.bot or {}).get("state") != "starting":
+            return
+        user = (await db.execute(select(User).where(User.id == m.user_id))).scalar_one_or_none()
+        bot = dict(m.bot)
+        spec = BotSpec(meeting_id=str(m.id), join_url=bot["join_url"], platform=bot["platform"], name=bot_name(user),
+                       ingest_url=ingest_url(), token=ingest_token(m.id, max_minutes()), max_minutes=max_minutes())  # fmt: skip
+    handle, note, state = "", "", "joining"
+    if p is None:
+        state, note = "failed", "Meeting bots aren't set up on this server."
+    else:
+        try:
+            handle = await p.start(spec)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("meeting bot start failed: %s", type(exc).__name__)
+            state, note = "failed", str(exc)[:200] if isinstance(exc, BotError) else "The bot couldn't start. Try again."
+    async with SessionLocal() as db:
+        m = (await db.execute(select(Meeting).where(Meeting.id == meeting_id).with_for_update())).scalar_one_or_none()
+        if m is None:
+            if handle and p is not None:
+                await p.stop(handle)
+            return
+        bot = dict(m.bot or {})
+        stopped = bot.get("state") in FINAL
+        bot["handle"] = handle
+        if not stopped:
+            if bot.get("state") == "starting":
+                bot["state"] = state
+            if note:
+                bot["note"] = note
+            if state == "failed":
+                bot["ended_at"] = now_iso()
+                if not m.transcript:
+                    m.status = "done"
+                    m.ended_at = datetime.now(timezone.utc)
+        m.bot = bot
+        await db.commit()
+    if stopped and handle and p is not None:
+        await p.stop(handle)  # the user stopped it while it was starting
+
+
+def launch_later(meeting_id: Any) -> None:
+    task = asyncio.create_task(launch(meeting_id), name=f"meeting-bot-{meeting_id}")
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+
+
+async def stop_handle(bot: dict) -> None:
+    p = provider()
+    if p is not None and bot.get("handle"):
+        try:
+            await p.stop(str(bot["handle"]))
+        except Exception as exc:  # noqa: BLE001
+            log.info("meeting bot stop: %s", type(exc).__name__)
+
+
+def meter_minutes(user_id: Any, bot: dict) -> float:
+    from app.agent import meter
+
+    minutes = bot_minutes(bot)
+    if minutes > 0:
+        meter.count("meetbot:minutes", minutes, user_id=user_id, feature="other")
+    return minutes
+
+
+async def due(db: Any, now: datetime | None = None) -> list:
+    """Scheduled bots whose meeting starts within the next two minutes."""
+    from sqlalchemy import select
+
+    from app.models import Meeting
+
+    now = now or datetime.now(timezone.utc)
+    rows = (await db.execute(select(Meeting).where(Meeting.bot["state"].astext == "scheduled"))).scalars().all()
+    out = []
+    for m in rows:
+        try:
+            at = datetime.fromisoformat(str((m.bot or {}).get("at")).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        if (at - now).total_seconds() <= 120:
+            out.append(m)
+    return out
+
+
+async def scheduler_tick() -> int:
+    """Start every due scheduled bot. Safe in several workers: the row is locked and its state checked again."""
+    from sqlalchemy import select
+
+    from app.db import SessionLocal
+    from app.models import Meeting
+
+    started = 0
+    async with SessionLocal() as db:
+        ids = [m.id for m in await due(db)]
+    for mid in ids:
+        async with SessionLocal() as db:
+            m = (await db.execute(select(Meeting).where(Meeting.id == mid).with_for_update(skip_locked=True))).scalar_one_or_none()
+            if m is None or (m.bot or {}).get("state") != "scheduled":
+                continue
+            m.bot = {**m.bot, "state": "starting", "started_at": now_iso()}
+            m.status = "recording"
+            m.started_at = m.started_at or datetime.now(timezone.utc)
+            await db.commit()
+        launch_later(mid)
+        started += 1
+    return started
+
+
+async def scheduler_loop(every: float = 30.0) -> None:
+    while True:
+        try:
+            await scheduler_tick()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.warning("meeting bot scheduler tick failed", exc_info=True)
+        await asyncio.sleep(every)
+
+
+async def start_bot_scheduler() -> asyncio.Task:
+    return asyncio.create_task(scheduler_loop(), name="meeting-bots")

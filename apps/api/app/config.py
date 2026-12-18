@@ -334,7 +334,11 @@ class Settings(BaseSettings):
     agent_finish_check: bool = True
     # Image generation (docs/MEDIA.md): the OpenAI Images model, and the price above which a call asks the user first.
     image_model: str = "gpt-image-1"
-    media_approval_usd: float = 0.10  # compare a finished turn with the request (one small-model call, two if work is left)
+    media_approval_usd: float = 0.10
+    # Meeting bot (docs/MEETINGS.md "Bot"): runs in its own E2B sandbox; the longest it stays, and how long it waits to
+    # be let in.
+    meeting_bot_max_minutes: int = 120
+    meeting_bot_admit_wait_s: int = 600  # compare a finished turn with the request (one small-model call, two if work is left)
 
     @model_validator(mode="after")
     def fill_oauth_from_environ(self):
