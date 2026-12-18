@@ -276,6 +276,9 @@ app.include_router(workflow_hook_router, prefix="/api")
 from app.api_connections.routes import router as api_connections_router  # noqa: E402
 
 app.include_router(api_connections_router, prefix="/api")
+from app.org_knowledge.routes import router as knowledge_router  # noqa: E402
+
+app.include_router(knowledge_router, prefix="/api")
 
 
 @app.get("/health")

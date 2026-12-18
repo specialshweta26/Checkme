@@ -5326,3 +5326,7 @@ button.wf-card:hover { border-color: var(--line-strong); background: var(--lift)
 .wf-page { grid-template-columns: minmax(0, 1fr); }
 .wf-page > * { min-width: 0; }
 .wf-page .routines-hero-actions { flex-wrap: wrap; }
+
+/* Knowledge bases (app/knowledge) */
+.kb-results { display: grid; gap: 8px; margin-top: 8px; font-size: 14px; overflow-wrap: anywhere; }
+.kb-results p { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--surface-2, rgba(127,127,127,.08)); }
