@@ -30,6 +30,7 @@ FEATURES = ("chat", "inbox", "memory", "jobs", "other")
 BACKGROUND = ("inbox", "memory")
 FLUSH_EVERY_S = 10
 BUDGET_CACHE_S = 60
+MEDIA_KIND = "media:usd"  # dollars spent on generated media (app/media/tools.py); "media:usd:own" = the user's own key
 
 # (user_id, day, feature, model) -> [calls, input, cached, output, units]
 _pending: dict[tuple, list[float]] = defaultdict(lambda: [0, 0, 0, 0, 0.0])
@@ -197,7 +198,13 @@ async def agent_usage(db, agent_id, since: date) -> dict:
             for i, v in enumerate(vals):
                 row[i] += v
     cost, tokens, unpriced, today_cost, today_tokens = 0.0, 0, False, 0.0, 0
-    for (day, model), (_calls, inp, cached, outp, _units) in merged.items():
+    for (day, model), (_calls, inp, cached, outp, units) in merged.items():
+        if model.startswith(MEDIA_KIND):
+            # Generated images and videos (app/media): units are dollars, whoever's key paid.
+            cost += float(units or 0)
+            if day == _today():
+                today_cost += float(units or 0)
+            continue
         if ":" in model or model == "search":
             continue
         tokens += int(inp) + int(outp)
@@ -261,7 +268,8 @@ async def usage_rows(db, user_id, since: date) -> list[dict]:
     for (day, feature, model), (calls, inp, cached, outp, units) in sorted(merged.items()):
         out.append({"day": day.isoformat(), "feature": feature, "model": model, "calls": int(calls), "input": int(inp),
                     "cached": int(cached), "output": int(outp), "units": round(float(units), 2),
-                    "cost_usd": None if ":" in model or model == "search" else cost_of(model, int(inp), int(cached), int(outp))})
+                    "cost_usd": round(float(units), 4) if model.startswith(MEDIA_KIND) else
+                    None if ":" in model or model == "search" else cost_of(model, int(inp), int(cached), int(outp))})
     return out
 
 
@@ -343,10 +351,13 @@ def cap_exempt(email: str) -> bool:
 
 async def day_spend(db, user_id) -> dict:
     """Today's model use for this user across every feature: cost (when priced) and tokens."""
-    rows = [r for r in await usage_rows(db, user_id, _today()) if ":" not in r["model"] and r["model"] != "search"]
+    every = await usage_rows(db, user_id, _today())
+    rows = [r for r in every if ":" not in r["model"] and r["model"] != "search"]
+    # Media Lumio paid for (not media on the user's own key) counts toward the cap; units are dollars.
+    media = sum(r["cost_usd"] or 0 for r in every if r["model"] == MEDIA_KIND)
     usd_limit, token_limit = user_cap()
     return {
-        "cost_usd": round(sum(r["cost_usd"] or 0 for r in rows), 4),
+        "cost_usd": round(sum(r["cost_usd"] or 0 for r in rows) + media, 4),
         "tokens": sum(r["input"] + r["output"] for r in rows),
         "limit_usd": usd_limit or None,
         "limit_tokens": token_limit or None,

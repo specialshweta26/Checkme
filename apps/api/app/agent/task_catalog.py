@@ -88,8 +88,8 @@ CATALOG: list[dict[str, Any]] = [
     {
         "name": "generate_image",
         "kind": "media",
-        "blurb": "Generate an image from a prompt.",
-        "args": {"prompt": "what to draw", "size": "1024x1024 | 1024x1792 | 1792x1024"},
+        "blurb": "Generate an image from a prompt and attach it to the chat.",
+        "args": {"prompt": "what to draw", "size": "1024x1024 | 1024x1536 | 1536x1024", "quality": "low | medium | high"},
     },
     {
         "name": "generate_video",
@@ -128,7 +128,7 @@ def load(name: str) -> dict:
 
 async def execute(ctx, name: str, args: dict | None = None) -> Any:
     from app.agent.deep import run_staff, start_coding_job
-    from app.agent.web_tools import generate_image, generate_video
+    from app.media.tools import generate_image, generate_video
 
     key = (name or "").strip()
     payload = dict(args or {})
@@ -136,9 +136,10 @@ async def execute(ctx, name: str, args: dict | None = None) -> Any:
     if row.get("error"):
         return row
     if key == "generate_image":
-        return await generate_image(str(payload.get("prompt") or ""), str(payload.get("size") or "1024x1024"))
+        return await generate_image(ctx, str(payload.get("prompt") or ""), str(payload.get("size") or "1024x1024"),
+                                    str(payload.get("quality") or "medium"))
     if key == "generate_video":
-        return generate_video(str(payload.get("prompt") or ""))
+        return await generate_video(ctx, str(payload.get("prompt") or ""))
     if key == "start_coding_job":
         from app.agent.coding import is_coding_agent
 

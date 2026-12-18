@@ -274,12 +274,14 @@ class PlotInput(BaseModel):
 
 
 class ImageInput(BaseModel):
-    prompt: str = Field(description="What to draw.")
-    size: str = Field(default="1024x1024", description="1024x1024, 1024x1792, or 1792x1024.")
+    prompt: str = Field(description="What to draw, in detail: subject, style, composition, colors, any text to show.")
+    size: str = Field(default="1024x1024", description="1024x1024 (square), 1024x1536 (portrait) or 1536x1024 (landscape).")
+    quality: str = Field(default="medium", description="low (drafts), medium (default) or high (costs about 4x; asks the user first).")
 
 
 class VideoInput(BaseModel):
     prompt: str = Field(default="", description="What to generate.")
+    seconds: int = Field(default=5, description="Length in seconds.")
 
 
 class RememberInput(BaseModel):
@@ -796,15 +798,19 @@ def extra_harness_tools(ctx) -> list[StructuredTool]:
         ctx.used_tools.append("render_plot")
         return _dumps(await computer.render_plot(ctx, title, labels, values, chart_type, series_name))
 
-    async def generate_image(prompt: str, size: str = "1024x1024") -> str:
-        """Generate an image from a prompt. Returns a URL. Do not use this for charts of real data — call render_plot."""
-        ctx.used_tools.append("generate_image")
-        return _dumps(await web_tools.generate_image(prompt, size))
+    async def generate_image(prompt: str, size: str = "1024x1024", quality: str = "medium") -> str:
+        """Generate an image from a prompt and attach it to this chat, where it shows inline. Costs money per image (paid with the user's own OpenAI key if they added one); costly calls ask the user first. Not for charts of real data — call render_plot."""
+        from app.media.tools import generate_image as make_image
 
-    async def generate_video(prompt: str = "") -> str:
-        """Generate a video. Returns not-configured until a video provider is connected."""
+        ctx.used_tools.append("generate_image")
+        return _dumps(await make_image(ctx, prompt, size, quality))
+
+    async def generate_video(prompt: str = "", seconds: int = 5) -> str:
+        """Generate a video. Returns not-configured until a video provider is chosen."""
+        from app.media.tools import generate_video as make_video
+
         ctx.used_tools.append("generate_video")
-        return _dumps(web_tools.generate_video(prompt))
+        return _dumps(await make_video(ctx, prompt, seconds))
 
     async def remember(text: str, label: str = "", shared: bool = False) -> str:
         """Save a lasting fact or preference about the user. All of the user's agents read it. Use label prefs|people|voice|work for standing notes, coding for this agent's own coding notes. Only call when the user asked to remember, or the fact is clearly a preference."""
