@@ -683,6 +683,30 @@ async def _last_stopped_job(db: AsyncSession, user_id, session_id, agent_id) -> 
     return row if row is not None and row.status == "cancelled" else None
 
 
+async def _triage(
+    db: AsyncSession, user: User, link: ChannelLink, sess: ChatSession, agent: WorkspaceAgent, text: str,
+    history: list[dict], request_id: str,
+) -> tuple[str, str, dict | None]:
+    """Fast triage of a new message (app/agent/triage.py). Returns (outcome, task, triage meta): an outcome when
+    triage answered or skipped it, else the deep agent's task (the brief, or the raw text)."""
+    from app.agent import triage as inbound
+
+    t = await inbound.triage(text, source=inbound.CHANNEL, history=history, db=db, user=user, agent=agent)
+    if t.kind == inbound.REPLY:
+        db.add(
+            ChatMessage(
+                session_id=sess.id, user_id=user.id, role="assistant", content=t.reply,
+                meta={"request_id": request_id, "channel": CHANNEL, "triage": t.as_meta(), "agent_id": str(agent.id), "agent_name": agent.name},
+                request_id=request_id,
+            )
+        )
+        await reply(link, t.reply)
+        return "triage_reply", "", None
+    if t.kind == inbound.IGNORE:
+        return "triage_ignore", "", None
+    return "", inbound.brief_task(t, text, source=inbound.CHANNEL), t.as_meta()
+
+
 async def route_message(
     db: AsyncSession,
     user: User,
@@ -738,6 +762,7 @@ async def route_message(
     job = None
     ack = ""
     outcome = "job_new"
+    triage_meta: dict | None = None
     if latest is not None and latest.status == "waiting_approval":
         word = text.strip().lower()
         pending = list((latest.meta or {}).get("pending") or [])
@@ -763,7 +788,13 @@ async def route_message(
             history = await _recent_history(db, sess)
             history = history[:-1] if history and history[-1].get("role") == "user" else history
         prompt = f"{CHANNEL_NOTE}\n\n{text}"
-        if text.strip().lower().rstrip(".! ") in CONTINUE_WORDS:
+        resuming = text.strip().lower().rstrip(".! ") in CONTINUE_WORDS
+        if not uploads and not resuming:
+            done, task, triage_meta = await _triage(db, user, link, sess, agent, text, history, request_id)
+            if done:
+                return done
+            prompt = f"{CHANNEL_NOTE}\n\n{task}"
+        if resuming:
             stopped = await _last_stopped_job(db, user.id, sess.id, agent.id)
             if stopped is not None:
                 from app.agent.cancel import resume_prompt
@@ -782,6 +813,10 @@ async def route_message(
         ack = f"👍 On it — **{speaker}** is working on that." if channel["show_name"] else "👍 On it."
     meta = dict(job.meta or {})
     meta["channel"] = channel
+    if triage_meta:
+        meta["triage"] = triage_meta
+        if triage_meta.get("brief"):
+            db.add(jobs.event(job, "step", f"Triage: brief — {triage_meta['brief']['goal']}"[:300], {"step": "triage"}))
     job.meta = meta
     await db.flush()
     info = jobs.serialize_job(job)

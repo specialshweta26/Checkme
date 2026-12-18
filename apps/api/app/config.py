@@ -304,6 +304,9 @@ class Settings(BaseSettings):
     whatsapp_template_lang: str = "en"
     whatsapp_graph_version: str = "v21.0"
     whatsapp_rate_limit_per_minute: int = 20
+    # Inbound triage (docs/OPENHUMAN_PARITY.md group 4): a small model answers, briefs or skips channel messages and
+    # automation events before the deep agent runs. Off = every message goes to the deep agent as raw text.
+    inbound_triage: bool = True
     # Which WhatsApp provider runs the channel: "twilio" or "meta". Empty picks twilio when TWILIO_ACCOUNT_SID is
     # set, else meta. One shared business number serves every user; numbers are linked to accounts by code.
     whatsapp_provider: str = ""

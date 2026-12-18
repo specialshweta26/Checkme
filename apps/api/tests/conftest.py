@@ -19,6 +19,8 @@ def _no_catalog_cache_across_tests(monkeypatch):
     # Model abilities come from public catalogs online; tests never fetch them (a test that needs them fakes them).
     monkeypatch.setattr(get_settings(), "model_catalog_url", "")
     monkeypatch.setattr(get_settings(), "openrouter_catalog_url", "")
+    # Inbound triage makes a model call; tests that exercise it turn it on and fake the model.
+    monkeypatch.setattr(get_settings(), "inbound_triage", False)
 
 
 @pytest.fixture(autouse=True)
