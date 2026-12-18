@@ -151,6 +151,7 @@ class RunContext:
     check_attempts: dict = field(default_factory=dict)
     toolkit_assignments: dict = field(default_factory=dict)
     api_connections: dict = field(default_factory=dict)  # saved HTTP APIs this agent may call (app/api_connections)
+    org_knowledge: dict = field(default_factory=dict)  # linked Memoryx knowledge bases (app/org_knowledge)
     scratchpad: list = field(default_factory=list)  # this-chat checklist (scratchpad_*)
     active_skills: list = field(default_factory=list)  # skills routed to / loaded by this task
     task_key: str = ""  # isolates this task's skill state (app/skills/task_state.py)
@@ -3730,6 +3731,9 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
     from app.api_connections import tool as api_tool
 
     tools.extend(api_tool.tools(ctx))
+    from app.org_knowledge import tool as knowledge_tool
+
+    tools.extend(knowledge_tool.tools(ctx))
     from app.goals import tools as goal_tools  # long-term goals (docs/GOALS.md)
 
     tools.extend(goal_tools.tools(ctx))
@@ -5418,6 +5422,13 @@ async def _run_deep_agent(
             ctx.api_connections = await _apis_for(db, user, workspace_agent, step_scope.allowed("apis"))
         except Exception:  # noqa: BLE001 - a turn without API connections still works
             log.info("api connections not loaded", exc_info=True)
+            await db.rollback()
+        try:
+            from app.org_knowledge.service import for_user as _knowledge_for
+
+            ctx.org_knowledge = await _knowledge_for(db, user)
+        except Exception:  # noqa: BLE001 - a turn without organisation knowledge still works
+            log.info("knowledge bases not loaded", exc_info=True)
             await db.rollback()
     from app.agent import cancel as _turn_run
 
