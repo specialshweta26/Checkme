@@ -166,6 +166,8 @@ class RunContext:
     injections: list = field(default_factory=list)
     fact_report: dict = field(default_factory=dict)  # figures checked against the data (agent/fact_check.py)
     turn_context: str = ""  # the per-turn part of the prompt, sent as a context message (agent/turn_context.py)
+    # Tool output compressed this turn (agent/compress): events, chars before/after, tokens and dollars saved, by kind.
+    compression: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         # Tool calls in one step run at the same time and all use this session: its statements take turns
@@ -463,7 +465,8 @@ def inspect_user_result(
 ) -> dict:
     if not ctx.results:
         return {"error": "no stored tool result yet — call_tool first"}
-    row = ctx.results[-1]
+    # Without a result_id, the latest connector result: a compressed tool's stored original (agent/compress) only by id.
+    row = next((item for item in reversed(ctx.results) if not item.get("compressed")), ctx.results[-1])
     if result_id:
         row = next((item for item in ctx.results if item.get("result_id") == result_id), None) or row
     data = row.get("data")
@@ -4562,6 +4565,11 @@ def build_agent(ctx: RunContext, prompt: str):
     trim = context_trim.middleware() if getattr(get_settings(), "trim_old_pages", True) else None
     if trim is not None:
         middleware = [*middleware, trim]
+    from app.agent import compress
+
+    squeeze = compress.middleware(ctx)
+    if squeeze is not None:
+        middleware = [*middleware, squeeze]
     hidden = list(getattr(ctx, "hidden_tools", None) or []) if ctx is not None else []
     if hidden:
         from app.agent import tool_scope
@@ -5413,7 +5421,7 @@ async def _run_deep_agent(
     _run = _turn_run.current.get()
     if _run is not None and not teammate_depth and job is None:
         # A turn that is stopped or fails still saves where its time went (app/chat/routes.py, docs/ADMIN.md).
-        _run.timing = lambda: {**timer.summary(), "calls": ctx.call_timings[:30]}
+        _run.timing = lambda: {**timer.summary(), "calls": ctx.call_timings[:30], "compression": ctx.compression}
     if plan.kind == fast_path.COMPUTER and not fast_path.is_computer_file_query(query.split("\n\n", 1)[0]):
         # Start the browser (and restore saved sign-ins) while the model plans its first step. Files don't need it.
         try:
@@ -5775,7 +5783,7 @@ async def _run_deep_agent(
         "repo": ctx.repo,
         "thread": list(ctx.thread),
         "files_seen": list(ctx.files_seen),
-        "timing": {**timer.summary(), "calls": ctx.call_timings[:30], "remembered": [e.get("action") for e in remembered]},
+        "timing": {**timer.summary(), "calls": ctx.call_timings[:30], "compression": ctx.compression, "remembered": [e.get("action") for e in remembered]},
         "tool_digest": digest,
         "fact_check": ctx.fact_report or None,
     }

@@ -274,8 +274,8 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 
 | Phase | State | PR |
 |---|---|---|
-| Parity doc | This PR | |
-| 2a Compression | Planned | |
+| Parity doc | Merged | [#334](https://github.com/specialshweta26/Checkme/pull/334) |
+| 2a Compression | Built: middleware, 7 compressors, recoverable originals, savings in run traces and `/me/usage` | |
 | 2b First-turn scout | Planned | |
 | 3 Workflows | Planned | |
 | 1, 4, 5 | Planned | |

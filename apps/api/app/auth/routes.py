@@ -355,7 +355,7 @@ async def my_usage(days: int = 7, user: User = Depends(current_user), db: AsyncS
             t["searches"] += int(r["units"])
         elif r["model"] == "computer:starts":
             t["computer_starts"] += int(r["units"])
-        elif r["model"].startswith("triage:"):
+        elif r["model"].startswith(("triage:", "compress:")):
             continue  # counted below, not model usage
         else:
             for k in ("calls", "input", "cached", "output"):
@@ -366,8 +366,19 @@ async def my_usage(days: int = 7, user: User = Depends(current_user), db: AsyncS
     for r in rows:
         if r["model"].startswith("triage:"):
             triage[r["model"].split(":", 1)[1]] = triage.get(r["model"].split(":", 1)[1], 0) + int(r["units"])
+    # Tool output compressed before the model read it (app/agent/compress): tokens saved, priced at the model's input rate.
+    compression = {"tokens_saved": 0, "usd_saved": 0.0, "events": 0}
+    for r in rows:
+        if r["model"].startswith("compress:"):
+            saved = int(r["units"])
+            compression["tokens_saved"] += saved
+            compression["events"] += r["calls"]
+            usd = meter.cost_of(r["model"].split(":", 1)[1], saved, 0, 0)
+            compression["usd_saved"] += usd or 0.0
+    compression["usd_saved"] = round(compression["usd_saved"], 4)
     return {
         "triage": triage,
+        "compression": compression,
         "drafts": await draft_edits(db, user.id),
         "since": since.isoformat(), "rows": rows, "by_feature": totals, "priced": priced,
         "background_today": await meter.background_spend(db, user.id),

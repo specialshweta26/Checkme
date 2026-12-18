@@ -785,6 +785,40 @@ The code exists only in the app window, is single-use, and expires after 10 minu
 `[A-Za-z0-9_-]{32,96}`, and `desktop` is refused for account linking. It works with existing desktop builds:
 `open_external` was already there.
 
+### Tool-output compression
+
+`app/agent/compress/` adds a middleware (`TOOL_COMPRESSION`, on by default) that changes each tool result before the
+model reads it (docs/OPENHUMAN_PARITY.md, group 2a). The steps:
+
+1. **Size gate.** Results under 2 KB pass through.
+2. **Detect the kind.** `detect.py` picks json, diff, html, search, code, log or text. Parsed JSON wins first, then
+   the tool's name (a `run_tests` result is a log), then cheap checks on the text.
+3. **Compress by kind:**
+   - JSON: lists of similar objects become `{"columns", "rows"}` tables, with no values lost. Over 16,000
+     characters, a long table keeps its first 30 rows, its last 10, and rows that look like errors. Long strings
+     inside the JSON are compressed by their own kind.
+   - HTML: readable text plus up to 40 links. Scripts, styles and markup are dropped.
+   - Logs: ANSI codes removed and repeated lines collapsed. Over 120 lines, it keeps the head, the tail, and error
+     lines with context.
+   - Search hits: grouped by file and ranked by the user's words, at most 5 per file and 40 files.
+   - Diffs: changed lines and hunk headers. Long unchanged runs collapse, and lockfiles become `+A/-B`.
+   - Code (150+ lines): imports, signatures and TODO/error markers. Deep bodies become `... N lines ...`.
+   - Text: over 12,000 characters, head and tail.
+4. **Pass through if it doesn't pay.** A result that isn't at least 10% smaller is sent unchanged.
+5. **Keep the original.** A lossy result stores its original in the turn's result store (parsed JSON, or text as
+   lines), and the model gets a footer naming its `result_id`. `inspect_result(result_id, path="lines", offset=…)`
+   (or a JSON path) reads it back. Without a `result_id`, `inspect_result` still reads the latest connector result,
+   not a stored original.
+6. **Record the savings.** Each compression adds to `ctx.compression` (events, characters, tokens and dollars saved,
+   by kind). That tally is saved with the turn's timing in run traces. The user's daily usage counts the same
+   savings as `compress:<model>` rows, and `GET /api/auth/me/usage` returns them as `compression`.
+
+Some results must reach the model exactly, so they get only the lossless JSON table:
+- connector data (`call_tool`), which the agent sums and compares;
+- the live browser page.
+
+Stored-result readers (`inspect_result`, `aggregate_result`) are never changed.
+
 ### Context trimming
 
 Every browser tool returns the whole page again: text, element tree and tables, up to 60,000 characters. On a long
