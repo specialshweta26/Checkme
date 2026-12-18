@@ -27,7 +27,7 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 | 3 | Workflows | tinyflows: 15 node kinds, durable checkpoints, resume after approval or restart, a canvas, app-event triggers, `propose_workflow` with a save card | 5 modes, conditions, loops, retries, approvals before a run, webhook/schedule/mail/meeting/page triggers, workflows by chat | A run interrupted by a restart fails after 2 h; no resume from an approval; agent steps only; no canvas; no Composio triggers; the chat agent saves workflows directly, with no proposal card | Own session |
 | 4 | Split brain | A reflex agent triages and briefs the deep core; workers return a `question` or an `Incomplete` root cause, never silence | `fast_path` picks a plan kind; teammates and handoffs; staff jobs | Triage doesn't hand a brief; a stuck worker can end silent or as a generic failure | Own session |
 | 5 | Messaging channels | 17 platforms behind one send/listen contract; native email (IMAP IDLE + SMTP) | WhatsApp (Twilio or Meta) in `app/channels` | Slack, Telegram, Discord, Teams, Signal, native email | Own session |
-| 6 | Image and video generation | `media_generation` tools via a backend provider; cost per request | None | Everything; needs a paid provider | Own session (asks first) |
+| 6 | Image and video generation | `media_generation` tools via a backend provider; cost per request | `generate_image` on OpenAI Images (BYOK, platform fallback), metered, approval above a cost (`docs/MEDIA.md`) | Video: no provider chosen | Own session |
 | 7 | Meeting bot | Backend browser bot joins Meet (Recall.ai calendar option); in-call wake phrase | No-bot meeting assistant, phases 1-3 built (`docs/MEETINGS.md`) | Phase 5: a bot for Meet, Zoom, Teams, Webex; paid | Same session as 6 (asks first) |
 
 ## 1. Background loop and goals
@@ -251,12 +251,16 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 - Tools submit a request to a provider, poll until it finishes, download the signed URL and persist it.
 - The cost per request is recorded.
 
-### Plan
-- `generate_image` / `generate_video` tools behind a provider interface.
-- Results are saved as attachments and shown inline.
-- Each call is metered against the agent budget and needs approval above a set cost.
-- Candidate providers, with the user to choose: OpenAI Images, Google Imagen/Veo, fal.ai, Replicate, Runway.
-- Nothing is built against a paid API until the user has chosen.
+### Plan and status
+- Provider chosen by the user (December 2026): **OpenAI Images**, paid by the user's own OpenAI key from the Models page
+  when they saved one, otherwise by Lumio's key. No video provider was chosen.
+- Built (`docs/MEDIA.md`, `app/media`):
+  - `generate_image` sits behind an `ImageProvider` interface: OpenAI GPT Image, falling back to DALL-E 3.
+  - The result is saved as a chat attachment and shown open, inline.
+  - Each request is priced before it runs. Above `MEDIA_APPROVAL_USD` it shows an approval card.
+  - An agent over its budget is refused.
+  - The cost is metered in dollars against the agent's budget, and against the user's daily cap when Lumio paid.
+- `generate_video` stays "not configured" behind a `VideoProvider` interface until a video provider is chosen.
 
 ## 7. Meeting bot (paid; ask first)
 
@@ -279,4 +283,6 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 | 2b First-turn scout | Planned | |
 | 3 Workflows | Planned | |
 | 1, 4, 5 | Planned | |
-| 6, 7 | Waiting for the user's choice of provider | |
+| 6 Images (OpenAI, BYOK + platform) | Built | (this PR) |
+| 6 Video | No provider chosen | |
+| 7 Meeting bot (self-hosted) | In progress | |

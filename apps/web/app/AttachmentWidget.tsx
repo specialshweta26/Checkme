@@ -15,6 +15,8 @@ export type Attachment = {
   attachment_id?: string;
   connector_slug?: string;
   error?: string;
+  // Made by generate_image (app/media): shown open, inline.
+  generated?: { prompt?: string; model?: string; cost_usd?: number };
 };
 
 function IconEye() {
@@ -103,7 +105,7 @@ function useObjectUrl(src: string | undefined, enabled: boolean) {
 }
 
 function AttachmentRow({ item }: { item: Attachment }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(item.generated));
   const [summary, setSummary] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");

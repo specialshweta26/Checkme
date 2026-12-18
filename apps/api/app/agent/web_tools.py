@@ -784,32 +784,3 @@ async def web_read(ctx, urls: list[str], max_pages: int | None = None, chars: in
             "browser_navigate only if it is essential."
         )
     return out
-
-
-async def generate_image(prompt: str, size: str = "1024x1024") -> dict:
-    text = (prompt or "").strip()
-    if not text:
-        return {"error": "prompt is required"}
-    if not get_settings().openai_api_key:
-        return {"error": "Image generation is not configured (missing OPENAI_API_KEY)."}
-    dim = size if size in {"1024x1024", "1024x1792", "1792x1024"} else "1024x1024"
-    try:
-        from app import llm_gateway
-
-        client = llm_gateway.openai_client(llm_gateway.resolve(None, "image"))
-        resp = await client.images.generate(model="dall-e-3", prompt=text[:4000], size=dim)
-        row = (resp.data or [None])[0]
-        url = getattr(row, "url", None) if row is not None else None
-        if not url:
-            return {"error": "The image API returned no URL."}
-        return {"ok": True, "url": url, "prompt": text, "note": "OpenAI image URLs expire; download soon."}
-    except Exception as exc:  # noqa: BLE001
-        log.warning("generate_image failed: %s", exc)
-        return {"error": str(exc)[:300]}
-
-
-def generate_video(prompt: str = "") -> dict:
-    return {
-        "error": "Video generation is not configured. Connect a video provider first.",
-        "prompt": (prompt or "")[:200],
-    }

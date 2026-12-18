@@ -331,7 +331,10 @@ class Settings(BaseSettings):
     # Empty turns a source off; models it doesn't list are "unknown" and learned from their errors.
     model_catalog_url: str = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
     openrouter_catalog_url: str = "https://openrouter.ai/api/v1/models"
-    agent_finish_check: bool = True  # compare a finished turn with the request (one small-model call, two if work is left)
+    agent_finish_check: bool = True
+    # Image generation (docs/MEDIA.md): the OpenAI Images model, and the price above which a call asks the user first.
+    image_model: str = "gpt-image-1"
+    media_approval_usd: float = 0.10  # compare a finished turn with the request (one small-model call, two if work is left)
 
     @model_validator(mode="after")
     def fill_oauth_from_environ(self):
