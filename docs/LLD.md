@@ -840,7 +840,7 @@ model reads it (docs/OPENHUMAN_PARITY.md, group 2a). The steps:
    not a stored original.
 6. **Record the savings.** Each compression adds to `ctx.compression` (events, characters, tokens and dollars saved,
    by kind). That tally is saved with the turn's timing in run traces. The user's daily usage counts the same
-   savings as `compress:<model>` rows, and `GET /api/auth/me/usage` returns them as `compression`.
+   savings as `compress:<model>` rows, and `GET /api/me/usage` returns them as `compression`.
 
 Some results must reach the model exactly, so they get only the lossless JSON table:
 - connector data (`call_tool`), which the agent sums and compares;
