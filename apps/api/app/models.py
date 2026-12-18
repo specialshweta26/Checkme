@@ -630,6 +630,22 @@ class Commitment(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class Goal(Base):
+    """A long-term goal of the user (docs/GOALS.md): shared by all their agents, at most 12 active."""
+
+    __tablename__ = "goals"
+    __table_args__ = (UniqueConstraint("user_id", "short_id", name="uq_goals_user_short"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    short_id: Mapped[str] = mapped_column(String(12))
+    text: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="active")  # active | proposed | done | retired
+    source: Mapped[str] = mapped_column(String(10), default="user")  # user | agent | reflect
+    note: Mapped[str] = mapped_column(Text, default="")  # why the agent proposed it, or what changed
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
 class AdminItem(Base):
     __tablename__ = "admin_items"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
