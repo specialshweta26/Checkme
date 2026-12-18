@@ -90,3 +90,36 @@ async def search_base(kb_id: str, body: dict = Body(...), user: User = Depends(c
         _fail(exc)
     meter.count("knowledge:searches", 1, user_id=user.id, feature="knowledge")
     return out
+
+
+providers_router = APIRouter(prefix="/memory-providers", tags=["memory-providers"])
+
+
+@providers_router.get("")
+async def get_providers(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Where agents' memory is kept: the default and each agent's choice ("" = default, "lumio", or a knowledge base)."""
+    from app.models import WorkspaceAgent
+    from app.org_knowledge import agent_memory
+
+    agents = (await db.execute(select(WorkspaceAgent).where(WorkspaceAgent.user_id == user.id).order_by(WorkspaceAgent.created_at))).scalars().all()
+    options = [{"id": str(r.id), "name": r.name, "team_name": "", "enabled": r.enabled} for r, _ in await service.visible(db, user)]
+    return {
+        **await agent_memory.choices(db, user),
+        "agent_list": [{"id": str(a.id), "name": a.name} for a in agents if not getattr(a, "archived", False)],
+        "options": options,
+    }
+
+
+@providers_router.put("")
+async def set_providers(body: dict = Body(...), user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Body: {"default": "lumio" | kb id} and/or {"agents": {agent id: "" | "lumio" | kb id}}."""
+    from app.org_knowledge import agent_memory
+
+    try:
+        if "default" in body:
+            await agent_memory.set_choice(db, user, None, str(body.get("default") or agent_memory.LUMIO))
+        for agent_id, value in list((body.get("agents") or {}).items())[:50]:
+            await agent_memory.set_choice(db, user, agent_id, str(value or ""))
+    except service.KnowledgeError as exc:
+        _fail(exc)
+    return await agent_memory.choices(db, user)

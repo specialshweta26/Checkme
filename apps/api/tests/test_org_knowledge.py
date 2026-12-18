@@ -158,3 +158,13 @@ def test_hr_and_support_templates_use_org_knowledge():
         pytest.skip("template catalogue shape changed")
     assert "org_knowledge" in json.dumps(by_key["policy_answers"])
     assert "org_knowledge" in json.dumps(by_key["kb_reply"])
+
+
+def test_merge_adds_only_new_memoryx_lines():
+    from app.org_knowledge.agent_memory import merge
+
+    assert merge("Likes tea", "", "KB") == "Likes tea"
+    assert merge("Likes tea", "likes tea", "KB") == "Likes tea"
+    out = merge("Likes tea", "Likes tea\nWorks from Pune", "KB")
+    assert out.endswith("From KB (Memoryx)\nWorks from Pune")
+    assert merge("", "Works from Pune", "KB") == "From KB (Memoryx)\nWorks from Pune"

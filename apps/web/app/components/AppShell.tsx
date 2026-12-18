@@ -35,7 +35,7 @@ const PROFILE_MENU: [Nav, string, string, (p: { size?: number }) => ReactElement
   ["routines", "/routines", "Routines", IconRoutines],
   ["workflows", "/workflows", "Workflows", IconWorkflows],
   ["apis", "/api-connections", "API connections", IconApi],
-  ["knowledge", "/knowledge", "Knowledge bases", IconKnow],
+  ["knowledge", "/knowledge", "Memory and knowledge", IconKnow],
   ["quality", "/quality", "Quality", IconQuality],
   ["skills", "/skills", "Skills", IconSkills],
   ["teams", "/teams", "Teams", IconSkills],
@@ -466,7 +466,7 @@ export function AppShell({
   }
 
   const rows = conversations || own;
-  const titles: Record<Nav, string> = { meetings: "Meetings", teams: "Teams", billing: "Plan and billing", admin: "Admin console", today: "Today", chat: "Chat", inbox: "Inbox", tasks: "Tasks", connectors: "Connectors", runs: "Saved runs", memory: "What I know", usage: "Usage", account: "Your data", profile: "Profile", artifacts: "Artifacts", vault: "Vault", models: "Models and keys", skills: "Skills", routines: "Routines", workflows: "Workflows", apis: "API connections", knowledge: "Knowledge bases", quality: "Quality", approvals: "Approvals" };
+  const titles: Record<Nav, string> = { meetings: "Meetings", teams: "Teams", billing: "Plan and billing", admin: "Admin console", today: "Today", chat: "Chat", inbox: "Inbox", tasks: "Tasks", connectors: "Connectors", runs: "Saved runs", memory: "What I know", usage: "Usage", account: "Your data", profile: "Profile", artifacts: "Artifacts", vault: "Vault", models: "Models and keys", skills: "Skills", routines: "Routines", workflows: "Workflows", apis: "API connections", knowledge: "Memory and knowledge", quality: "Quality", approvals: "Approvals" };
   const agentId = activeAgentId || scope.agent || null;
   const groupId = activeGroupId || scope.group || null;
 

@@ -10,7 +10,7 @@ Memoryx code (GPLv3) is part of Lumio.
 
 ## Linking one
 
-**Profile → Knowledge bases → Link a knowledge base**:
+**Profile → Memory and knowledge → Link a knowledge base**:
 
 1. In Memoryx, open **Projects** and copy the project id (`ws_…`).
 2. In Memoryx, go to **Settings → API + MCP → Manage keys** and create a **service key** with *Read knowledge* (and
@@ -56,9 +56,32 @@ The **HR policy answers** and **Reply from knowledge base** workflow templates s
 | POST | `/api/knowledge-bases/{id}/test` | check the address, key and project |
 | POST | `/api/knowledge-bases/{id}/search` | try a question (`{"query": "…"}`) |
 
+## Memory provider
+
+**Profile → Memory and knowledge → Memory provider** chooses where agents' own memory is kept: a **default for all
+agents**, and an override per agent (*Use the default*, *Lumio only*, or *Lumio + Memoryx: <knowledge base>*).
+Stored in `memory_providers` (a row with no agent is the default); `app/org_knowledge/agent_memory.py`.
+
+Lumio's own memory is **always** kept as well, so nothing depends on Memoryx being up. An agent on Memoryx also:
+
+| When | What goes to Memoryx | Where in Lumio |
+| --- | --- | --- |
+| Before each reply | `POST /context` for the user and question; the lines Lumio's memory doesn't already have are added under *From <name> (Memoryx)*. At most 2.5 s, otherwise the reply uses Lumio's memory alone. | `agent/memory.py` `load_memory` |
+| After each finished turn | the user's message and the reply (`messages`, `infer`, `async`), so Memoryx extracts facts, preferences and commitments | `agent/memory_extract.py` |
+| "Remember …" (chat or *What I know*) | the text, stored as said (`infer: false`) | `remember_fact`, `POST /api/memory/facts` |
+| "Forget …" (chat or *What I know*) | memories containing that text are found and deleted | `forget_memory`, `DELETE /api/memory/facts/{id}` |
+| Account deleted | `DELETE …/memories?userId=` in every Memoryx project used as a provider | `account/routes.py` |
+
+- Memories are the user's: `userId` is the Lumio user id, and agents that use the same knowledge base share them, as
+  in Lumio. A team's knowledge base keeps members apart only with a Memoryx **service key** (a personal key stores
+  everything as its owner), so link team knowledge bases with a service key that has *Write memory*.
+- Writes run in the background and never delay or fail a reply. A knowledge base that is turned off, unlinked or no
+  longer readable falls back to Lumio only.
+
+API: `GET /api/memory-providers` (default, per-agent choices, agents, options) and `PUT /api/memory-providers` with
+`{"default": "lumio" | <kb id>}` and/or `{"agents": {<agent id>: "" | "lumio" | <kb id>}}`.
+
 ## Next
 
-- **Memory provider:** let an agent's own memory be saved to and recalled from Memoryx, as the default or per agent,
-  with Lumio's memory kept as the fallback.
 - **Commitments:** support workflows record what they promised a customer, and agents see open promises.
 - **Writing team knowledge:** proposals go to Memoryx's admin approval queue.
