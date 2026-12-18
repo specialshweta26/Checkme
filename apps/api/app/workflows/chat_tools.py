@@ -20,7 +20,8 @@ from app.workflows import service, templates
 
 SLUG = "__lumio_workflows__"
 CREATE, UPDATE = "workflow_create", "workflow_update"
-_STEP_KEYS = ("id", "name", "role", "instruction", "agent_id", "scope", "condition", "output_schema", "for_each", "retry")
+_STEP_KEYS = ("id", "name", "role", "instruction", "agent_id", "scope", "condition", "output_schema", "for_each", "retry",
+              "type", "config")
 
 
 def link(wf_id) -> str:
@@ -85,8 +86,13 @@ def _summary(body: dict, agents: list) -> str:
             extra.append("returns JSON")
         if s.get("retry"):
             extra.append(f"retries x{s['retry'].get('attempts')}")
-        who = names.get(str(s.get("agent_id") or ""), "Chief")
         tail = f" ({', '.join(extra)})" if extra else ""
+        if (s.get("type") or "agent") != "agent":
+            from app.workflows.blocks import describe
+
+            lines.append(f"{i + 1}. {s.get('name') or 'Step'} — {describe(s)}{tail}")
+            continue
+        who = names.get(str(s.get("agent_id") or ""), "Chief")
         lines.append(f"{i + 1}. {s.get('name') or 'Step'} — {who}{tail}: {(s.get('instruction') or '')[:160]}")
     if mode == "parallel":
         lines.append(f"Merge: {(lead.get('instruction') or '')[:200]}")

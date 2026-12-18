@@ -24,6 +24,8 @@ import {
   type WorkflowMode,
   type WorkflowRun,
   type WorkflowStep,
+  type WorkflowStepType,
+  type WorkflowBlockConfig,
   type WorkflowTemplate,
   type WorkflowTrigger,
   type WorkspaceAgent,
@@ -80,7 +82,7 @@ const TRIGGER_LABEL: Record<string, string> = {
   meeting: "Before meetings",
   page: "When a page changes",
 };
-const RUN_TRIGGER: Record<string, string> = { schedule: "On schedule", webhook: "Webhook", mail: "From mail", meeting: "Before a meeting", page: "Page changed" };
+const RUN_TRIGGER: Record<string, string> = { workflow: "From another workflow", schedule: "On schedule", webhook: "Webhook", mail: "From mail", meeting: "Before a meeting", page: "Page changed" };
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
 function params() {
@@ -326,6 +328,7 @@ export default function WorkflowsPage() {
                   back();
                 }}
                 onRunOpened={(runId) => setUrl({ id: current.id, run: runId })}
+                others={(workflows || []).filter((w) => w.id !== current.id).map((w) => ({ id: w.id, name: w.name }))}
               />
             ) : workflows === null ? (
               <p className="muted">Loading…</p>
@@ -519,7 +522,9 @@ function Editor({
   onSaved,
   onDeleted,
   onRunOpened,
+  others = [],
 }: {
+  others?: { id: string; name: string }[];
   workflow: Workflow;
   agents: WorkspaceAgent[];
   sampleInput: string;
@@ -737,6 +742,9 @@ function Editor({
             agents={agents}
             chiefId={chief?.id || ""}
             canRemove={draft.steps.length > (draft.mode === "parallel" || draft.mode === "router" ? 2 : 1)}
+            mode={draft.mode}
+            earlier={draft.mode === "sequential" ? draft.steps.slice(0, sel).map((x, j) => ({ id: x.id || `s${j + 1}`, name: x.name })) : []}
+            others={others}
             onChange={(p) => changeStep(sel, p)}
             onMove={(by) => moveStep(sel, by)}
             onRemove={() => removeStep(sel)}
@@ -945,6 +953,24 @@ function FlowCanvas({
 }) {
   const node = (s: WorkflowStep, i: number, key: string, kind = "step") => {
     const a = agentById(s.agent_id);
+    const block = kind === "step" && s.type && s.type !== "agent" ? STEP_TYPES.find((t) => t.value === s.type) : undefined;
+    if (block) {
+      return (
+        <button key={key} type="button" className={`wf-node wf-node-block${selected === key ? " on" : ""}`} onClick={() => onSelect(key)} aria-pressed={selected === key}>
+          <span className="wf-node-top">
+            <span className="wf-node-num">{i + 1}</span>
+            <strong>{s.name || `Step ${i + 1}`}</strong>
+          </span>
+          <span className="wf-node-agent">
+            <span className="wf-block-icon" aria-hidden>
+              {block.icon}
+            </span>
+            <span>{block.label}</span>
+          </span>
+          <span className="wf-node-text">{blockSummary(s)}</span>
+        </button>
+      );
+    }
     return (
       <button key={key} type="button" className={`wf-node wf-node-${kind}${selected === key ? " on" : ""}`} onClick={() => onSelect(key)} aria-pressed={selected === key}>
         <span className="wf-node-top">
@@ -1033,6 +1059,16 @@ function FlowCanvas({
   );
 }
 
+function blockSummary(s: WorkflowStep): string {
+  const c = s.config || {};
+  if (s.type === "code") return (c.code || "").split("\n").filter((l) => l.trim() && !l.trim().startsWith("#")).slice(-1)[0]?.slice(0, 110) || "Add code";
+  if (s.type === "transform") return [c.pick ? `take ${c.pick}` : "", c.rename ? `keep ${Object.keys(c.rename).join(", ")}` : "", c.template ? `"${c.template}"` : ""].filter(Boolean).join(" · ") || "Set what to pick";
+  if (s.type === "dedup") return `New items only${c.key ? ` (by ${c.key})` : ""}`;
+  if (s.type === "merge") return `${c.how || "concat"} of ${(Array.isArray(c.from) && c.from.length) || "all"} step(s)`;
+  if (s.type === "sub_workflow") return c.workflow_id ? "Runs another workflow" : "Choose a workflow";
+  return "";
+}
+
 function StepForm({
   step,
   index,
@@ -1046,8 +1082,14 @@ function StepForm({
   onRemove,
   onClose,
   lead,
+  mode,
+  earlier = [],
+  others = [],
 }: {
   lead?: WorkflowMode;
+  mode?: WorkflowMode;
+  earlier?: { id: string; name: string }[];
+  others?: { id: string; name: string }[];
   step: WorkflowStep;
   index: number;
   count: number;
@@ -1085,6 +1127,28 @@ function StepForm({
           </button>
         </span>
       </div>
+      {!lead && mode && BLOCK_MODES.includes(mode) ? (
+        <div className="wf-field">
+          <span>Step type</span>
+          <Select
+            label="Step type"
+            value={step.type || "agent"}
+            onChange={(v) => onChange(v === "agent" ? { type: "agent", config: undefined } : { type: v as WorkflowStepType, config: defaultConfig(v as WorkflowStepType, earlier), agent_id: null })}
+            options={STEP_TYPES.filter((t) => t.value !== "merge" || (mode === "sequential" && index > 0)).map((t) => ({ value: t.value, label: t.label }))}
+          />
+          <span className="faint">{STEP_TYPES.find((t) => t.value === (step.type || "agent"))?.hint}</span>
+        </div>
+      ) : null}
+      {!lead && step.type && step.type !== "agent" ? (
+        <>
+          <label className="wf-field">
+            <span>Name</span>
+            <input value={step.name} onChange={(e) => onChange({ name: e.target.value })} />
+          </label>
+          <BlockEditor step={step} earlier={earlier} others={others} onChange={onChange} />
+        </>
+      ) : (
+      <>
       <div className="wf-form-grid">
         <label className="wf-field">
           <span>Name</span>
@@ -1122,8 +1186,173 @@ function StepForm({
       </label>
       {lead === "router" ? null : <ScopeEditor scope={step.scope} agentId={step.agent_id || chiefId} onChange={(scope) => onChange({ scope })} />}
       {lead ? null : <AdvancedEditor step={step} first={index === 0} onChange={onChange} />}
+      </>
+      )}
     </div>
   );
+}
+
+const BLOCK_MODES: WorkflowMode[] = ["single", "sequential", "parallel"];
+const STEP_TYPES: { value: WorkflowStepType; label: string; hint: string; icon: string }[] = [
+  { value: "agent", label: "Agent", hint: "An agent does the work with its memory, tools and skills.", icon: "" },
+  { value: "code", label: "Code", hint: "A few lines of Python over the data. No imports, files or network; 3 seconds at most.", icon: "{ }" },
+  { value: "transform", label: "Transform", hint: "Pick a field, rename fields, or write a line per item. No agent.", icon: "⇄" },
+  { value: "dedup", label: "Skip seen items", hint: "Lets through only items this workflow hasn't handled in an earlier successful run.", icon: "≠" },
+  { value: "sub_workflow", label: "Run a workflow", hint: "Runs another of your workflows with this data and waits for its result.", icon: "↳" },
+  { value: "merge", label: "Merge", hint: "Joins the outputs of earlier steps into one.", icon: "⋈" },
+];
+
+function defaultConfig(type: WorkflowStepType, earlier: { id: string }[]): WorkflowBlockConfig {
+  if (type === "code") return { code: "# input, prev and steps hold the data. The last line is the result.\nprev" };
+  if (type === "transform") return { from: "previous", pick: "" };
+  if (type === "dedup") return { from: "previous", path: "", key: "" };
+  if (type === "merge") return { how: "concat", from: earlier.map((e) => e.id) };
+  if (type === "sub_workflow") return { from: "previous", workflow_id: "" };
+  return {};
+}
+
+function BlockEditor({
+  step,
+  earlier,
+  others,
+  onChange,
+}: {
+  step: WorkflowStep;
+  earlier: { id: string; name: string }[];
+  others: { id: string; name: string }[];
+  onChange: (p: Partial<WorkflowStep>) => void;
+}) {
+  const cfg = step.config || {};
+  const set = (patch: Partial<WorkflowBlockConfig>) => onChange({ config: { ...cfg, ...patch } });
+  const [renameText, setRenameText] = useState(() =>
+    Object.entries(cfg.rename || {})
+      .map(([k, v]) => `${k} = ${v}`)
+      .join("\n"),
+  );
+  const sources = [
+    { value: "previous", label: "The previous step's output" },
+    { value: "input", label: "The run's input" },
+    ...earlier.map((e) => ({ value: e.id, label: `Step: ${e.name}` })),
+  ];
+  const from =
+    step.type === "merge" ? null : (
+      <div className="wf-field">
+        <span>Read from</span>
+        <Select label="Read from" value={typeof cfg.from === "string" ? cfg.from : "previous"} onChange={(v) => set({ from: v })} options={sources} />
+      </div>
+    );
+  if (step.type === "code") {
+    return (
+      <label className="wf-field">
+        <span>
+          Python. <code>input</code> is the run&apos;s input, <code>prev</code> the previous step&apos;s output and <code>steps</code> earlier steps by
+          id or name. Set <code>result</code> or end with an expression.
+        </span>
+        <textarea className="wf-codebox" rows={8} spellCheck={false} value={cfg.code || ""} onChange={(e) => set({ code: e.target.value })} />
+      </label>
+    );
+  }
+  if (step.type === "transform") {
+    return (
+      <>
+        {from}
+        <label className="wf-field">
+          <span>Pick (optional): a path such as rows or data.items.0</span>
+          <input value={cfg.pick || ""} onChange={(e) => set({ pick: e.target.value })} placeholder="rows" />
+        </label>
+        <label className="wf-field">
+          <span>Rename (optional): one per line, new = path</span>
+          <textarea
+            rows={3}
+            spellCheck={false}
+            value={renameText}
+            placeholder={"vendor = name\ntotal = amount.value"}
+            onChange={(e) => {
+              setRenameText(e.target.value);
+              const rename: Record<string, string> = {};
+              for (const line of e.target.value.split("\n")) {
+                const [k, ...rest] = line.split("=");
+                if (k && k.trim()) rename[k.trim()] = rest.join("=").trim() || ".";
+              }
+              set({ rename: Object.keys(rename).length ? rename : undefined });
+            }}
+          />
+        </label>
+        <label className="wf-field">
+          <span>Template (optional): a line per item, with {"{{field}}"}</span>
+          <input value={cfg.template || ""} onChange={(e) => set({ template: e.target.value })} placeholder="{{vendor}} owes {{total}}" />
+        </label>
+      </>
+    );
+  }
+  if (step.type === "dedup") {
+    return (
+      <>
+        {from}
+        <div className="wf-form-grid">
+          <label className="wf-field">
+            <span>List path (empty: the whole output, or one item per line)</span>
+            <input value={cfg.path || ""} onChange={(e) => set({ path: e.target.value })} placeholder="items" />
+          </label>
+          <label className="wf-field">
+            <span>Key field (empty: the whole item)</span>
+            <input value={cfg.key || ""} onChange={(e) => set({ key: e.target.value })} placeholder="id" />
+          </label>
+        </div>
+      </>
+    );
+  }
+  if (step.type === "sub_workflow") {
+    return (
+      <>
+        <div className="wf-field">
+          <span>Workflow to run</span>
+          <Select
+            label="Workflow to run"
+            value={cfg.workflow_id || ""}
+            onChange={(v) => set({ workflow_id: v })}
+            options={others.map((o) => ({ value: o.id, label: o.name }))}
+            placeholder={others.length ? "Choose a workflow" : "Make another workflow first"}
+          />
+        </div>
+        {from}
+      </>
+    );
+  }
+  if (step.type === "merge") {
+    const picked = Array.isArray(cfg.from) ? cfg.from : [];
+    return (
+      <>
+        <div className="wf-field">
+          <span>How</span>
+          <Select
+            label="How"
+            value={cfg.how || "concat"}
+            onChange={(v) => set({ how: v as WorkflowBlockConfig["how"] })}
+            options={[
+              { value: "concat", label: "One after another (lists joined, texts stacked)" },
+              { value: "object", label: "One object, by step name" },
+              { value: "zip", label: "Item by item (first with first, …)" },
+            ]}
+          />
+        </div>
+        <fieldset className="wf-field wf-checks">
+          <legend>Steps to join</legend>
+          {earlier.map((e) => (
+            <label key={e.id} className="wf-toggle">
+              <input
+                type="checkbox"
+                checked={picked.includes(e.id)}
+                onChange={(ev) => set({ from: ev.target.checked ? [...picked, e.id] : picked.filter((x) => x !== e.id) })}
+              />
+              {e.name}
+            </label>
+          ))}
+        </fieldset>
+      </>
+    );
+  }
+  return null;
 }
 
 function TriggerForm({ trigger, onChange }: { trigger: WorkflowTrigger; onChange: (t: WorkflowTrigger) => void }) {
@@ -1359,7 +1588,12 @@ function RunItem({
                       {s.kind === "merge" ? `Merge · ${s.name}` : s.kind === "router" ? `Router` : s.kind === "supervisor" ? `Supervisor · ${s.name}` : s.kind === "delegation" ? `Task for ${s.name}` : s.name}
                     </strong>
                     <StatusBadge status={s.status} />
-                    {a ? <span className="faint">{a.name}</span> : null}
+                    {s.type && s.type !== "agent" ? (
+                      <span className="faint">{STEP_TYPES.find((t) => t.value === s.type)?.label || s.type}</span>
+                    ) : a ? (
+                      <span className="faint">{a.name}</span>
+                    ) : null}
+                    {s.note ? <span className="faint">{s.note}</span> : null}
                     {s.duration_ms != null ? <span className="faint">{secs(s.duration_ms)}</span> : null}
                     {s.session_id ? (
                       <a className="link-btn" href={chatHref({ agent: s.agent_id || a?.id, conversation: s.session_id })}>

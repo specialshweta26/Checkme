@@ -118,6 +118,20 @@ Tips for good instructions:
   difference*.
 - Ask for a draft, not an action. Anything an agent would send or change waits for your approval anyway.
 
+### Steps that don't use an agent
+
+Open a step and change **Step type** to do simple data work without an agent. It is quicker and costs nothing:
+
+| Step type | Use it to |
+| --- | --- |
+| Code | Work something out with a few lines of Python, for example `sum(r["amount"] for r in prev["rows"])`. `input` is the run's input, `prev` the previous step's output, `steps` earlier steps by name. No imports, files or internet; 3 seconds at most. |
+| Transform | Pick one field (`rows`), rename fields (`vendor = name`), or write one line per item (`{{vendor}} owes {{total}}`). |
+| Skip seen items | Let through only items (by a key such as `id`) that an earlier successful run didn't already handle, for example new tickets only. |
+| Run a workflow | Run another of your workflows with this data and use its result. It shows in that workflow's own run history. |
+| Merge | Join earlier steps' outputs: one after another, as one object, or item by item. |
+
+These work in single, sequential and parallel workflows.
+
 ### 4. Optional: let the workflow remember between runs
 
 Under **Memory**, tick **Remember between runs**. After each successful run, Lumio keeps a few short notes, such as

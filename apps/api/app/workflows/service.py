@@ -263,13 +263,96 @@ def _int(value, default: int) -> int:
         return default
 
 
+_REF = re.compile(r"[A-Za-z0-9_.-]{1,40}")
+
+
+def _ref(value, what: str) -> str:
+    ref = _text(value, 40) or "previous"
+    if ref not in ("previous", "input") and not _REF.fullmatch(ref):
+        raise WorkflowError(f"{what} must be previous, input or an earlier step's id.")
+    return ref
+
+
+def _path(value, what: str) -> str:
+    path = _text(value, 200)
+    if path and not re.fullmatch(r"[^\s{}]{1,200}", path):
+        raise WorkflowError(f"{what} must be a path like rows.0.id.")
+    return path
+
+
+def clean_block(kind: str, raw, index: int) -> dict:
+    """The `config` of a step that isn't an agent (app/workflows/blocks.py)."""
+    from app.workflows import blocks, sandbox
+
+    cfg = raw if isinstance(raw, dict) else {}
+    where = f"Step {index + 1}"
+    if kind == "code":
+        code = str(cfg.get("code") or "")
+        try:
+            sandbox.check(code)
+        except sandbox.CodeError as exc:
+            raise WorkflowError(f"{where}: {exc}") from exc
+        return {"code": code}
+    if kind == "transform":
+        rename = cfg.get("rename") or {}
+        if not isinstance(rename, dict):
+            raise WorkflowError(f"{where}: rename must map new names to paths.")
+        out = {"from": _ref(cfg.get("from"), f"{where}'s source"), "pick": _path(cfg.get("pick"), f"{where}'s pick")}
+        clean_rename = {}
+        for new, path in list(rename.items())[:30]:
+            name = _text(new, 60)
+            if name:
+                clean_rename[name] = _path(path, f"{where}'s rename") or "."
+        if clean_rename:
+            out["rename"] = clean_rename
+        template = str(cfg.get("template") or "")[: blocks.MAX_TEMPLATE]
+        if template.strip():
+            out["template"] = template
+        if not (out["pick"] or clean_rename or template.strip()):
+            raise WorkflowError(f"{where}: a transform needs a pick, a rename or a template.")
+        return out
+    if kind == "dedup":
+        return {"from": _ref(cfg.get("from"), f"{where}'s source"), "path": _path(cfg.get("path"), f"{where}'s path"),
+                "key": _path(cfg.get("key"), f"{where}'s key")}  # fmt: skip
+    if kind == "merge":
+        how = cfg.get("how") or "concat"
+        if how not in blocks.MERGE_HOW:
+            raise WorkflowError(f"{where}: merge must be one of: {', '.join(blocks.MERGE_HOW)}.")
+        src = cfg.get("from") or []
+        if not isinstance(src, list):
+            raise WorkflowError(f"{where}: merge's from must be a list of step ids.")
+        return {"how": how, "from": [_ref(x, f"{where}'s from") for x in src[:MAX_STEPS] if str(x).strip()]}
+    if kind == "sub_workflow":
+        try:
+            wf_id = str(uuid.UUID(str(cfg.get("workflow_id") or "")))
+        except (TypeError, ValueError) as exc:
+            raise WorkflowError(f"{where}: pick the workflow to run.") from exc
+        return {"workflow_id": wf_id, "from": _ref(cfg.get("from"), f"{where}'s source")}
+    raise WorkflowError(f"{where}: unknown step type {kind!r}.")
+
+
 def clean_step(raw: dict, index: int) -> dict:
     if not isinstance(raw, dict):
         raise WorkflowError("Each step must be an object.")
+    from app.workflows.blocks import TYPES
+
+    kind = raw.get("type") or "agent"
+    if kind not in TYPES:
+        raise WorkflowError(f"A step's type must be one of: {', '.join(TYPES)}.")
+    sid = _text(raw.get("id"), 40) or f"s{index + 1}"
+    if kind != "agent":
+        return {
+            "id": sid if sid not in RESERVED_IDS and not re.fullmatch(r"d\d+", sid) else f"s{index + 1}",
+            "name": _text(raw.get("name"), 80) or f"Step {index + 1}",
+            "type": kind,
+            "agent_id": None,
+            "instruction": _text(raw.get("instruction"), 2000),  # a note on what it does; nothing runs it
+            "config": clean_block(kind, raw.get("config"), index),
+            **({"condition": clean_condition(raw.get("condition"))} if raw.get("condition") else {}),
+        }
     instruction = _text(raw.get("instruction"), 6000)
     if not instruction:
         raise WorkflowError(f"Step {index + 1} needs an instruction.")
-    sid = _text(raw.get("id"), 40) or f"s{index + 1}"
     return {
         "id": sid if sid not in RESERVED_IDS and not re.fullmatch(r"d\d+", sid) else f"s{index + 1}",
         "name": _text(raw.get("name"), 80) or f"Step {index + 1}",
@@ -442,6 +525,24 @@ def clean_workflow(body: dict, *, partial: bool = False, current: Workflow | Non
             raise WorkflowError("Loops work in single, sequential and parallel workflows.")
         if st.get("condition") and mode in ("router", "supervisor"):
             raise WorkflowError("Conditions work in single, sequential and parallel workflows; a router or supervisor already decides.")
+    ids_so_far: list[str] = []
+    for i, st in enumerate(steps_now or []):
+        kind = st.get("type") or "agent"
+        if kind != "agent":
+            if mode not in ("single", "sequential", "parallel"):
+                raise WorkflowError(f"Step {i + 1}: {kind} steps work in single, sequential and parallel workflows.")
+            cfg = st.get("config") or {}
+            refs = [cfg.get("from")] if isinstance(cfg.get("from"), str) else list(cfg.get("from") or [])
+            for ref in refs:
+                if ref in ("previous", "input", None, ""):
+                    continue
+                if mode != "sequential" or ref not in ids_so_far:
+                    raise WorkflowError(f'Step {i + 1} reads step "{ref}", which isn\'t an earlier step of this sequential workflow.')
+            if kind == "merge" and (mode != "sequential" or i == 0):
+                raise WorkflowError(f"Step {i + 1}: a merge step joins earlier steps, so it needs a sequential workflow and a step before it.")
+            if kind == "sub_workflow" and current is not None and cfg.get("workflow_id") == str(current.id):
+                raise WorkflowError(f"Step {i + 1}: a workflow can't run itself.")
+        ids_so_far.append(st.get("id") or "")
     if mode == "router" and len(steps_now or []) < 2:
         raise WorkflowError("A router workflow needs at least two steps to choose from.")
     mode_changed = bool(current) and mode != current.mode
@@ -475,7 +576,23 @@ def _agent_ids(wf: dict) -> set[str]:
     return ids
 
 
+async def check_subworkflows(db: AsyncSession, user: User, steps: list, self_id=None) -> None:
+    """A sub_workflow step must name another workflow of this user."""
+    ids = {(s.get("config") or {}).get("workflow_id") for s in steps or [] if s.get("type") == "sub_workflow"}
+    ids.discard(None)
+    if not ids:
+        return
+    if self_id is not None and str(self_id) in ids:
+        raise WorkflowError("A workflow can't run itself as a step.")
+    rows = (
+        await db.execute(select(Workflow.id).where(Workflow.user_id == user.id, Workflow.id.in_([uuid.UUID(i) for i in ids])))
+    ).scalars().all()
+    if len(rows) != len(ids):
+        raise WorkflowError("A sub-workflow step names a workflow you don't have.")
+
+
 async def check_agents(db: AsyncSession, user: User, wf: dict) -> None:
+    await check_subworkflows(db, user, wf.get("steps") or [], wf.get("_self"))
     ids = _agent_ids(wf)
     if not ids:
         return
@@ -619,7 +736,7 @@ async def get_owned(db: AsyncSession, user: User, wf_id) -> Workflow:
 
 async def update(db: AsyncSession, user: User, row: Workflow, body: dict) -> tuple[Workflow, str | None]:
     data = clean_workflow(body, partial=True, current=row)
-    await check_agents(db, user, {"steps": data.get("steps") or [], "merge": data.get("merge") or {}})
+    await check_agents(db, user, {"steps": data.get("steps") or [], "merge": data.get("merge") or {}, "_self": row.id})
     was_webhook = (row.trigger or {}).get("type") == "webhook"
     apply(row, data, user)
     secret = None

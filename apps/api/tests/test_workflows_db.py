@@ -591,3 +591,32 @@ async def test_a_scheduled_run_never_overlaps_one_still_going(wired):
             await runner.create_run(db, user, row, trigger="schedule", run_input="")
         # The user can still start one by hand.
         assert (await runner.create_run(db, user, row, trigger="manual", run_input="")).status == "queued"
+
+
+async def test_dedup_remembers_items_across_runs_and_sub_workflows_run_as_child_runs(wired):
+    factory, calls = wired
+    user, _ = await _user_with_agents(factory)
+    async with _client(factory, user) as c:
+        child = (await c.post("/api/workflows", json={"name": "Child", "mode": "sequential", "steps": [
+            {"name": "Shout", "type": "code", "config": {"code": "[x.upper() for x in input]"}}]})).json()  # fmt: skip
+        parent = (await c.post("/api/workflows", json={"name": "Parent", "mode": "sequential", "steps": [
+            {"id": "new", "name": "New", "type": "dedup", "config": {"from": "input"}},
+            {"id": "sub", "name": "Sub", "type": "sub_workflow", "config": {"workflow_id": child["id"], "from": "previous"}},
+        ]})).json()  # fmt: skip
+        assert parent["steps"][1]["type"] == "sub_workflow", parent
+        first = await _wait(c, (await c.post(f"/api/workflows/{parent['id']}/run", json={"input": "a\nb"})).json()["id"])
+        assert first["status"] == "succeeded", (first["error"], [(s["id"], s["status"], s.get("error")) for s in first["steps"]])
+        assert first["steps"][0]["data"] == ["a", "b"] and '"A"' in first["output"] and calls == []
+        kids = (await c.get(f"/api/workflows/{child['id']}/runs")).json()["runs"]
+        assert len(kids) == 1 and kids[0]["trigger"] == "workflow" and kids[0]["status"] == "succeeded"
+        second = await _wait(c, (await c.post(f"/api/workflows/{parent['id']}/run", json={"input": "b\nc"})).json()["id"])
+        assert second["steps"][0]["data"] == ["c"], second["steps"][0]
+        # A workflow can't run itself, nor another user's workflow.
+        bad = await c.patch(f"/api/workflows/{child['id']}", json={"steps": [
+            {"name": "Loop", "type": "sub_workflow", "config": {"workflow_id": child["id"]}}]})  # fmt: skip
+        assert bad.status_code == 400 and "itself" in bad.json()["detail"]
+    other, _ = await _user_with_agents(factory)
+    async with _client(factory, other) as c:
+        bad = await c.post("/api/workflows", json={"name": "Steal", "mode": "single", "steps": [
+            {"name": "S", "type": "sub_workflow", "config": {"workflow_id": child["id"]}}]})  # fmt: skip
+        assert bad.status_code == 400 and "you don't have" in bad.json()["detail"]

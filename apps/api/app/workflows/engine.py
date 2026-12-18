@@ -326,6 +326,9 @@ def new_records(workflow: dict) -> list[dict]:
         _record(s.get("id") or f"s{i + 1}", s.get("name") or f"Step {i + 1}", s.get("agent_id"), "step")
         for i, s in enumerate(workflow.get("steps") or [])
     ]
+    for rec, s in zip(steps, workflow.get("steps") or []):
+        if (s.get("type") or "agent") != "agent":
+            rec["type"] = s["type"]  # code, transform, dedup, sub_workflow or merge: no agent
     if mode == "parallel":
         return steps + [_record("merge", lead.get("name") or "Merge", lead.get("agent_id"), "merge")]
     if mode == "router":
@@ -405,8 +408,12 @@ async def execute(
     untrusted_input: bool = False,
     records: list[dict] | None = None,
     decide: Decider | None = None,
+    seen=None,
+    run_sub=None,
 ) -> dict:
-    """Run every step. Returns {"status", "output", "error", "steps"}; status is succeeded, failed or needs_approval."""
+    """Run every step. Returns {"status", "output", "error", "steps"}; status is succeeded, failed, waiting_approval or
+    needs_approval. Steps with a `type` other than agent run through app/workflows/blocks.py; `seen` and `run_sub` are
+    their database hooks (dedup and sub_workflow)."""
     mode = workflow.get("mode") or "sequential"
     steps = list(workflow.get("steps") or [])
     notes = list(workflow.get("notes") or [])
@@ -516,7 +523,40 @@ async def execute(
         await changed()
         return failed < len(items)
 
+    async def block(spec: dict, rec: dict, prev: dict | None, by_id: dict, order: list) -> bool:
+        """A step that isn't an agent turn (code, transform, dedup, sub_workflow, merge)."""
+        from app.workflows import blocks
+
+        rec["status"] = "running"
+        rec["started_at"] = _now()
+        rec["kind_detail"] = spec.get("type")
+        await changed()
+        t0 = time.monotonic()
+        try:
+            res = await blocks.run_block(spec, run_input=run_input, prev=prev, by_id=by_id, order=order,
+                                         seen=seen, run_sub=run_sub, rec=rec)  # fmt: skip
+            rec["output"] = _clip(res.get("text") or "", MAX_OUTPUT)
+            if res.get("data") is not None:
+                rec["data"] = res["data"]
+            for key in ("dedup_keys", "child_run", "note"):
+                if res.get(key) is not None:
+                    rec[key] = res[key]
+            rec["status"] = "needs_approval" if res.get("pending") else "succeeded"
+            rec["error"] = ""
+            ok = True
+        except Exception as exc:  # noqa: BLE001 - recorded on the step
+            rec["status"] = "failed"
+            rec["error"] = (str(exc) or type(exc).__name__)[:800]
+            ok = False
+        rec["finished_at"] = _now()
+        rec["duration_ms"] = int((time.monotonic() - t0) * 1000)
+        await changed()
+        return ok
+
     async def run_one(i: int, spec: dict, rec: dict, where: str, prev: dict | None, untrusted: bool) -> bool:
+        if (spec.get("type") or "agent") != "agent":
+            ran = {r["id"]: r for r in recs[:i] if r["status"] == "succeeded"} if mode in ("single", "sequential") else {}
+            return await block(spec, rec, prev, ran, [r["id"] for r in recs[:i]])
         earlier = [(prev["name"], passed_on(prev))] if prev else []
         if spec.get("for_each"):
             return await loop(spec, rec, prev, where, earlier, untrusted)

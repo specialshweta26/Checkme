@@ -5340,3 +5340,10 @@ button.wf-card:hover { border-color: var(--line-strong); background: var(--lift)
 .kb-agent-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 10px; align-items: center; }
 @media (max-width: 560px) { .kb-agent-row { grid-template-columns: 1fr; gap: 4px; } }
 .kb-agent-row select { max-width: 100%; }
+
+/* Workflow steps without an agent (code, transform, dedup, sub-workflow, merge). */
+.wf-node-block { border-style: dashed; }
+.wf-block-icon { display: inline-grid; place-items: center; min-width: 22px; height: 18px; padding: 0 4px; border-radius: 4px; background: var(--lift); font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--text-2xs); }
+.wf-codebox { font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--text-xs); white-space: pre; overflow-x: auto; tab-size: 4; }
+.wf-checks { border: 0; padding: 0; margin: 0; display: grid; gap: 6px; min-width: 0; }
+.wf-checks legend { padding: 0; margin-bottom: 4px; }

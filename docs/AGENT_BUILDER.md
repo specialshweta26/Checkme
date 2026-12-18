@@ -165,6 +165,30 @@ Each step can have, in single, sequential and parallel workflows:
 A step that fails now keeps its conversation, so run history links to it even then. Vendor follow-ups uses all four:
 *Find overdue* returns JSON (retried once), and *Draft follow-ups* runs only if `overdue` isn't empty, once per vendor.
 
+## Steps without an agent
+
+A step's `type` is `agent` (the default) or one of five blocks that run in milliseconds, cost no agent turns and pass
+JSON on (`apps/api/app/workflows/blocks.py`; OpenHuman parity, group 3 phase 2). Settings go in `config`. `from` is
+`previous`, `input` or an earlier step's id (sequential workflows only); paths look like `rows.0.id`.
+
+| Type | Config | What it does |
+| --- | --- | --- |
+| `code` | `{code}` | Python over `input`, `prev` and `steps` (earlier steps by id and name). The result is `result` or the last expression. |
+| `transform` | `{from, pick?, rename?: {new: path}, template?}` | Takes a path, reshapes objects (or each item of a list), or writes a line per item with `{{field}}`. |
+| `dedup` | `{from, path?, key?}` | Keeps only the items (by key) this step hasn't let through in an earlier **successful** run. Keys are sha-256 hashes in `workflow_seen`, written when the run succeeds. |
+| `sub_workflow` | `{workflow_id, from}` | Runs another of the user's workflows as a child run (`trigger = "workflow"`, its own run history) and waits. At most 3 deep, never a workflow already in the chain. If the child parks for an approval, the parent parks too and wakes when the child ends. |
+| `merge` | `{how: concat\|object\|zip, from: [ids]}` | Joins earlier outputs: one list (or stacked texts), one object by step name, or item by item. |
+
+- **The code sandbox** (`sandbox.py`): the code is vetted before it is saved and again before it runs: no import,
+  global, with, class or async, no name or attribute starting with `_`, and no `format`/`format_map`. It runs in a
+  separate isolated Python process (`-I -S`) with 3 s of CPU, a 5 s wall clock, 256 MB of memory (Linux), no file
+  writes, a few open files and only safe builtins (`len`, `sorted`, `sum`, `dict`, …). Data goes in and out as JSON.
+- **Where they work:** single, sequential and parallel workflows (a router or supervisor hands work to agents).
+  `merge` and reading an earlier step by id need a sequential workflow. Conditions work on blocks; loops and retries
+  don't.
+- **Export:** a `sub_workflow` step keeps its workflow's id, so after importing into another account pick the workflow
+  again.
+
 ## Mail, meeting and page triggers
 
 A workflow with a `mail` (`sender`), `meeting` (`minutes` before) or `page` (`url`, `every_minutes`, optional
@@ -323,7 +347,7 @@ All six phases are done and live-tested (PRs 321-330). OpenHuman parity (`docs/O
 | Parity phase | Status |
 | --- | --- |
 | 1. Resumable runs (restart recovery, park on approval, schedule lock) | In progress |
-| 2. Code, transform, dedup, sub-workflow and merge steps | Planned |
+| 2. Code, transform, dedup, sub-workflow and merge steps | In progress |
 | 3. Proposal card from chat | Planned |
 | 4. Canvas in the editor | Planned |
 | 5. Composio app-event triggers | Not planned for now |
