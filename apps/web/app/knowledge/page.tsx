@@ -69,9 +69,9 @@ export default function KnowledgePage() {
           <div className="page-hero">
             <div>
               <span className="eyebrow">Profile</span>
-              <h1>Knowledge bases</h1>
+              <h1>Memory and knowledge</h1>
               <p className="muted">
-                Link a <a href="https://github.com/specialshweta26/Wiki_memory" target="_blank" rel="noreferrer">Memoryx</a> project and your agents
+                Choose where your agents&apos; memory is kept, and link a <a href="https://github.com/specialshweta26/Wiki_memory" target="_blank" rel="noreferrer">Memoryx</a> project and your agents
                 search your company&apos;s documents, wiki and knowledge graph with the <code>org_knowledge</code> tool, citing the file and page.
                 Your own memory stays in Lumio. A team&apos;s knowledge base is searched by every member&apos;s agents.
               </p>
@@ -83,6 +83,8 @@ export default function KnowledgePage() {
             </div>
           </div>
           {error ? <p className="err">{error}</p> : null}
+          {rows !== null ? <MemoryProviders knowledge={rows} /> : null}
+          <h2 className="kb-h2">Knowledge bases</h2>
           {editing === "new" ? (
             <KBForm
               initial={EMPTY}
@@ -310,6 +312,106 @@ function KBForm({ initial, teams, creating, onSave, onCancel }: { initial: Body;
           Cancel
         </button>
       </div>
+    </section>
+  );
+}
+
+type Providers = { default: string; agents: Record<string, string>; agent_list: { id: string; name: string }[]; options: { id: string; name: string; enabled: boolean }[] };
+
+async function providersCall(method = "GET", body?: unknown): Promise<Providers> {
+  const res = await fetch("/api/memory-providers", {
+    method,
+    credentials: "include",
+    cache: "no-store",
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(apiError(data, "Couldn't save the memory provider"));
+  return data as Providers;
+}
+
+// Where each agent's memory is kept (docs/ORG_KNOWLEDGE.md "Memory provider"). Lumio's own memory is always kept too.
+function MemoryProviders({ knowledge }: { knowledge: KB[] }) {
+  const [p, setP] = useState<Providers | null>(null);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState("");
+  const load = useCallback(() => {
+    providersCall()
+      .then(setP)
+      .catch((e) => setError(e.message));
+  }, []);
+  useEffect(load, [load, knowledge.length]);
+  async function save(body: unknown, what: string) {
+    setError("");
+    setSaved("");
+    try {
+      const out = await providersCall("PUT", body);
+      setP((x) => (x ? { ...x, ...out } : x));
+      setSaved(what);
+    } catch (e: any) {
+      setError(e.message);
+    }
+  }
+  if (!p) return error ? <p className="err">{error}</p> : null;
+  const name = (v: string) => (v === "lumio" || !v ? "Lumio (built-in)" : p.options.find((o) => o.id === v)?.name || "Lumio (built-in)");
+  const usable = p.options.filter((o) => o.enabled);
+  return (
+    <section className="wf-section" aria-label="Memory provider">
+      <div className="wf-card-head">
+        <span>
+          <strong>Memory provider</strong>
+          <span className="faint">Where your agents save and recall what they learn about you</span>
+        </span>
+      </div>
+      <div className="kb-providers">
+        <div className={`kb-provider ${p.default === "lumio" ? "on" : ""}`}>
+          <strong>Lumio (built-in)</strong>
+          <span className="faint">Always on. People, facts and past chats, kept in Lumio. It is the fallback whenever another provider is slow or off.</span>
+        </div>
+        <div className={`kb-provider ${p.default !== "lumio" ? "on" : ""}`}>
+          <strong>Memoryx</strong>
+          <span className="faint">
+            Also saves each conversation to a Memoryx project, which extracts facts, preferences and promises, and recalls them before every reply.
+          </span>
+          {usable.length ? null : <span className="faint">Link a knowledge base below first.</span>}
+        </div>
+      </div>
+      <label className="wf-field">
+        <span>Default for all agents</span>
+        <select value={p.default} onChange={(e) => save({ default: e.target.value }, "Default saved.")}>
+          <option value="lumio">Lumio only</option>
+          {usable.map((o) => (
+            <option key={o.id} value={o.id}>
+              Lumio + Memoryx: {o.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {p.agent_list.length ? (
+        <div className="kb-agent-table" role="table" aria-label="Memory provider per agent">
+          {p.agent_list.map((a) => (
+            <label key={a.id} className="kb-agent-row" role="row">
+              <span role="cell">{a.name}</span>
+              <select role="cell" value={p.agents[a.id] || ""} onChange={(e) => save({ agents: { [a.id]: e.target.value } }, `${a.name} saved.`)}>
+                <option value="">Use the default ({name(p.default)})</option>
+                <option value="lumio">Lumio only</option>
+                {usable.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    Lumio + Memoryx: {o.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ))}
+        </div>
+      ) : null}
+      {error ? <p className="err">{error}</p> : null}
+      {saved ? <p className="muted">{saved}</p> : null}
+      <p className="faint">
+        Memoryx keeps each person&apos;s memories apart by their Lumio account, so use a Memoryx <strong>service key</strong> with Write memory access.
+        Deleting your Lumio account also erases your memories there.
+      </p>
     </section>
   );
 }

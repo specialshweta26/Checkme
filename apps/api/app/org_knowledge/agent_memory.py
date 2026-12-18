@@ -1,0 +1,240 @@
+"""Memoryx as a memory provider for agents (docs/ORG_KNOWLEDGE.md "Memory provider").
+
+The user picks a default provider and may override it per agent: Lumio (built-in) or one of their linked Memoryx
+knowledge bases. An agent on Memoryx:
+
+- **recalls** Memoryx's prompt-ready context for the user (`POST /context`) before each reply, next to Lumio's own
+  memory. It waits at most RECALL_TIMEOUT_S; slow or down means the reply uses Lumio's memory alone.
+- **captures** each finished chat turn (`POST /memories` with `messages`, `infer`, `async`), so Memoryx extracts
+  lasting facts, preferences and commitments in its own way.
+- **saves** what the user explicitly asks to remember (`content`, stored as said).
+- **forgets** what the user asks to forget, by searching for it and deleting the matches.
+
+Lumio's own memory is always kept as well, so turning Memoryx off or losing it loses nothing. Memories are the user's
+(`userId` = the Lumio user id, kept apart per user by Memoryx's service keys) and shared by all of their agents that
+use the same knowledge base, as in Lumio. Writes run in the background and never delay or fail a reply.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import KnowledgeBase, MemoryProvider, User, WorkspaceAgent
+from app.org_knowledge import service
+
+log = logging.getLogger(__name__)
+
+LUMIO = "lumio"
+MEMORYX = "memoryx"
+RECALL_TIMEOUT_S = 2.5
+RECALL_TOKENS = 700
+MAX_TURN_CHARS = 6000
+_TASKS: set[asyncio.Task] = set()
+
+
+def _spawn(coro) -> None:
+    """Run a write in the background; keep a reference so it isn't collected mid-flight."""
+    try:
+        task = asyncio.get_running_loop().create_task(coro)
+    except RuntimeError:
+        coro.close()
+        return
+    _TASKS.add(task)
+    task.add_done_callback(_TASKS.discard)
+
+
+def _uuid(value: Any) -> uuid.UUID | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, uuid.UUID):
+        return value
+    try:
+        return uuid.UUID(str(value))
+    except ValueError:
+        return None
+
+
+async def _rows(db: AsyncSession, user: User) -> list[MemoryProvider]:
+    return list((await db.execute(select(MemoryProvider).where(MemoryProvider.user_id == user.id))).scalars().all())
+
+
+def _value(row: MemoryProvider | None) -> str:
+    """"" (use the default), "lumio" or a knowledge base id."""
+    if row is None:
+        return ""
+    if row.provider == MEMORYX and row.knowledge_base_id:
+        return str(row.knowledge_base_id)
+    return LUMIO
+
+
+async def choices(db: AsyncSession, user: User) -> dict:
+    rows = await _rows(db, user)
+    default = next((r for r in rows if r.agent_id is None), None)
+    return {"default": _value(default) or LUMIO, "agents": {str(r.agent_id): _value(r) for r in rows if r.agent_id is not None}}
+
+
+async def set_choice(db: AsyncSession, user: User, agent_id: Any, value: str) -> None:
+    """Set the default (agent_id None) or one agent's provider. value: "" (agent: use the default), "lumio", or the id
+    of a knowledge base this user can read."""
+    aid = _uuid(agent_id)
+    if agent_id not in (None, "") and aid is None:
+        raise service.KnowledgeError("No such agent.")
+    if aid is not None:
+        agent = await db.get(WorkspaceAgent, aid)
+        if agent is None or agent.user_id != user.id:
+            raise service.KnowledgeError("No such agent.")
+    value = str(value or "").strip()
+    kb_id = None
+    if value not in ("", LUMIO):
+        kb_id = _uuid(value)
+        allowed = {r.id for r, _ in await service.visible(db, user)}
+        if kb_id is None or kb_id not in allowed:
+            raise service.KnowledgeError("Pick one of your knowledge bases.")
+    rows = [r for r in await _rows(db, user) if r.agent_id == aid]
+    row = rows[0] if rows else None
+    for extra in rows[1:]:
+        await db.delete(extra)
+    if aid is not None and value == "":
+        if row is not None:
+            await db.delete(row)
+    else:
+        if row is None:
+            row = MemoryProvider(user_id=user.id, agent_id=aid)
+            db.add(row)
+        row.provider = MEMORYX if kb_id else LUMIO
+        row.knowledge_base_id = kb_id
+    await db.commit()
+
+
+async def provider_for(db: AsyncSession, user: User, agent_id: Any = None) -> KnowledgeBase | None:
+    """The Memoryx knowledge base this agent's memory also goes to, or None for Lumio only. A knowledge base that was
+    unlinked, turned off or is no longer readable falls back to Lumio."""
+    rows = await _rows(db, user)
+    if not rows:
+        return None
+    aid = _uuid(agent_id)
+    row = next((r for r in rows if aid is not None and r.agent_id == aid), None) or next((r for r in rows if r.agent_id is None), None)
+    if row is None or row.provider != MEMORYX or not row.knowledge_base_id:
+        return None
+    for kb, _ in await service.visible(db, user):
+        if kb.id == row.knowledge_base_id:
+            return kb if kb.enabled and kb.key_enc else None
+    return None
+
+
+async def _safe(db: AsyncSession, user: User, agent_id: Any) -> KnowledgeBase | None:
+    try:
+        return await provider_for(db, user, agent_id)
+    except Exception:  # noqa: BLE001 - memory must never fail because the provider lookup did
+        log.info("memory provider lookup failed", exc_info=True)
+        try:
+            await db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+
+def _who(user: User) -> dict:
+    return {"userId": str(user.id)}
+
+
+async def _post(kb: KnowledgeBase, path: str, body: dict, *, transport=None) -> dict:
+    return await service.call(kb, "POST", f"/projects/{kb.project_id}{path}", body, transport=transport)
+
+
+async def _quiet(coro, what: str) -> None:
+    try:
+        await coro
+    except Exception as exc:  # noqa: BLE001 - a background write is best effort; Lumio's own copy is kept
+        log.info("memoryx %s skipped: %s", what, exc)
+
+
+async def recall(db: AsyncSession, user: User, agent_id: Any, query: str, *, kb: KnowledgeBase | None = None, transport=None) -> str:
+    """Memoryx's context for this user and question, or "" (not used, slow, down or empty)."""
+    kb = kb or await _safe(db, user, agent_id)
+    q = " ".join(str(query or "").split())[:1000]
+    if kb is None or not q:
+        return ""
+    try:
+        data = await asyncio.wait_for(_post(kb, "/context", {**_who(user), "query": q, "maxTokens": RECALL_TOKENS}, transport=transport),
+                                      RECALL_TIMEOUT_S)  # fmt: skip
+    except Exception as exc:  # noqa: BLE001 - answer with Lumio's memory alone
+        log.info("memoryx recall skipped: %s", type(exc).__name__)
+        return ""
+    result = data.get("result") if isinstance(data.get("result"), dict) else {}
+    text = str(result.get("context") or "").strip()
+    return text[:6000]
+
+
+def merge(local: str, remote: str, name: str) -> str:
+    """Lumio's memory followed by the Memoryx lines it doesn't already have."""
+    if not remote:
+        return local
+    seen = (local or "").lower()
+    lines = [ln for ln in remote.splitlines() if ln.strip() and ln.strip().lower() not in seen]
+    if not lines:
+        return local
+    return ((local + "\n\n") if local else "") + f"From {name} (Memoryx)\n" + "\n".join(lines)
+
+
+async def capture_turn(db: AsyncSession, user: User, agent_id: Any, user_text: str, reply: str, session_id: Any = None) -> None:
+    """Send one finished turn to Memoryx to extract memories from, in the background."""
+    kb = await _safe(db, user, agent_id)
+    if kb is None or not (user_text or "").strip() or not (reply or "").strip():
+        return
+    body = {**_who(user), "messages": [{"role": "user", "content": user_text[:MAX_TURN_CHARS]},
+                                       {"role": "assistant", "content": reply[:MAX_TURN_CHARS]}],
+            "infer": True, "async": True, "metadata": {"source": "lumio"}}  # fmt: skip
+    if session_id:
+        body["conversationId"] = str(session_id)
+    _spawn(_quiet(_post(kb, "/memories", body), "capture"))
+
+
+async def save(db: AsyncSession, user: User, agent_id: Any, text: str) -> None:
+    """Something the user asked to remember, stored as said, in the background."""
+    kb = await _safe(db, user, agent_id)
+    content = " ".join(str(text or "").split())
+    if kb is None or not content:
+        return
+    body = {**_who(user), "content": content[:4000], "infer": False, "metadata": {"source": "lumio"}}
+    _spawn(_quiet(_post(kb, "/memories", body), "save"))
+
+
+async def forget(db: AsyncSession, user: User, agent_id: Any, text: str, *, transport=None, wait: bool = False) -> None:
+    """Delete Memoryx memories of this user that contain `text`."""
+    kb = await _safe(db, user, agent_id)
+    needle = " ".join(str(text or "").split()).lower()
+    if kb is None or len(needle) < 3:
+        return
+
+    async def run():
+        found = await _post(kb, "/memories/search", {**_who(user), "query": needle, "limit": 20}, transport=transport)
+        result = found.get("result") if isinstance(found.get("result"), dict) else found
+        for m in (result.get("memories") or [])[:20]:
+            if not isinstance(m, dict) or not m.get("id"):
+                continue
+            body = str(m.get("memory") or m.get("content") or "").lower()
+            if needle in body:
+                await service.call(kb, "DELETE", f"/projects/{kb.project_id}/memories/{m['id']}?userId={user.id}", transport=transport)
+
+    if wait:
+        await _quiet(run(), "forget")
+    else:
+        _spawn(_quiet(run(), "forget"))
+
+
+async def erase_user(db: AsyncSession, user: User, *, transport=None) -> None:
+    """Before an account is deleted: erase the user's memories in every Memoryx project they used as a provider."""
+    try:
+        ids = {r.knowledge_base_id for r in await _rows(db, user) if r.provider == MEMORYX and r.knowledge_base_id}
+        for kb, _ in await service.visible(db, user):
+            if kb.id in ids:
+                await _quiet(service.call(kb, "DELETE", f"/projects/{kb.project_id}/memories?userId={user.id}", transport=transport), "erase")
+    except Exception:  # noqa: BLE001 - deleting the account must go ahead
+        log.info("memoryx erase skipped", exc_info=True)

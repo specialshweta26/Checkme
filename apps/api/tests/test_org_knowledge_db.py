@@ -59,6 +59,7 @@ async def env(monkeypatch):
     for name, person in people.items():
         app = FastAPI()
         app.include_router(routes.router, prefix="/api")
+        app.include_router(routes.providers_router, prefix="/api")
         app.dependency_overrides[get_db] = db
         app.dependency_overrides[current_user] = (lambda p: (lambda: p))(person)
         clients[name] = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
@@ -116,3 +117,96 @@ async def test_agents_get_only_enabled_bases_they_may_read(env):
         assert list(await for_user(ses, env["people"]["ben"])) == ["company-handbook"]
         assert list(await for_user(ses, env["people"]["cy"])) == []
         assert list(await for_user(ses, env["people"]["ana"])) == ["company-handbook"]
+
+
+async def test_memory_provider_default_and_per_agent(env, monkeypatch):
+    import asyncio
+
+    from app.agents.service import ensure_default_agent
+    from app.models import WorkspaceAgent
+    from app.org_knowledge import agent_memory, service
+
+    ana = env["c"]["ana"]
+    kb = (await ana.post("/api/knowledge-bases", json=BODY)).json()
+    other = (await ana.post("/api/knowledge-bases", json={**BODY, "name": "Second"})).json()
+    async with env["factory"]() as ses:
+        user = env["people"]["ana"]
+        chief = await ensure_default_agent(ses, user)
+        helper = WorkspaceAgent(user_id=user.id, name="Helper")
+        ses.add(helper)
+        await ses.commit()
+        chief_id, helper_id = str(chief.id), str(helper.id)
+
+    got = (await ana.get("/api/memory-providers")).json()
+    assert got["default"] == "lumio" and got["agents"] == {} and {o["name"] for o in got["options"]} == {"Company handbook", "Second"}
+
+    # Someone else's knowledge base can't be chosen.
+    assert (await env["c"]["cy"].put("/api/memory-providers", json={"default": kb["id"]})).status_code == 400
+    assert (await ana.put("/api/memory-providers", json={"agents": {str(uuid.uuid4()): "lumio"}})).status_code == 400
+
+    out = (await ana.put("/api/memory-providers", json={"default": kb["id"], "agents": {helper_id: "lumio"}})).json()
+    assert out == {"default": kb["id"], "agents": {helper_id: "lumio"}}
+
+    calls: list[tuple] = []
+
+    async def fake_call(row, method, path, body=None, *, transport=None):
+        calls.append((row.name, method, path, body))
+        if path.endswith("/context"):
+            return {"ok": True, "result": {"context": "Prefers short answers.\nWorks from Pune."}}
+        if path.endswith("/memories/search"):
+            return {"memories": [{"id": 7, "content": "Works from Pune"}, {"id": 8, "content": "Likes tea"}]}
+        return {"ok": True}
+
+    monkeypatch.setattr(service, "call", fake_call)
+    async with env["factory"]() as ses:
+        user = env["people"]["ana"]
+        assert (await agent_memory.provider_for(ses, user, chief_id)).name == "Company handbook"
+        assert await agent_memory.provider_for(ses, user, helper_id) is None  # its own choice: Lumio only
+        text = await agent_memory.recall(ses, user, chief_id, "where do I work?")
+        assert "Pune" in text and calls[-1][3]["userId"] == str(user.id)
+        merged = agent_memory.merge("Works from Pune.", text, "Company handbook")
+        assert "From Company handbook (Memoryx)" in merged and "Prefers short answers." in merged
+
+        await agent_memory.capture_turn(ses, user, chief_id, "I moved to Pune", "Noted.", "s1")
+        await agent_memory.save(ses, user, chief_id, "Prefers short answers")
+        await agent_memory.capture_turn(ses, user, helper_id, "hi", "hello")  # Lumio only: nothing sent
+        await agent_memory.forget(ses, user, chief_id, "pune", wait=True)
+        await asyncio.sleep(0.05)
+
+    posted = [c for c in calls if c[2].endswith("/memories") and c[1] == "POST"]
+    assert len(posted) == 2
+    assert posted[0][3]["messages"][0]["content"] == "I moved to Pune" and posted[0][3]["infer"] is True
+    assert posted[1][3]["content"] == "Prefers short answers" and posted[1][3]["infer"] is False
+    deleted = [c for c in calls if c[1] == "DELETE"]
+    assert len(deleted) == 1 and "/memories/7" in deleted[0][2]
+
+    # Turning the knowledge base off, or unlinking it, falls back to Lumio.
+    await ana.patch(f"/api/knowledge-bases/{kb['id']}", json={"enabled": False})
+    async with env["factory"]() as ses:
+        assert await agent_memory.provider_for(ses, env["people"]["ana"], chief_id) is None
+    await ana.delete(f"/api/knowledge-bases/{kb['id']}")
+    assert (await ana.get("/api/memory-providers")).json()["default"] == "lumio"
+    assert (await ana.put("/api/memory-providers", json={"default": other["id"]})).status_code == 200
+
+
+async def test_recall_never_waits_long_or_fails_the_reply(env, monkeypatch):
+    import asyncio
+
+    from app.org_knowledge import agent_memory, service
+
+    ana = env["c"]["ana"]
+    kb = (await ana.post("/api/knowledge-bases", json=BODY)).json()
+    await ana.put("/api/memory-providers", json={"default": kb["id"]})
+
+    async def slow(*a, **k):
+        await asyncio.sleep(10)
+
+    async def broken(*a, **k):
+        raise service.KnowledgeError("down")
+
+    monkeypatch.setattr(agent_memory, "RECALL_TIMEOUT_S", 0.2)
+    async with env["factory"]() as ses:
+        monkeypatch.setattr(service, "call", slow)
+        assert await agent_memory.recall(ses, env["people"]["ana"], None, "hello") == ""
+        monkeypatch.setattr(service, "call", broken)
+        assert await agent_memory.recall(ses, env["people"]["ana"], None, "hello") == ""

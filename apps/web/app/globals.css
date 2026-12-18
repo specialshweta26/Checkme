@@ -5330,3 +5330,11 @@ button.wf-card:hover { border-color: var(--line-strong); background: var(--lift)
 /* Knowledge bases (app/knowledge) */
 .kb-results { display: grid; gap: 8px; margin-top: 8px; font-size: 14px; overflow-wrap: anywhere; }
 .kb-results p { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--surface-2, rgba(127,127,127,.08)); }
+.kb-h2 { font-size: 17px; margin: 18px 0 4px; }
+.kb-providers { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 10px 0; }
+.kb-provider { display: grid; gap: 4px; padding: 12px; border: 1px solid var(--line, rgba(127,127,127,.25)); border-radius: 10px; }
+.kb-provider.on { border-color: var(--accent, #3b6cff); box-shadow: 0 0 0 1px var(--accent, #3b6cff) inset; }
+.kb-agent-table { display: grid; gap: 6px; margin-top: 8px; }
+.kb-agent-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 10px; align-items: center; }
+@media (max-width: 560px) { .kb-agent-row { grid-template-columns: 1fr; gap: 4px; } }
+.kb-agent-row select { max-width: 100%; }

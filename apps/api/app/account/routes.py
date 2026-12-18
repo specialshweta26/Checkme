@@ -281,6 +281,9 @@ async def delete_my_account(body: DeleteIn, response: Response, user: User = Dep
     from app.security import SESSION_COOKIE
 
     outside = await _outside_copies(db, user)
+    from app.org_knowledge.agent_memory import erase_user
+
+    await erase_user(db, user)  # memories kept in a Memoryx project used as a memory provider
     rows = await delete_user_data(db, user.id)
     log.info("account deleted: %s rows, %s", rows, outside)
     response.delete_cookie(SESSION_COOKIE, path="/")
