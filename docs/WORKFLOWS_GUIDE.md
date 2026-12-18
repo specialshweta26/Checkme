@@ -185,7 +185,8 @@ the workflow off or on. A workflow that is off doesn't run on its schedule or fr
 | Queued / Running | The run has started. |
 | Succeeded | Every step finished. The last step's output, or the merge output, is the result. |
 | Failed | A step failed. Open the run to see which step and why. |
-| Needs approval | An agent wants to send or change something. Open that step's conversation and approve or decline it. |
+| Paused for approval | A step wants to send or change something. Open that step's conversation and approve or decline it. The run then carries on from the next step by itself. |
+| Needs approval | (Supervisor workflows) An agent wants to send or change something. Open that step's conversation and approve or decline it. |
 | Waiting for your OK | The workflow asks before triggered runs. Click **Approve and run** or **Decline**. |
 | Declined / Expired | You declined the run, or nobody answered within 3 days. |
 
@@ -249,6 +250,8 @@ text in it can't make an agent send or change anything without your approval.
 - 3 runs at the same time per person.
 - A schedule can't repeat more often than every 15 minutes.
 - Webhooks: 64 KB per payload, and 20 runs per workflow per hour.
+- A scheduled run is skipped while the workflow's last run is still going or paused for approval.
+- If the server restarts during a run, the run continues by itself within a few minutes from the step it was on.
 
 ## Troubleshooting
 
@@ -257,6 +260,6 @@ text in it can't make an agent send or change anything without your approval.
 | The page sends me to the login page | Sign in again. Your session ended. |
 | "3 workflow runs are already going" | Wait for a running workflow to finish. |
 | A step failed | Open the run, read the step's error, and fix its instruction or its agent's connections. |
-| The run is stuck on **Needs approval** | Open that step's conversation and approve or decline the action. |
+| The run is stuck on **Paused for approval** or **Needs approval** | Open that step's conversation and approve or decline the action. |
 | The webhook returns 404 | Check the address and the secret. If you made a new secret, update it in the other app. |
 | A scheduled workflow didn't run | Check that the switch is on and that **Next run** shows a time. |

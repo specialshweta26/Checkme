@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -25,7 +26,7 @@ def wired(factory, monkeypatch):  # noqa: F811
 
     calls = []
 
-    def fake_runner(user_id, wf_name):
+    def fake_runner(user_id, wf_name, run_id=None):
         async def run_step(step, prompt, *, untrusted):
             calls.append({"user": user_id, "step": step.get("name"), "prompt": prompt, "untrusted": untrusted})
             await asyncio.sleep(0.01)
@@ -477,3 +478,116 @@ async def test_workflows_can_be_built_changed_and_run_from_chat(wired):
 
     names, _, signal = GROUPS["workflows"]
     assert names.match("workflow_create") and signal.search("set up a workflow that runs every weekday")
+
+
+# ---------------------------------------------------------------- resumable runs (OpenHuman parity, group 3 phase 1)
+
+from app.workflows import service  # noqa: E402
+
+
+async def test_a_run_cut_off_by_a_restart_resumes_from_the_first_step_not_done(wired):
+    from sqlalchemy import update
+
+    from app.models import WorkflowRun
+    from app.workflows import runner
+
+    factory, calls = wired
+    user, _ = await _user_with_agents(factory)
+    async with _client(factory, user) as c:
+        wf = (await c.post("/api/workflows", json={"name": "Three", "mode": "sequential", "steps": [
+            {"name": "A", "instruction": "a"}, {"name": "B", "instruction": "b"}, {"name": "C", "instruction": "c"}]})).json()  # fmt: skip
+        async with factory() as db:
+            row = await service.get_owned(db, user, wf["id"])
+            run = await runner.create_run(db, user, row, trigger="manual", run_input="go")
+            steps = [dict(s) for s in run.steps]
+            steps[0].update(status="succeeded", output="A before the restart")
+            steps[1].update(status="running")
+            old = datetime.now(timezone.utc) - timedelta(minutes=10)
+            await db.execute(update(WorkflowRun).where(WorkflowRun.id == run.id).values(status="running", steps=steps, started_at=old, heartbeat_at=old))
+            await db.commit()
+        # A run with a fresh heartbeat is left alone.
+        async with factory() as db:
+            fresh = await runner.create_run(db, user, row, trigger="manual", run_input="busy")
+            await db.execute(update(WorkflowRun).where(WorkflowRun.id == fresh.id).values(status="running", heartbeat_at=datetime.now(timezone.utc)))
+            await db.commit()
+        started = await runner.recover_runs()
+        assert run.id in started and fresh.id not in started
+        done = await _wait(c, str(run.id))
+        assert done["status"] == "succeeded" and done["output"] == "done: C"
+        mine = [x["step"] for x in calls if "go" in x["prompt"]]
+        assert mine == ["B", "C"] and "A before the restart" in [x for x in calls if x["step"] == "B"][-1]["prompt"]
+        async with factory() as db:
+            assert (await db.get(WorkflowRun, run.id)).meta["resumes"] == 1
+            # Too many restarts: it fails instead of looping.
+            await db.execute(update(WorkflowRun).where(WorkflowRun.id == fresh.id).values(
+                heartbeat_at=old, meta={**(await db.get(WorkflowRun, fresh.id)).meta, "resumes": runner.MAX_RESUMES}))  # fmt: skip
+            await db.commit()
+        assert fresh.id not in await runner.recover_runs()
+        gone = (await c.get(f"/api/workflows/runs/{fresh.id}")).json()
+        assert gone["status"] == "failed" and "interrupted" in gone["error"]
+
+
+async def test_a_step_approval_parks_the_run_and_finishing_the_job_resumes_it(wired, monkeypatch):
+    from app.jobs import service as jobs
+    from app.models import AgentJob, WorkflowRun
+    from app.workflows import runner
+
+    factory, calls = wired
+    user, (chief,) = await _user_with_agents(factory)
+    job_ids: list = []
+
+    def pending_runner(user_id, wf_name, run_id=None):
+        async def run_step(step, prompt, *, untrusted):
+            calls.append({"user": user_id, "step": step.get("name"), "prompt": prompt, "untrusted": untrusted})
+            if step.get("name") == "Send":
+                async with factory() as db:
+                    job = AgentJob(user_id=user_id, agent_id=chief.id, status="waiting_approval", kind="scheduled", role="worker",
+                                   title="Send", prompt=prompt, meta={"workflow": True, "workflow_run": str(run_id)})  # fmt: skip
+                    db.add(job)
+                    await db.commit()
+                    job_ids.append(job.id)
+                return {"text": "Draft ready, needs OK", "used_tools": [], "pending": True, "job": str(job.id), "session_id": None}
+            return {"text": f"done: {step.get('name')}", "used_tools": [], "pending": False, "session_id": None}
+
+        return run_step
+
+    monkeypatch.setattr(runner, "make_step_runner", pending_runner)
+    async with _client(factory, user) as c:
+        wf = (await c.post("/api/workflows", json={"name": "Mail", "mode": "sequential", "steps": [
+            {"name": "Draft", "instruction": "d"}, {"name": "Send", "instruction": "s"}, {"name": "Log", "instruction": "l"}]})).json()  # fmt: skip
+        run = (await c.post(f"/api/workflows/{wf['id']}/run", json={"input": "x"})).json()
+        parked = await _wait(c, run["id"], until=("waiting_approval", "failed", "succeeded"))
+        assert parked["status"] == "waiting_approval" and parked["finished_at"] is None
+        assert [s["status"] for s in parked["steps"]] == ["succeeded", "needs_approval", "pending"]
+        assert "Log" not in [x["step"] for x in calls]
+        # The user approves; the job runs the action and finishes. after_terminal hands the run back.
+        async with factory() as db:
+            job = await db.get(AgentJob, job_ids[0])
+            job.status, job.result = "done", "Sent the mail to Acme."
+            await jobs._workflow_step_ended(db, job)
+            assert (await db.get(WorkflowRun, uuid.UUID(run["id"]))).status == "queued"
+            await db.commit()
+        done = await _wait(c, run["id"])
+        assert done["status"] == "succeeded" and done["steps"][1]["output"] == "Sent the mail to Acme."
+        assert [x["step"] for x in calls].count("Send") == 1 and "Sent the mail to Acme." in calls[-1]["prompt"]
+
+
+async def test_a_scheduled_run_never_overlaps_one_still_going(wired):
+    from sqlalchemy import update
+
+    from app.models import WorkflowRun
+    from app.workflows import runner
+
+    factory, _ = wired
+    user, _ = await _user_with_agents(factory)
+    async with _client(factory, user) as c:
+        wf = (await c.post("/api/workflows/from-template", json={"template": "kpi_digest"})).json()
+    async with factory() as db:
+        row = await service.get_owned(db, user, wf["id"])
+        first = await runner.create_run(db, user, row, trigger="schedule", run_input="")
+        await db.execute(update(WorkflowRun).where(WorkflowRun.id == first.id).values(status="waiting_approval"))
+        await db.commit()
+        with pytest.raises(runner.RunLimit, match="still busy"):
+            await runner.create_run(db, user, row, trigger="schedule", run_input="")
+        # The user can still start one by hand.
+        assert (await runner.create_run(db, user, row, trigger="manual", run_input="")).status == "queued"
