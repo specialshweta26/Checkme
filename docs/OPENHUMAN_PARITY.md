@@ -280,7 +280,7 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 |---|---|---|
 | Parity doc | Merged | [#334](https://github.com/specialshweta26/Checkme/pull/334) |
 | 2a Compression | Built: middleware, 7 compressors, recoverable originals, savings in run traces and `/me/usage` | |
-| 2b First-turn scout | Planned | |
+| 2b First-turn scout | Built: chats, inbox, jobs, documents, named apps; condensed when long | |
 | 3 Workflows | Planned | |
 | 1, 4, 5 | Planned | |
 | 6 Images (OpenAI, BYOK + platform) | Built | (this PR) |

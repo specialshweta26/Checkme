@@ -261,6 +261,7 @@ class Settings(BaseSettings):
     role_gate: bool = True  # specialists point out-of-role requests to the right agent (agents/role_gate.py)
     fact_check: bool = True  # figures in a reply from connector data must match it (agent/fact_check.py)
     mcp_tool_timeout_s: int = 600  # how long a connected MCP tool may take (slow dashboards and reports)
+    first_turn_scout: bool = True  # gather account context before a new chat's first reply (app/agent/scout.py)
     tool_compression: bool = True  # compress tool output by content type before the model reads it (app/agent/compress)
     trim_old_pages: bool = True  # send only the latest page result in full to the model (long browser runs stay fast)
     # Operator-style browsing by sight (app/agent/vision_browser.py): on by default; the model defaults to OPENAI_MODEL.
