@@ -839,8 +839,14 @@ function LiveMeeting({ meeting, enabled, onBack, onDone }: { meeting: Meeting; e
     const t = window.setInterval(() => setElapsed(rec.elapsed()), 1000);
     return () => window.clearInterval(t);
   }, [live, rec]);
-  useEffect(() => transcriptEnd.current?.scrollIntoView({ block: "nearest" }), [m.transcript.length]);
-  useEffect(() => answersEnd.current?.scrollIntoView({ block: "nearest" }), [m.questions.length]);
+  useEffect(() => {
+    // A block body: newer browsers return a Promise from scrollIntoView, and React would call it as the cleanup.
+    transcriptEnd.current?.scrollIntoView({ block: "nearest" });
+  }, [m.transcript.length]);
+  useEffect(() => {
+    // A block body: newer browsers return a Promise from scrollIntoView, and React would call it as the cleanup.
+    answersEnd.current?.scrollIntoView({ block: "nearest" });
+  }, [m.questions.length]);
   useEffect(() => {
     const onVis = () => setHidden(document.visibilityState === "hidden");
     document.addEventListener("visibilitychange", onVis);

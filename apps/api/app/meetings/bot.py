@@ -185,6 +185,34 @@ class BotProvider(Protocol):
 
     async def stop(self, handle: str) -> None: ...
 
+    async def keepalive(self, handle: str, seconds: int) -> None: ...
+
+
+def sandbox_seconds(minutes: int) -> int:
+    """How long a bot's sandbox lives when created or kept alive: the bot's limit plus 15 minutes, but never more than
+    E2B allows (1 hour on Hobby, 24 on Pro; ``E2B_SANDBOX_TIMEOUT``). Heartbeats keep it alive for longer calls."""
+    cap = max(300, int(get_settings().e2b_sandbox_timeout or 3600))
+    return min(int(minutes) * 60 + 15 * 60, cap)
+
+
+KEEPALIVE_EVERY_S = 600
+
+
+def keepalive_due(bot: dict, now: datetime | None = None) -> int:
+    """Seconds to extend the sandbox by now, or 0: every 10 minutes while the bot is live, up to its time limit."""
+    if bot.get("state") not in LIVE or not bot.get("handle"):
+        return 0
+    now = now or datetime.now(timezone.utc)
+    try:
+        last = datetime.fromisoformat(str(bot.get("kept_alive_at") or bot.get("started_at")))
+        start = datetime.fromisoformat(str(bot.get("started_at")))
+    except (TypeError, ValueError):
+        return 0
+    if (now - last).total_seconds() < KEEPALIVE_EVERY_S:
+        return 0
+    left = max_minutes() * 60 + 15 * 60 - (now - start).total_seconds()
+    return int(min(left, sandbox_seconds(max_minutes()))) if left > 60 else 0
+
 
 INSTALL = (
     "(python3 -c 'import playwright' 2>/dev/null || python3 -m pip install -q --user playwright "
@@ -206,7 +234,7 @@ class E2BBotRunner:
         s = get_settings()
         kwargs: dict[str, Any] = {
             "resolution": e2b_box.RESOLUTION,
-            "timeout": spec.max_minutes * 60 + 15 * 60,  # a backstop: the sandbox dies even if nobody stops it
+            "timeout": sandbox_seconds(spec.max_minutes),  # a backstop: the sandbox dies even if nobody stops it
             "metadata": {"app": "checkme", "checkme_bot": spec.meeting_id},
             "api_key": e2b_box._api_key(),
         }
@@ -253,6 +281,15 @@ class E2BBotRunner:
     async def stop(self, handle: str) -> None:
         if handle:
             await asyncio.to_thread(self._kill, handle)
+
+    def _extend(self, handle: str, seconds: int) -> None:
+        from app.connectors import e2b_box
+
+        e2b_box._sdk().Sandbox.set_timeout(handle, int(seconds), api_key=e2b_box._api_key())
+
+    async def keepalive(self, handle: str, seconds: int) -> None:
+        if handle and seconds > 0:
+            await asyncio.to_thread(self._extend, handle, seconds)
 
 
 _override: BotProvider | None = None
@@ -302,8 +339,8 @@ async def launch(meeting_id: Any) -> None:
         try:
             handle = await p.start(spec)
         except Exception as exc:  # noqa: BLE001
-            log.warning("meeting bot start failed: %s", type(exc).__name__)
-            state, note = "failed", str(exc)[:200] if isinstance(exc, BotError) else "The bot couldn't start. Try again."
+            log.warning("meeting bot start failed: %s", type(exc).__name__, exc_info=True)
+            state, note = "failed", start_error(exc)
     async with SessionLocal() as db:
         m = (await db.execute(select(Meeting).where(Meeting.id == meeting_id).with_for_update())).scalar_one_or_none()
         if m is None:
@@ -327,6 +364,31 @@ async def launch(meeting_id: Any) -> None:
         await db.commit()
     if stopped and handle and p is not None:
         await p.stop(handle)  # the user stopped it while it was starting
+
+
+def start_error(exc: BaseException) -> str:
+    """Why the bot couldn't start, safe to show (never a key)."""
+    if isinstance(exc, BotError):
+        return str(exc)[:300]
+    try:
+        from app.connectors import e2b_box
+
+        return e2b_box.describe_error(exc).replace("could not start the computer", "the bot couldn't start")[:300]
+    except Exception:  # noqa: BLE001
+        return "The bot couldn't start. Try again."
+
+
+async def keep_alive(bot: dict) -> dict:
+    """Extend a live bot's sandbox when due (from the bot's own heartbeats); returns the bot with the time noted."""
+    seconds = keepalive_due(bot)
+    p = provider()
+    if not seconds or p is None or not hasattr(p, "keepalive"):
+        return bot
+    try:
+        await p.keepalive(str(bot["handle"]), seconds)
+    except Exception as exc:  # noqa: BLE001 - the sandbox's own timeout still ends it
+        log.info("meeting bot keepalive: %s", type(exc).__name__)
+    return {**bot, "kept_alive_at": now_iso()}
 
 
 def launch_later(meeting_id: Any) -> None:

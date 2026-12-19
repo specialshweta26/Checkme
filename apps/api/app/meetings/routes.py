@@ -318,7 +318,7 @@ async def bot_ingest(body: IngestIn, db: AsyncSession = Depends(get_db), authori
         m.transcript, added = bot.add_lines(m.transcript or [], body.lines)
         if added:
             m.seconds = max(float(m.seconds or 0), max(a["at"] for a in added))
-    after = bot.advance(before, body.status, body.note)
+    after = await bot.keep_alive(bot.advance(before, body.status, body.note))
     m.bot = after
     if m.status == "planned" and after.get("state") in bot.LIVE:
         m.status = "recording"
