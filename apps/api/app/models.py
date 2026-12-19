@@ -1369,6 +1369,20 @@ class ChannelPref(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class ChannelInstall(Base):
+    """A workspace that installed a Checkme bot (Slack, Teams): its id and the bot token, encrypted. See app/channels."""
+
+    __tablename__ = "channel_installs"
+    channel: Mapped[str] = mapped_column(String(20), primary_key=True)
+    team_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    team_name: Mapped[str] = mapped_column(String(200), default="")
+    token_enc: Mapped[str] = mapped_column(Text, default="")
+    meta: Mapped[dict] = mapped_column(JSONB, default=dict)
+    installed_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class ChannelLinkCode(Base):
     """A short-lived one-time code the user sends from WhatsApp ("link CODE") to link their number."""
 

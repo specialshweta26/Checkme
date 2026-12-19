@@ -76,6 +76,7 @@ WhatsApp's older routes (`/api/channels/whatsapp/...`, webhooks included) are un
 |---|---|---|---|
 | WhatsApp | Live | Twilio or Meta webhook | [WHATSAPP.md](WHATSAPP.md) |
 | Telegram | Code shipped; on when its settings are set | Bot API webhook | [Telegram](#telegram) |
+| Slack | Code shipped; on when its settings are set | Events API + interactivity | [Slack](#slack) |
 
 ## Telegram
 
@@ -102,6 +103,36 @@ One shared Checkme bot serves every user (`app/channels/telegram.py`).
     over 20 MB.
   - "Typing…" shows while a message is being handled.
   - Replies use Telegram's HTML mode. A part Telegram can't parse is re-sent as plain text.
+
+## Slack
+
+Checkme is a Slack app that people talk to in a direct message (`app/channels/slack.py`).
+
+- **Setup.**
+  1. At [api.slack.com/apps](https://api.slack.com/apps), create an app and add a bot user.
+  2. Give the bot these token scopes: `chat:write`, `im:history`, `im:read`, `im:write`, `users:read`,
+     `files:read`.
+  3. Under **App Home**, turn on the Messages tab and allow users to send messages.
+  4. Turn on **Event Subscriptions**: the request URL is `PUBLIC_WEB_URL/api/channels/slack/events`, and the bot
+     events are `message.im`, `app_uninstalled` and `tokens_revoked`.
+  5. Turn on **Interactivity**: the request URL is `PUBLIC_WEB_URL/api/channels/slack/interactions`.
+  6. Set `SLACK_SIGNING_SECRET`, and `SLACK_APP_ID` for the "open in Slack" link. Then either:
+     - **One workspace:** install the app there and set `SLACK_BOT_TOKEN` (`xoxb-…`);
+     - **Any workspace ("Add to Slack"):** set `SLACK_CLIENT_ID` and `SLACK_CLIENT_SECRET`, and add the redirect URL
+       `PUBLIC_WEB_URL/api/channels/slack/oauth/callback`. Each workspace's bot token is stored encrypted in
+       `channel_installs`. The person who installed the app is linked at once, and colleagues link with a code.
+       Uninstalling the app deletes the stored token.
+- **Linking.** **Add to Slack** installs the app and links you in one step. Otherwise, use **Use a link code** and
+  send `link CODE` to the Checkme app's Messages tab.
+- **Security.**
+  - Every request is checked against Slack's v0 signature, and requests older than 5 minutes are rejected.
+  - Only direct messages from people are accepted. Bots, edits and messages in channels are ignored.
+  - The address is `<team id>:<user id>`.
+- **Capabilities.**
+  - Block Kit buttons for approvals (Approve is styled primary, Deny danger) and for options.
+  - Replies are mrkdwn.
+  - Files you send are read through the bot token. Files the agent attaches are sent as links: uploading needs
+    Slack's two-step external upload, which isn't built yet.
 
 ## Adding a channel
 

@@ -114,7 +114,9 @@ def _load() -> None:
     if _loaded:
         return
     _loaded = True
-    from app.channels import telegram, whatsapp  # noqa: F401
+    from app.channels import whatsapp  # noqa: F401  (registration order = display order)
+    from app.channels import telegram  # noqa: F401
+    from app.channels import slack  # noqa: F401
 
 
 async def startup() -> None:

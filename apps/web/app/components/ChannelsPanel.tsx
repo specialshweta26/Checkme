@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
+  channelInstallUrl,
   channelLinkCode,
   channelsOverview,
   channelUnlink,
@@ -153,6 +154,18 @@ export function ChannelConnect({ channel, onChange }: { channel: ChannelInfo; on
     }
   }
 
+  async function install() {
+    setBusy("install");
+    setError("");
+    try {
+      const url = await channelInstallUrl(channel.id);
+      if (url) window.location.href = url;
+    } catch (err: any) {
+      setError(err.message || "Could not start the install");
+      setBusy("");
+    }
+  }
+
   async function unlink(id: string) {
     setBusy(id);
     setError("");
@@ -216,8 +229,13 @@ export function ChannelConnect({ channel, onChange }: { channel: ChannelInfo; on
       {error ? <p className="err" style={{ margin: 0 }}>{error}</p> : null}
       {channel.enabled && !(code && left > 0) ? (
         <div className="conn-actions">
-          <button className="btn" disabled={busy === "code"} onClick={connect}>
-            {busy === "code" ? "Creating code…" : links.length ? "Connect another account" : `Connect ${channel.label}`}
+          {channel.install ? (
+            <button className="btn" disabled={busy === "install"} onClick={install}>
+              {busy === "install" ? "Opening…" : `Add to ${channel.label}`}
+            </button>
+          ) : null}
+          <button className={channel.install ? "btn secondary" : "btn"} disabled={busy === "code"} onClick={connect}>
+            {busy === "code" ? "Creating code…" : links.length ? "Connect another account" : channel.install ? "Use a link code" : `Connect ${channel.label}`}
           </button>
         </div>
       ) : null}

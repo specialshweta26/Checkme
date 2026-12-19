@@ -330,6 +330,15 @@ class Settings(BaseSettings):
     telegram_webhook_secret: str = ""
     telegram_bot_username: str = ""  # for the t.me deep link; looked up with getMe when empty
 
+    # Slack: a Slack app with a bot user. Events (message.im) go to PUBLIC_WEB_URL/api/channels/slack/events and
+    # interactivity to .../slack/interactions, both signed with SLACK_SIGNING_SECRET. SLACK_BOT_TOKEN serves one
+    # workspace; with SLACK_CLIENT_ID/SECRET any workspace can install it ("Add to Slack"), tokens stored encrypted.
+    slack_signing_secret: str = ""
+    slack_bot_token: str = ""
+    slack_client_id: str = ""
+    slack_client_secret: str = ""
+    slack_app_id: str = ""  # for the "open the app" link
+
     # Routing knobs, tuned by the routing eval.
     route_margin: float = 0.08
     max_tool_schemas: int = 12
