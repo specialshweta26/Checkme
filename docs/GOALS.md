@@ -21,3 +21,25 @@ agents sees the same list; another user never does.
 - **Safety:** after a turn has read third-party content (a page, an email, a webhook), `goals_add` saves the goal as
   `proposed`, so it waits on Today for the user's Accept, and `goals_update` can't reword or reactivate a goal.
   Outside text can't plant a goal that then steers every later turn.
+
+## 2. Conversation goal and token budget
+
+A conversation can hold one goal: an objective, a status, and an optional token budget.
+
+- **Store:** the `conversation_goals` table, one row per chat session: objective (≤500 chars), status
+  `active | paused | budget_limited | complete`, `budget_tokens` (0 = no budget), `used_tokens`, summary.
+- **Metering:** each finished chat turn in the conversation adds its tokens (input + output) from the turn's usage
+  tally (`app/agent/usage.py`), in one `UPDATE` so turns finishing together are counted correctly. Only `active` and
+  `budget_limited` goals are metered, so a paused or finished goal stops counting. Background jobs started from the
+  chat aren't counted yet.
+- **Budget hold:** when an active goal's use reaches its budget, it becomes `budget_limited`. The next message gets a
+  short fixed reply (no model call, route `goal_budget`) asking the user to raise the budget, pause or finish the goal.
+  Raising the budget above what's used makes it active again.
+- **API:** `GET | PUT | PATCH | DELETE /api/goals/thread/{session_id}`. PUT sets or replaces the objective (and,
+  optionally, the budget). PATCH changes the status (`active | paused | complete`) or the budget. Only the
+  conversation's owner can see or change it.
+- **Agent:** `goal_set` (objective only: only the user sets a budget), `goal_get`, `goal_complete` (with a one-line
+  summary). The goal, its status and the budget left go into the turn's context; when little is left the agent is
+  told to wrap up.
+- **Chat:** a slim bar under the chat header shows the objective, status, a usage meter, and Raise budget, Pause,
+  Resume or Done buttons. "Set a goal for this chat" opens a small form. Group chats don't show it.

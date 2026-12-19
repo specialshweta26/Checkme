@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import uuid
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.deps import current_user
-from app.goals import service
+from app.goals import service, thread
 from app.models import User
 
 router = APIRouter(prefix="/goals", tags=["goals"])
@@ -46,3 +48,56 @@ async def update_goal(short_id: str, body: GoalPatch, user: User = Depends(curre
     except service.GoalError as exc:
         raise HTTPException(404 if "No goal" in str(exc) else 400, str(exc)) from exc
     return service.serialize(goal)
+
+
+# ---------------------------------------------------------------- one goal per conversation (docs/GOALS.md)
+
+
+class ThreadGoalIn(BaseModel):
+    objective: str
+    budget_tokens: int | None = None
+
+
+class ThreadGoalPatch(BaseModel):
+    status: str | None = None
+    budget_tokens: int | None = None
+
+
+async def _own_session(db: AsyncSession, user: User, session_id: uuid.UUID) -> None:
+    from app.models import ChatSession
+
+    sess = await db.get(ChatSession, session_id)
+    if sess is None or sess.user_id != user.id:
+        raise HTTPException(404, "Unknown conversation")
+
+
+@router.get("/thread/{session_id}")
+async def get_thread_goal(session_id: uuid.UUID, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    await _own_session(db, user, session_id)
+    return {"goal": thread.serialize(await thread.get(db, user.id, session_id))}
+
+
+@router.put("/thread/{session_id}")
+async def set_thread_goal(session_id: uuid.UUID, body: ThreadGoalIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    await _own_session(db, user, session_id)
+    try:
+        goal = await thread.set_goal(db, user.id, session_id, body.objective, body.budget_tokens)
+    except thread.ThreadGoalError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"goal": thread.serialize(goal)}
+
+
+@router.patch("/thread/{session_id}")
+async def change_thread_goal(session_id: uuid.UUID, body: ThreadGoalPatch, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    await _own_session(db, user, session_id)
+    try:
+        goal = await thread.change(db, user.id, session_id, status=body.status, budget_tokens=body.budget_tokens)
+    except thread.ThreadGoalError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"goal": thread.serialize(goal)}
+
+
+@router.delete("/thread/{session_id}")
+async def clear_thread_goal(session_id: uuid.UUID, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    await _own_session(db, user, session_id)
+    return {"cleared": await thread.clear(db, user.id, session_id)}
