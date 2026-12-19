@@ -3723,6 +3723,33 @@ body.app-dark .att-preview-scroll {
 .today-card time { white-space: nowrap; }
 .today-empty { margin: 28px 8px; }
 .agent-avatar.today-face { width: 34px; height: 34px; flex: none; }
+/* Today: the background check panel (docs/GOALS.md "Background loop"). */
+.today-mark.loop { color: #93c5fd; }
+.loop-when { color: var(--muted); font-size: 12px; }
+.loop-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.loop-actions > button:not(.loop-switch) { min-height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: var(--text); font-size: 12.5px; font-weight: 600; }
+.loop-actions > button:not(.loop-switch):hover { background: var(--lift); }
+.loop-switch { position: relative; width: 40px; height: 24px; border: 0; border-radius: 99px; background: var(--lift); padding: 0; flex: none; }
+.loop-switch span { position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 99px; background: #fff; transition: transform 160ms ease; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); }
+.loop-switch.on { background: #3b82f6; }
+.loop-switch.on span { transform: translateX(16px); }
+.loop-error { color: #f0a8b0; font-size: 12.5px; margin: 0 8px 6px; }
+.loop-message { color: var(--muted); font-size: 12.5px; margin: 0 8px 6px; }
+.loop-empty { margin: 12px 8px; }
+.loop-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.loop-list li { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 4px 4px 8px; border-radius: 12px; }
+.loop-list li:hover { background: var(--lift); }
+.loop-kind { flex: none; padding: 2px 8px; border-radius: 99px; font-size: 11px; font-weight: 650; background: var(--lift); color: var(--text); }
+.loop-kind.escalate { background: rgba(245, 193, 108, 0.18); color: var(--warn-text, #f5c16c); }
+.loop-text { flex: 1; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+.loop-text small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.loop-open { flex: none; min-height: 34px; padding: 0 12px; border-radius: 10px; background: #3b82f6; color: #fff; font-size: 12.5px; font-weight: 600; display: inline-flex; align-items: center; }
+.loop-dismiss { flex: none; width: 36px; height: 36px; display: grid; place-items: center; border: 0; border-radius: 10px; background: transparent; color: var(--muted); }
+.loop-dismiss:hover { background: var(--lift); color: var(--text); }
+@media (max-width: 860px) {
+  .loop-card header { flex-wrap: wrap; }
+  .loop-actions { margin-left: 0; width: 100%; justify-content: space-between; }
+}
 /* Chat: the conversation's task board drawer (docs/GOALS.md). */
 .chat-board-btn { position: relative; }
 .chat-board-btn.on { background: var(--accent-soft); color: var(--text); }

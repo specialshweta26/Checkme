@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.deps import current_user
-from app.goals import board, service, thread
+from app.goals import board, loop, service, thread
 from app.models import User
 
 router = APIRouter(prefix="/goals", tags=["goals"])
@@ -160,3 +160,76 @@ async def delete_card(session_id: uuid.UUID, card_id: str, user: User = Depends(
     if not await board.delete_card(db, user.id, session_id, card_id):
         raise HTTPException(404, "No such card")
     return {"deleted": True}
+
+
+# ---------------------------------------------------------------- the background loop (docs/GOALS.md)
+
+
+class LoopPatch(BaseModel):
+    enabled: bool | None = None
+
+
+class NotePatch(BaseModel):
+    status: str
+
+
+@router.get("/loop")
+async def loop_status(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    from sqlalchemy import select
+
+    from app.models import LoopNote, LoopState
+
+    state = await db.get(LoopState, user.id)
+    notes = (
+        await db.execute(
+            select(LoopNote).where(LoopNote.user_id == user.id, LoopNote.kind.in_(("note", "escalate")),
+                                   LoopNote.status != "dismissed").order_by(LoopNote.created_at.desc()).limit(20)
+        )
+    ).scalars().all()  # fmt: skip
+    return {"state": loop.serialize_state(state), "notes": [loop.serialize_note(n) for n in notes]}
+
+
+@router.patch("/loop/settings")
+async def loop_settings(body: LoopPatch, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    from app.models import LoopState
+
+    if body.enabled is not None:
+        await db.execute(
+            pg_insert(LoopState).values(user_id=user.id, enabled=body.enabled, settings={}, ticks=0, error="")
+            .on_conflict_do_update(index_elements=["user_id"], set_={"enabled": body.enabled})
+        )  # fmt: skip
+        await db.commit()
+    return {"state": loop.serialize_state(await db.get(LoopState, user.id, populate_existing=True))}
+
+
+@router.post("/loop/run")
+async def loop_run_now(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Check now (at most once a minute). Same rules as the timed tick: notes and plan cards only."""
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    from app.db import SessionLocal
+    from app.models import LoopState
+
+    await db.execute(pg_insert(LoopState).values(user_id=user.id, enabled=True, settings={}, ticks=0, error="")
+                     .on_conflict_do_nothing(index_elements=["user_id"]))  # fmt: skip
+    await db.commit()
+    out = await loop.tick_user(SessionLocal, user.id, force=True)
+    if not out.get("ran"):
+        raise HTTPException(429, "A check just ran, or the loop is off. Try again in a minute.")
+    return out
+
+
+@router.patch("/loop/notes/{note_id}")
+async def loop_note(note_id: int, body: NotePatch, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    from app.models import LoopNote
+
+    if body.status not in ("seen", "dismissed"):
+        raise HTTPException(400, "Status is seen or dismissed.")
+    note = await db.get(LoopNote, note_id)
+    if note is None or note.user_id != user.id:
+        raise HTTPException(404, "No such note")
+    note.status = body.status
+    await db.commit()
+    return loop.serialize_note(note)

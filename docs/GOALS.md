@@ -63,3 +63,30 @@ model's private scratch list): it is stored, shown, and kept between turns.
 - **Lean context:** goal and board tools form the `planning` tool group (`app/agent/tool_scope.py`). They are sent
   only when the message or recent replies point at goals, budgets, boards, tasks or plans, or when the model loads
   them with `use_tools`.
+
+## 4. Background loop
+
+Every 15 minutes or more, for each user with an active goal, the worker checks what changed and weighs it against
+their goals (`app/goals/loop.py`). It runs in the worker process next to the other background loops.
+`BACKGROUND_LOOP=false` turns it off everywhere; each user can switch it off on Today.
+
+- **No stacking:** a user's tick takes a lease (`loop_states.lease_until`) in one atomic `UPDATE`, only when it is due
+  (15 minutes since the last). Two worker processes can't both run it, and a slow tick can't overlap the next one.
+- **Collect** since the user's mark (at most 24 hours back): new inbox cards, background jobs that finished or failed,
+  watches that fired, and the next 24 hours of calendar from connected Gmail or Outlook accounts (each call limited
+  to 8 s). Each list is short and clipped, and all of it goes to the model as data inside `<changes>`, never as
+  instructions.
+- **Decide:** with no new mail, jobs or watch hits, no model is called. The calendar alone isn't news. Otherwise the
+  small model returns `skip | note | escalate` for each active goal. Only well-formed decisions about known goals are
+  kept.
+- **Act, safely:** a `note` is one line shown on Today. An `escalate` opens a **plan card**: a background job parked
+  as `planned`, which shows under "Needs you" on Today and on Approvals and runs only when the user starts it (then
+  it still asks before sending or changing anything). It is capped at two per tick, with one open plan per goal. The
+  loop itself never sends anything.
+- **Mark:** it moves to the end of the window only when the tick succeeds. A model error or a used-up daily
+  background budget (`app/agent/meter.py`) leaves it, so the next tick covers the same window. The loop's model calls
+  count as background use.
+- **API:** `GET /api/goals/loop` (state and recent notes), `PATCH /api/goals/loop/settings {enabled}`,
+  `POST /api/goals/loop/run` (Check now, at most once a minute), `PATCH /api/goals/loop/notes/{id} {status}`.
+- **Today:** a "Background check" panel under Goals: last check time, Check now, an on/off switch, notes (with
+  dismiss) and proposed plans (with Review).

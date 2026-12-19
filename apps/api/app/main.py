@@ -136,6 +136,7 @@ async def lifespan(_app: FastAPI):
     from app.jobs.worker import start_job_worker
     from app.tasks.scheduler import start_scheduler
     from app.workflows.runner import start_workflow_scheduler
+    from app.goals.loop import start_loop as start_goals_loop
 
     # PROCESS_ROLE: "all" (one service does everything, the default), "web" (HTTP only) or "worker" (background
     # loops only; a Render background worker running the same image). Every loop is safe to run in several worker
@@ -166,6 +167,7 @@ async def lifespan(_app: FastAPI):
             await start_memory_worker(),
             await start_memory_learner(),
             await start_memory_consolidator(),
+            await start_goals_loop(),
         ]
         if role == "worker":
             workers.append(await start_wake_listener())
