@@ -252,6 +252,14 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
   results already seen, it warns once; after 1.5x it stops running tools and the run ends `incomplete`. Waiting and
   bookkeeping tools aren't counted. `NO_PROGRESS_LIMIT=0` turns it off.
 
+### Built (4.3 rolling thread summary)
+- `app/agent/thread_summary.py`: once 12 messages have piled up beyond the newest 8 of a channel thread, the older ones
+  are folded with the previous summary into a short bullet summary (small model) on `ChatSession.state.thread_summary`
+  (text, last folded message id, count). The newest 8 messages are never summarized.
+- A new WhatsApp job starts with the summary in front of its history (an older copy carried in a job's history is
+  dropped), and triage sees it too. Up to 60 messages fold at a time, so an old thread catches up over a few messages.
+- No model or a timeout leaves the thread unchanged; it retries with the next message. `THREAD_SUMMARY=false` turns it off.
+
 ## 5. Messaging channels
 
 ### What OpenHuman does
@@ -319,7 +327,7 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 | 3 Workflows | Planned | |
 | 4.1 Triage (channels, webhooks, mail and meeting triggers) | Built | [#342](https://github.com/specialshweta26/Checkme/pull/342) |
 | 4.2 Worker contract and no-progress breaker | Built | [#352](https://github.com/specialshweta26/Checkme/pull/352) |
-| 4.3 Thread summary | Planned | |
+| 4.3 Rolling summary for long channel threads | Built | [#353](https://github.com/specialshweta26/Checkme/pull/353) |
 | 1, 5 | Planned | |
 | 6 Images (OpenAI, BYOK + platform) | Deployed. Live test, 19 Dec (retested): still "model does not exist" for every image model on the keys Lumio uses; account-side, not code | PRs 336, 349, 356, 360 |
 | 6 Video | No provider chosen | |

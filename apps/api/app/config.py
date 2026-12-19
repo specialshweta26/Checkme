@@ -311,6 +311,8 @@ class Settings(BaseSettings):
     inbound_triage: bool = True
     # No-progress breaker (group 4): warn after this many tool calls in a row bring nothing new, stop after 1.5x. 0 = off.
     no_progress_limit: int = 8
+    # Rolling summary of long channel threads (group 4.3): older messages folded into a short summary on the thread.
+    thread_summary: bool = True
     # Which WhatsApp provider runs the channel: "twilio" or "meta". Empty picks twilio when TWILIO_ACCOUNT_SID is
     # set, else meta. One shared business number serves every user; numbers are linked to accounts by code.
     whatsapp_provider: str = ""

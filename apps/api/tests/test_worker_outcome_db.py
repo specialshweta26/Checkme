@@ -12,6 +12,26 @@ from tests.test_jobs_db import URL, _user_and_agent, factory  # noqa: F401 - the
 pytestmark = pytest.mark.skipif(not URL, reason="CHECKME_TEST_DATABASE_URL not set")
 
 
+@pytest.fixture(autouse=True)
+async def _no_queued_leftovers(request):
+    """The worker's claim takes the oldest queued jobs of every user: cancel the ones this test left queued."""
+    from datetime import datetime, timezone
+
+    started = datetime.now(timezone.utc)
+    yield
+    if not URL or "factory" not in request.fixturenames:
+        return
+    from sqlalchemy import update
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from app.models import AgentJob
+
+    engine = create_async_engine(URL)
+    async with engine.begin() as conn:
+        await conn.execute(update(AgentJob).where(AgentJob.status == "queued", AgentJob.created_at >= started).values(status="cancelled"))
+    await engine.dispose()
+
+
 async def _start(factory, job_id):
     from app.models import AgentJob
 
