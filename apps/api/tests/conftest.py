@@ -21,6 +21,7 @@ def _no_catalog_cache_across_tests(monkeypatch):
     monkeypatch.setattr(get_settings(), "openrouter_catalog_url", "")
     # Inbound triage makes a model call; tests that exercise it turn it on and fake the model.
     monkeypatch.setattr(get_settings(), "inbound_triage", False)
+    monkeypatch.setattr(get_settings(), "thread_summary", False)
 
 
 @pytest.fixture(autouse=True)

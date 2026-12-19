@@ -787,6 +787,11 @@ async def route_message(
         if not history:
             history = await _recent_history(db, sess)
             history = history[:-1] if history and history[-1].get("role") == "user" else history
+        from app.agent import thread_summary
+
+        # A long thread keeps its older part as a rolling summary in front of the recent messages (group 4.3).
+        await thread_summary.refresh(db, sess, user=user, agent=agent)
+        history = thread_summary.with_summary(sess, history)
         prompt = f"{CHANNEL_NOTE}\n\n{text}"
         resuming = text.strip().lower().rstrip(".! ") in CONTINUE_WORDS
         if not uploads and not resuming:
