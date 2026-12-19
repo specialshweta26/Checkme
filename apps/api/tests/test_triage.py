@@ -102,6 +102,7 @@ async def test_model_error_falls_back(monkeypatch, on, err):
     _model(monkeypatch, err)
     t = await triage.triage("find flights to Goa", source=triage.CHANNEL)
     assert t.kind == "brief" and t.brief is None and t.by == "fallback"
+    assert t.reason == f"triage failed: {type(err).__name__}"
 
 
 async def test_timeout_falls_back(monkeypatch, on):
@@ -120,6 +121,7 @@ async def test_event_gets_automation_context_and_untrusted_prompt(monkeypatch, o
     assert t.kind == "ignore" and t.reason == "not an invoice"
     system, user = calls[0][0]["content"], calls[0][1]["content"]
     assert "untrusted" in system and "<automation>" in user and "invoices only" in user
+    assert "json" in user.lower()  # JSON mode needs the word in the input messages, not only the system prompt
 
 
 async def test_events_never_use_the_emoji_rule(monkeypatch, on):
