@@ -1,7 +1,8 @@
 # Meeting assistant
 
 Lumio listens to a meeting, keeps a live transcript, answers questions during the meeting, and writes notes afterwards.
-Before a meeting it prepares a brief from the calendar event and what it already knows. No bot joins the call.
+Before a meeting it prepares a brief from the calendar event and what it already knows. It can listen on the user's own
+device (no bot joins the call), or send a notetaker bot to the call ("Bot" below).
 
 ## Where it listens
 
@@ -38,4 +39,52 @@ says so.
 2. Calendar: upcoming meetings and briefs. **Built.**
 3. Desktop app: native system-audio capture. **Built** (desktop 0.1.51; needs macOS 12.3+ to run). Still to do: a reminder when a calendar meeting starts.
 4. Notes to agents: action items become tasks for the right agent; follow-up email drafts wait for approval.
-5. Optional bot for meetings the user doesn't attend (a meeting-bot service; paid, ask first).
+5. Optional bot for meetings the user doesn't attend. **Built**, self-hosted on E2B (see "Bot"). Still to do: auto-join
+   rules (for example "every meeting with an external guest"), a spoken reply in the call, and audio capture for calls
+   that have no captions.
+
+## Bot
+
+The user chose a self-hosted bot that runs in E2B, December 2026. Code: `app/meetings/bot.py` (API) and
+`app/meetings/meetbot.py` (runs inside the sandbox).
+
+- **Sending it:**
+  - On the Meetings page, use **Send Lumio bot** on a calendar meeting that has a Meet, Zoom, Teams or Webex link, or
+    paste any meeting link into "Send a bot to a call". Either way, `POST /api/meetings/bot` with `join_url`,
+    `consent`, and the optional `title`, `meeting_id` and `at`.
+  - The user confirms that everyone will see "Lumio notetaker (first name)" join and knows it's transcribing.
+  - A meeting that starts more than 2 minutes from now is *scheduled*: a worker loop (`start_bot_scheduler`) starts
+    the bot when the meeting begins.
+  - At most two bots per user run at once.
+- **Where it runs:**
+  - Each bot gets its own short-lived E2B Desktop sandbox, never the user's computer.
+  - Chromium runs headed on the sandbox's display with no microphone or camera permission.
+  - The sandbox's timeout is `MEETING_BOT_MAX_MINUTES` plus 15 minutes, so it dies even if nothing stops it.
+  - It costs E2B sandbox time only, about $0.10 to $0.20 per bot-hour, counted as usage kind `meetbot:minutes`.
+- **What it does:**
+  - Joins as a guest and waits up to `MEETING_BOT_ADMIT_WAIT_S` (600 s) to be let in.
+  - Turns on the call's own captions and posts each finished caption line, with the speaker, to
+    `POST /api/meetings/bot/ingest`. The token it uses is signed for that one meeting, and the endpoint needs no user
+    session.
+  - Lines join the transcript as "Speaker: text". "Lumio, …?" said in the call gets an answer on the user's screen,
+    as with a recorded meeting.
+  - When the call ends, the bot is removed, the time limit passes, or the user presses **Stop bot**: the sandbox is
+    killed, the minutes are counted, and the notes are written.
+- **States** (shown on the meeting page): scheduled, starting (installing the browser, about a minute), joining,
+  waiting_admission ("admit Lumio notetaker"), in_call, then ended, failed (with the reason) or stopped. Cancelling a
+  scheduled bot turns it back into a plain prepared meeting.
+- **Per platform** (each platform's steps are data in `meetbot.FLOWS`, so a UI change is a selector edit):
+  - Google Meet: "Ask to join", and the host admits the bot. Workspace meetings that block outside guests refuse it.
+  - Zoom: opens the web client (`app.zoom.us/wc/join/…`). Captions work only when the host has turned captions on.
+  - Teams: "Continue on this browser", then the lobby, then live captions from the More menu.
+  - Webex: "Join from this browser" as a guest. Captions need the host's captions or Webex Assistant on.
+  - If the bot can't turn captions on itself, it says so on the meeting page.
+- **Limits:**
+  - A call with no captions gives no transcript, because the bot doesn't record audio.
+  - Meet's sign-in-only meetings can't be joined by a guest.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MEETING_BOT_MAX_MINUTES` | 120 | Longest a bot stays (5 to 240) |
+| `MEETING_BOT_ADMIT_WAIT_S` | 600 | How long it waits to be let in |
+| `E2B_API_KEY` | | Needed: without it, the bot buttons don't show |

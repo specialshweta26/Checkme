@@ -785,6 +785,35 @@ The code exists only in the app window, is single-use, and expires after 10 minu
 `[A-Za-z0-9_-]{32,96}`, and `desktop` is refused for account linking. It works with existing desktop builds:
 `open_external` was already there.
 
+### First-turn scout
+
+`app/agent/scout.py` (`FIRST_TURN_SCOUT`, on by default) gathers account context before the first reply of a new chat
+(docs/OPENHUMAN_PARITY.md, group 2b). It is the parity piece for OpenHuman's SuperContext.
+
+**When it runs:** only on a chat's first turn (no earlier user or assistant message). It does not run:
+- for teammates or background jobs;
+- on quick answers (simple turns or the quick-web fast path).
+
+It starts right after the turn's connectors load and runs alongside skills and memory recall.
+
+**Sources:** each is read-only, has its own database session, and gives up after 3 s. They search the message's
+words (3+ letters, no stop words, at most 6):
+- earlier chat titles (60 days);
+- inbox cards (sender, subject, summary);
+- background jobs that are open, or from the last 14 days and matching;
+- saved documents by title;
+- connected apps the message names.
+
+**Bundle:**
+- Lines carrying envelope tags are cleaned, and lines that try to instruct the agent (`injection.scan`) are dropped.
+- Up to 5,000 characters, the text goes as it is. Over that, the small model keeps only what bears on the message,
+  inside one `[context_bundle] … [/context_bundle]` envelope (8 s limit).
+- A missing, empty, duplicated or reversed envelope means no bundle: the turn starts cold, never broken.
+- The bundle is added to the turn context as data, at most about 1,500 tokens.
+
+The run trace's timing records `scout`: the sources that had lines, the characters used, and whether the bundle was
+condensed.
+
 ### Tool-output compression
 
 `app/agent/compress/` adds a middleware (`TOOL_COMPRESSION`, on by default) that changes each tool result before the
@@ -811,7 +840,7 @@ model reads it (docs/OPENHUMAN_PARITY.md, group 2a). The steps:
    not a stored original.
 6. **Record the savings.** Each compression adds to `ctx.compression` (events, characters, tokens and dollars saved,
    by kind). That tally is saved with the turn's timing in run traces. The user's daily usage counts the same
-   savings as `compress:<model>` rows, and `GET /api/auth/me/usage` returns them as `compression`.
+   savings as `compress:<model>` rows, and `GET /api/me/usage` returns them as `compression`.
 
 Some results must reach the model exactly, so they get only the lossless JSON table:
 - connector data (`call_tool`), which the agent sums and compares;

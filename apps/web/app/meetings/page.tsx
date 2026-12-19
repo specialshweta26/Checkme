@@ -5,6 +5,10 @@ import { AppShell } from "../components/AppShell";
 import { Markdown } from "../components/Markdown";
 import { getMe, isLumioDesktop, relativeTime, type Me } from "../lib";
 import {
+  BOT_LIVE,
+  botLabel,
+  sendBot,
+  stopBot,
   askMeeting,
   deleteMeeting,
   endMeeting,
@@ -302,6 +306,8 @@ async function openStream(source: "mic" | "tab"): Promise<{ stream: MediaStream;
 export default function MeetingsPage() {
   const [me, setMe] = useState<Me | null>(null);
   const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [botOk, setBotOk] = useState(false);
+  const [botFor, setBotFor] = useState("");
   const [rows, setRows] = useState<MeetingRow[]>([]);
   const [events, setEvents] = useState<CalendarEvent[] | null>(null);
   const [calendar, setCalendar] = useState(true);
@@ -353,7 +359,10 @@ export default function MeetingsPage() {
         else setMe(user);
       })
       .catch(() => setMe(null));
-    meetingsStatus().then((s) => setEnabled(s.enabled));
+    meetingsStatus().then((s) => {
+      setEnabled(s.enabled);
+      setBotOk(!!s.bot);
+    });
     void refresh();
     void loadUpcoming();
     const id = new URLSearchParams(window.location.search).get("m");
@@ -368,6 +377,33 @@ export default function MeetingsPage() {
       setOpen(m);
       window.history.replaceState(null, "", `/meetings?m=${m.id}`);
       void loadUpcoming();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function botToEvent(e: CalendarEvent) {
+    setBusy(`bot:${e.event_id || e.title}`);
+    setError("");
+    try {
+      const m = await sendBot({
+        join_url: e.join_url as string,
+        consent: true,
+        title: e.title,
+        meeting_id: e.meeting_id || undefined,
+        at: isNow(e) ? undefined : e.start_iso || undefined,
+      });
+      setBotFor("");
+      if (m.bot?.state === "scheduled") {
+        setNotice(`Lumio's bot will join “${m.title}” when it starts.`);
+        void refresh();
+        void loadUpcoming();
+      } else {
+        setOpen(m);
+        window.history.replaceState(null, "", `/meetings?m=${m.id}`);
+      }
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -415,8 +451,8 @@ export default function MeetingsPage() {
                   <span className="eyebrow">Workspace</span>
                   <h1>Meetings</h1>
                   <p className="muted">
-                    Lumio listens, keeps a live transcript, answers your questions privately during the meeting, and writes the notes. No bot joins
-                    the call.
+                    Lumio listens, keeps a live transcript, answers your questions privately during the meeting, and writes the notes. Lumio can
+                    also send a notetaker bot to a Meet, Zoom, Teams or Webex call for you.
                   </p>
                 </div>
               </div>
@@ -424,6 +460,14 @@ export default function MeetingsPage() {
               {error ? <p className="error">{error}</p> : null}
 
               <StartCard enabled={enabled} onStarted={(m) => setOpen(m)} />
+              {botOk ? (
+                <BotCard
+                  onSent={(m) => {
+                    setOpen(m);
+                    window.history.replaceState(null, "", `/meetings?m=${m.id}`);
+                  }}
+                />
+              ) : null}
 
               <section className="meet-section" aria-labelledby="meet-upcoming">
                 <div className="meet-section-head">
@@ -469,6 +513,17 @@ export default function MeetingsPage() {
                               Join call
                             </a>
                           ) : null}
+                          {e.join_url && botOk ? (
+                            <button
+                              type="button"
+                              className="btn secondary small"
+                              disabled={!!busy}
+                              aria-expanded={botFor === (e.event_id || e.title)}
+                              onClick={() => setBotFor(botFor === (e.event_id || e.title) ? "" : e.event_id || e.title)}
+                            >
+                              Send Lumio bot
+                            </button>
+                          ) : null}
                           {e.meeting_id ? (
                             <button type="button" className="btn small" onClick={() => void openMeeting(e.meeting_id as string)}>
                               Open brief
@@ -479,6 +534,14 @@ export default function MeetingsPage() {
                             </button>
                           )}
                         </div>
+                        {botFor === (e.event_id || e.title) ? (
+                          <BotConsent
+                            busy={busy === `bot:${e.event_id || e.title}`}
+                            label={isNow(e) ? "Send bot now" : "Send bot when it starts"}
+                            onCancel={() => setBotFor("")}
+                            onSend={() => void botToEvent(e)}
+                          />
+                        ) : null}
                       </li>
                     ))}
                   </ul>
@@ -501,12 +564,12 @@ export default function MeetingsPage() {
                             <div className="meet-row-main">
                               <span className="meet-row-title">
                                 {r.title}
-                                {r.status === "recording" ? <span className="meet-badge live">Recording</span> : null}
+                                {r.status === "recording" ? <span className="meet-badge live">{r.source === "bot" ? "Bot in call" : "Recording"}</span> : null}
                               </span>
                               <span className="muted meet-row-sub">
                                 {relativeTime(r.started_at || r.created_at || undefined)}
                                 {r.seconds ? ` · ${duration(r.seconds)}` : ""}
-                                {r.source === "tab" ? " · call on this computer" : r.source === "mic" ? " · microphone" : ""}
+                                {r.source === "tab" ? " · call on this computer" : r.source === "mic" ? " · microphone" : r.source === "bot" ? " · Lumio bot" : ""}
                               </span>
                               {r.summary ? <span className="meet-row-summary">{r.summary}</span> : null}
                             </div>
@@ -588,6 +651,72 @@ function StartCard({ enabled, onStarted }: { enabled: boolean | null; onStarted:
   );
 }
 
+/** Consent for the bot: everyone in the call will see "Lumio notetaker" join and should know it's recording. */
+function BotConsent({ busy, label, onSend, onCancel }: { busy: boolean; label: string; onSend: () => void; onCancel?: () => void }) {
+  const [consent, setConsent] = useState(false);
+  return (
+    <div className="meet-bot-consent">
+      <label className="meet-consent">
+        <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
+        <span>Everyone in the call will see “Lumio notetaker” join and knows it's transcribing. Someone may need to let it in.</span>
+      </label>
+      <div className="meet-start-actions">
+        <button type="button" className="btn small" disabled={!consent || busy} onClick={onSend}>
+          {busy ? "Sending…" : label}
+        </button>
+        {onCancel ? (
+          <button type="button" className="btn secondary small" onClick={onCancel} disabled={busy}>
+            Cancel
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** Send the bot to any meeting link: for a call the user isn't in, or one not on their calendar. */
+function BotCard({ onSent }: { onSent: (m: Meeting) => void }) {
+  const [url, setUrl] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <section className="card meet-start" aria-labelledby="meet-bot-title">
+      <h2 id="meet-bot-title">Send a bot to a call</h2>
+      <p className="muted">
+        Lumio's notetaker joins as a guest (microphone and camera off), reads the call's captions, and writes the notes. You don't need to be there.
+      </p>
+      <label className="meet-field">
+        <span>Meeting link</span>
+        <input
+          value={url}
+          inputMode="url"
+          placeholder="https://meet.google.com/abc-defg-hij, or a Zoom, Teams or Webex link"
+          maxLength={1000}
+          onChange={(e) => setUrl(e.target.value)}
+        />
+      </label>
+      {error ? <p className="error">{error}</p> : null}
+      {url.trim() ? (
+        <BotConsent
+          busy={busy}
+          label="Send bot"
+          onSend={async () => {
+            setBusy(true);
+            setError("");
+            try {
+              onSent(await sendBot({ join_url: url.trim(), consent: true }));
+            } catch (e: any) {
+              setError(e.message);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        />
+      ) : null}
+    </section>
+  );
+}
+
 /** The consent check and the Start button. Recording only starts after the user confirms everyone knows. */
 function PendingStart({
   title,
@@ -652,7 +781,46 @@ function LiveMeeting({ meeting, enabled, onBack, onDone }: { meeting: Meeting; e
   const [hidden, setHidden] = useState(false);
   const transcriptEnd = useRef<HTMLDivElement>(null);
   const answersEnd = useRef<HTMLDivElement>(null);
-  const planned = m.status === "planned";
+  const isBot = m.source === "bot" && !!m.bot;
+  const botLive = isBot && (BOT_LIVE.includes(m.bot?.state || "") || m.bot?.state === "scheduled");
+  const planned = m.status === "planned" && !isBot;
+
+  // A bot meeting: the transcript arrives on the server, so poll it. Once the bot has left, wait for the notes.
+  useEffect(() => {
+    if (!isBot) return;
+    let stop = false;
+    const tick = async () => {
+      try {
+        const next = await getMeeting(m.id);
+        if (stop) return;
+        if (next.status === "done") {
+          onDone(next);
+          return;
+        }
+        setM(next);
+      } catch {
+        /* try again on the next tick */
+      }
+    };
+    const t = window.setInterval(() => void tick(), 4000);
+    return () => {
+      stop = true;
+      window.clearInterval(t);
+    };
+  }, [isBot, m.id, onDone]);
+
+  async function stopTheBot() {
+    setEnding(true);
+    setError("");
+    try {
+      const next = await stopBot(m.id);
+      if (!next.bot) onBack();
+      else setM(next);
+    } catch (e: any) {
+      setError(e.message);
+      setEnding(false);
+    }
+  }
 
   const onClip = useCallback((r: { segment: any; asked: Asked | null; seconds: number }) => {
     setM((cur) => ({
@@ -671,8 +839,14 @@ function LiveMeeting({ meeting, enabled, onBack, onDone }: { meeting: Meeting; e
     const t = window.setInterval(() => setElapsed(rec.elapsed()), 1000);
     return () => window.clearInterval(t);
   }, [live, rec]);
-  useEffect(() => transcriptEnd.current?.scrollIntoView({ block: "nearest" }), [m.transcript.length]);
-  useEffect(() => answersEnd.current?.scrollIntoView({ block: "nearest" }), [m.questions.length]);
+  useEffect(() => {
+    // A block body: newer browsers return a Promise from scrollIntoView, and React would call it as the cleanup.
+    transcriptEnd.current?.scrollIntoView({ block: "nearest" });
+  }, [m.transcript.length]);
+  useEffect(() => {
+    // A block body: newer browsers return a Promise from scrollIntoView, and React would call it as the cleanup.
+    answersEnd.current?.scrollIntoView({ block: "nearest" });
+  }, [m.questions.length]);
   useEffect(() => {
     const onVis = () => setHidden(document.visibilityState === "hidden");
     document.addEventListener("visibilitychange", onVis);
@@ -741,7 +915,7 @@ function LiveMeeting({ meeting, enabled, onBack, onDone }: { meeting: Meeting; e
   }
 
   // A meeting that was recording when the page was left: offer to continue or end it.
-  const stale = m.status === "recording" && !live && !ending;
+  const stale = m.status === "recording" && !live && !ending && !isBot;
 
   return (
     <div className="meet-live">
@@ -752,7 +926,13 @@ function LiveMeeting({ meeting, enabled, onBack, onDone }: { meeting: Meeting; e
         <div className="meet-live-title">
           <h1>{m.title}</h1>
           <span className="muted">
-            {live ? (
+            {isBot ? (
+              <>
+                {m.bot?.state === "in_call" ? <span className="meet-dot" aria-hidden /> : null} {botLabel(m.bot)}
+                {m.bot?.state === "scheduled" && m.bot.at ? ` (${new Date(m.bot.at).toLocaleString()})` : ""}
+                {ending && !botLive ? " · writing notes…" : ""}
+              </>
+            ) : live ? (
               <>
                 <span className="meet-dot" aria-hidden /> Listening · {clock(elapsed)}
                 {rec.pending ? ` · ${rec.pending} clip${rec.pending > 1 ? "s" : ""} uploading` : ""}
@@ -771,9 +951,32 @@ function LiveMeeting({ meeting, enabled, onBack, onDone }: { meeting: Meeting; e
             End and write notes
           </button>
         ) : null}
+        {botLive ? (
+          <button type="button" className="btn danger" onClick={() => void stopTheBot()} disabled={ending}>
+            {m.bot?.state === "scheduled" ? "Cancel the bot" : "Stop bot and write notes"}
+          </button>
+        ) : null}
       </div>
 
       {error ? <p className="error">{error}</p> : null}
+      {isBot && m.bot?.note ? <p className={m.bot.state === "failed" ? "error" : "notice"}>{m.bot.note}</p> : null}
+      {isBot && m.bot?.state === "failed" ? (
+        <div className="meet-start-actions">
+          <button
+            type="button"
+            className="btn secondary small"
+            onClick={async () => {
+              try {
+                setM(await endMeeting(m.id));
+              } catch (e: any) {
+                setError(e.message);
+              }
+            }}
+          >
+            {m.transcript.length ? "End and write notes" : "Close this meeting"}
+          </button>
+        </div>
+      ) : null}
       {rec.failing ? <p className="notice">{rec.failing}</p> : null}
       {note ? <p className="notice">{note}</p> : null}
       {live && hidden ? <p className="notice">Keep Lumio open: recording may stop while it's in the background.</p> : null}
@@ -947,6 +1150,7 @@ function MeetingNotes({ meeting, onBack, onChange, onDeleted }: { meeting: Meeti
           <span className="muted">
             {meeting.started_at ? new Date(meeting.started_at).toLocaleString() : ""}
             {meeting.seconds ? ` · ${duration(meeting.seconds)}` : ""}
+            {meeting.bot ? ` · ${botLabel(meeting.bot)}${meeting.bot.note ? `: ${meeting.bot.note}` : ""}` : ""}
           </span>
         </div>
         <div className="meet-row-actions">

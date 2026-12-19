@@ -143,28 +143,47 @@ async def test_video_is_not_configured():
 
 
 class _Images:
-    def __init__(self, refuse_models=()):
-        self.refuse, self.calls = set(refuse_models), []
+    def __init__(self, refuse_models=(), url_only=()):
+        self.refuse, self.url_only, self.calls = set(refuse_models), set(url_only), []
 
     async def generate(self, **kw):
         self.calls.append(kw)
         if kw["model"] in self.refuse:
-            raise RuntimeError("Your organization must be verified to use the model `gpt-image-1`.")
+            raise RuntimeError(f"Your organization must be verified to use the model `{kw['model']}`.")
+        if kw["model"] in self.url_only:
+            if "response_format" in kw:
+                raise RuntimeError("Unknown parameter: 'response_format'.")
+            return SimpleNamespace(data=[SimpleNamespace(b64_json=None, url="https://img.test/a.png", revised_prompt="")])
         return SimpleNamespace(data=[SimpleNamespace(b64_json=base64.b64encode(PNG).decode(), revised_prompt="")])
 
 
-async def test_openai_provider_uses_gpt_image_and_falls_back_to_dalle():
+async def test_openai_provider_uses_the_configured_model():
     images = _Images()
     p = providers.OpenAIImages("sk-test", client=SimpleNamespace(images=images))
     res = await p.generate(providers.ImageRequest("fox", "1536x1024", "low"))
     assert res.data == PNG and res.model == "gpt-image-1" and res.cost_usd == 0.016
     assert images.calls[0] == {"model": "gpt-image-1", "prompt": "fox", "size": "1536x1024", "quality": "low", "n": 1}
 
-    images = _Images(refuse_models={"gpt-image-1"})
-    p = providers.OpenAIImages("sk-test", client=SimpleNamespace(images=images))
+
+async def test_openai_provider_falls_back_through_models_and_url_answers():
+    async def fetch(url):
+        assert url == "https://img.test/a.png"
+        return PNG
+
+    images = _Images(refuse_models={"gpt-image-1", "gpt-image-1.5", "gpt-image-1-mini"}, url_only={"dall-e-3"})
+    p = providers.OpenAIImages("sk-test", client=SimpleNamespace(images=images), fetch=fetch)
     res = await p.generate(providers.ImageRequest("fox", "1536x1024", "high"))
-    assert res.model == "dall-e-3" and res.cost_usd == 0.12
-    assert images.calls[1]["size"] == "1792x1024" and images.calls[1]["quality"] == "hd" and images.calls[1]["response_format"] == "b64_json"
+    assert res.model == "dall-e-3" and res.data == PNG and res.cost_usd == 0.12
+    assert [c["model"] for c in images.calls] == ["gpt-image-1", "gpt-image-1.5", "gpt-image-1-mini", "dall-e-3", "dall-e-3"]
+    assert images.calls[-1]["size"] == "1792x1024" and "response_format" not in images.calls[-1]
+
+
+async def test_openai_provider_names_every_refusal_when_nothing_works():
+    images = _Images(refuse_models=set(providers.OpenAIImages.FALLBACKS) | {"gpt-image-1"})
+    p = providers.OpenAIImages("sk-test", client=SimpleNamespace(images=images))
+    with pytest.raises(providers.MediaError) as err:
+        await p.generate(providers.ImageRequest("fox"))
+    assert "gpt-image-1:" in str(err.value) and "dall-e-3:" in str(err.value)
 
 
 async def test_openai_provider_hides_keys_in_errors():

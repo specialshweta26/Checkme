@@ -7,7 +7,7 @@ import logging
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -45,6 +45,20 @@ class PrepareIn(BaseModel):
     event: dict
 
 
+class BotIn(BaseModel):
+    join_url: str = Field(min_length=8, max_length=1000)
+    title: str = Field(default="", max_length=300)
+    consent: bool = False
+    meeting_id: str | None = None  # a meeting prepared from the calendar
+    at: str | None = None  # the meeting's start (ISO): a later meeting gets the bot when it starts
+
+
+class IngestIn(BaseModel):
+    status: str = Field(default="", max_length=30)
+    note: str = Field(default="", max_length=300)
+    lines: list[dict] = Field(default_factory=list, max_length=50)
+
+
 async def _own(db: AsyncSession, user: User, meeting_id: str, lock: bool = False) -> Meeting:
     try:
         mid = uuid.UUID(str(meeting_id))
@@ -68,7 +82,9 @@ async def _cap(db: AsyncSession, user: User) -> None:
 
 @router.get("/status")
 async def status(user: User = Depends(current_user)):
-    return {"enabled": voice.enabled()}
+    from app.meetings import bot
+
+    return {"enabled": voice.enabled(), "bot": bot.provider() is not None}
 
 
 @router.get("")
@@ -164,6 +180,172 @@ async def start(body: StartIn, db: AsyncSession = Depends(get_db), user: User = 
     return service.serialize(m)
 
 
+# ---- the meeting bot (app/meetings/bot.py) ---------------------------------------------------------------------------
+
+
+def _when(at: str | None) -> datetime | None:
+    if not at:
+        return None
+    try:
+        when = datetime.fromisoformat(str(at).replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(400, "The meeting's start time isn't a date.")
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+@router.post("/bot")
+async def send_bot(body: BotIn, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    """Send Lumio's bot to a call now, or when a calendar meeting starts."""
+    from app.meetings import bot
+
+    if not body.consent:
+        raise HTTPException(400, "Confirm that everyone in the meeting will know a notetaker bot is recording it.")
+    if bot.provider() is None:
+        raise HTTPException(503, "Meeting bots aren't set up on this server.")
+    try:
+        url, platform = bot.clean_join_url(body.join_url)
+    except bot.BotError as exc:
+        raise HTTPException(400, str(exc))
+    await _cap(db, user)
+    if await rate_limited(f"meet-bot:{user.id}", 5):
+        raise HTTPException(429, "Too many bots at once. Wait a minute.")
+    live = (await db.execute(select(Meeting).where(Meeting.user_id == user.id, Meeting.bot["state"].astext.in_(bot.LIVE)))).scalars().all()
+    if len(live) >= 2:
+        raise HTTPException(409, "Two bots are already in calls. Stop one first.")
+    when = _when(body.at)
+    later = when is not None and (when - datetime.now(timezone.utc)).total_seconds() > 120
+    if body.meeting_id:
+        m = await _own(db, user, body.meeting_id)
+        if m.status == "done":
+            raise HTTPException(409, "That meeting has ended.")
+        if (m.bot or {}).get("state") in (*bot.LIVE, "scheduled"):
+            raise HTTPException(409, "A bot is already on its way to this meeting.")
+    else:
+        m = Meeting(user_id=user.id, status="planned")
+        db.add(m)
+    m.title = (body.title or m.title or "").strip()[:300] or f"{bot.PLATFORM_NAMES[platform]} call"
+    m.source = "bot"
+    m.bot = {"state": "scheduled" if later else "starting", "platform": platform, "join_url": url,
+             "at": when.isoformat() if when else None, "note": "", "started_at": None if later else bot.now_iso()}  # fmt: skip
+    if not later:
+        m.status = "recording"
+        m.started_at = m.started_at or datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(m)
+    if not later:
+        bot.launch_later(m.id)
+    return service.serialize(m)
+
+
+async def _finish_bot(meeting_id) -> None:
+    """After the bot leaves: close its sandbox, count its minutes, write the notes."""
+    from app.db import SessionLocal
+    from app.meetings import bot
+
+    async with SessionLocal() as db:
+        m = (await db.execute(select(Meeting).where(Meeting.id == meeting_id))).scalar_one_or_none()
+        if m is None:
+            return
+        state = dict(m.bot or {})
+        await bot.stop_handle(state)
+        minutes = bot.meter_minutes(m.user_id, state)
+        notes = None
+        if m.transcript and m.status != "done":
+            try:
+                notes = await service.write_notes(m)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("meeting notes failed: %s", type(exc).__name__)
+        m = (await db.execute(select(Meeting).where(Meeting.id == meeting_id).with_for_update())).scalar_one_or_none()
+        if m is None:
+            return
+        m.bot = {**(m.bot or {}), "minutes": minutes, "handle": ""}
+        if m.status != "done":
+            m.status = "done"
+            m.ended_at = m.ended_at or datetime.now(timezone.utc)
+            if notes is not None:
+                m.notes = notes
+        await db.commit()
+
+
+def _finish_later(meeting_id) -> None:
+    import asyncio
+
+    from app.meetings import bot
+
+    task = asyncio.create_task(_finish_bot(meeting_id), name=f"meeting-bot-finish-{meeting_id}")
+    bot._tasks.add(task)
+    task.add_done_callback(bot._tasks.discard)
+
+
+@router.post("/{meeting_id}/bot/stop")
+async def stop_bot(meeting_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    from app.meetings import bot
+
+    m = await _own(db, user, meeting_id, lock=True)
+    state = (m.bot or {}).get("state")
+    if not state or state in bot.FINAL:
+        raise HTTPException(409, "No bot is in this meeting.")
+    if state == "scheduled":
+        m.bot, m.source = {}, "mic"  # cancelled before it left: back to a plain prepared meeting
+    else:
+        m.bot = {**m.bot, "state": "stopped", "note": "stopped by you", "ended_at": bot.now_iso()}
+    await db.commit()
+    await db.refresh(m)
+    if state != "scheduled":
+        _finish_later(m.id)
+    return service.serialize(m)
+
+
+@router.post("/bot/ingest")
+async def bot_ingest(body: IngestIn, db: AsyncSession = Depends(get_db), authorization: str = Header(default="")):
+    """Called by the bot itself (no user session): what it heard and what it's doing. ``stop`` tells it to leave."""
+    from app.meetings import bot
+
+    mid = bot.read_token(authorization.removeprefix("Bearer ").strip())
+    try:
+        meeting_uuid = uuid.UUID(mid)
+    except ValueError:
+        raise HTTPException(401, "Bad bot token")
+    m = (await db.execute(select(Meeting).where(Meeting.id == meeting_uuid).with_for_update())).scalar_one_or_none()
+    if m is None:
+        raise HTTPException(404, "Meeting not found")
+    before = dict(m.bot or {})
+    if before.get("state") in bot.FINAL:
+        await db.commit()
+        return {"stop": True}
+    added: list[dict] = []
+    if body.lines and float(m.seconds or 0) < service.MAX_SECONDS:
+        m.transcript, added = bot.add_lines(m.transcript or [], body.lines)
+        if added:
+            m.seconds = max(float(m.seconds or 0), max(a["at"] for a in added))
+    after = await bot.keep_alive(bot.advance(before, body.status, body.note))
+    m.bot = after
+    if m.status == "planned" and after.get("state") in bot.LIVE:
+        m.status = "recording"
+    await db.commit()
+    user_id = m.user_id
+    for seg in added:
+        q = service.wake_question(seg["said"])
+        if not q:
+            continue
+        user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+        m = (await db.execute(select(Meeting).where(Meeting.id == meeting_uuid))).scalar_one()
+        if user is None or service.already_asked(m.questions or [], q):
+            continue
+        from app.agent import meter
+
+        if await meter.over_user_cap(db, user):
+            continue
+        reply = await service.answer(db, user, m, q)
+        m = (await db.execute(select(Meeting).where(Meeting.id == meeting_uuid).with_for_update())).scalar_one()
+        m.questions = [*(m.questions or []), {"q": q, "a": reply, "at": seg["at"], "spoken": True}]
+        await db.commit()
+    if after.get("state") in bot.FINAL:
+        _finish_later(meeting_uuid)
+        return {"stop": True}
+    return {"stop": False}
+
+
 @router.get("/{meeting_id}")
 async def get_meeting(meeting_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
     return service.serialize(await _own(db, user, meeting_id))
@@ -180,6 +362,10 @@ async def rename(meeting_id: str, body: RenameIn, db: AsyncSession = Depends(get
 @router.delete("/{meeting_id}")
 async def delete(meeting_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
     m = await _own(db, user, meeting_id)
+    if (m.bot or {}).get("handle"):
+        from app.meetings import bot
+
+        await bot.stop_handle(m.bot)
     await db.delete(m)
     await db.commit()
     return {"ok": True}
@@ -259,6 +445,15 @@ async def end(meeting_id: str, db: AsyncSession = Depends(get_db), user: User = 
     m = await _own(db, user, meeting_id)
     if m.status == "planned":
         raise HTTPException(409, "This meeting hasn't started.")
+    from app.meetings import bot
+
+    if (m.bot or {}).get("state") in bot.LIVE:
+        # Ending a meeting the bot is in takes the bot out too.
+        await bot.stop_handle(m.bot)
+        m.bot = {**m.bot, "state": "stopped", "note": "stopped by you", "ended_at": bot.now_iso(), "handle": ""}
+        m.bot = {**m.bot, "minutes": bot.meter_minutes(m.user_id, m.bot)}
+        await db.commit()
+        m = await _own(db, user, meeting_id)
     try:
         notes = await service.write_notes(m)
     except Exception as exc:  # noqa: BLE001

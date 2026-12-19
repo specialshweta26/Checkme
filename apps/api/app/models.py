@@ -1356,13 +1356,14 @@ class Meeting(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     title: Mapped[str] = mapped_column(String(300), default="")
-    source: Mapped[str] = mapped_column(String(20), default="mic")  # mic | tab | desktop
+    source: Mapped[str] = mapped_column(String(20), default="mic")  # mic | tab | desktop | bot
     status: Mapped[str] = mapped_column(String(20), default="recording")  # planned | recording | done
     event: Mapped[dict] = mapped_column(JSONB, default=dict)  # the calendar event it was prepared from
     brief: Mapped[str] = mapped_column(Text, default="")
     transcript: Mapped[list] = mapped_column(JSONB, default=list)  # [{seq, at, text}]
     questions: Mapped[list] = mapped_column(JSONB, default=list)  # [{q, a, at, spoken}]
     notes: Mapped[dict] = mapped_column(JSONB, default=dict)
+    bot: Mapped[dict] = mapped_column(JSONB, default=dict)  # the meeting bot, if one was sent (app/meetings/bot.py)
     seconds: Mapped[float] = mapped_column(Float, default=0.0)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -1440,3 +1441,39 @@ class WorkflowRun(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class KnowledgeBase(Base):
+    """A linked Memoryx project: the organisation's documents, wiki and knowledge graph, searched with citations by the
+    org_knowledge tool (docs/ORG_KNOWLEDGE.md). Linked to a team (every member's agents use it; admins manage it) or,
+    with no team, to one user. The service key is encrypted (app.security.encrypt) and never sent back to the page."""
+
+    __tablename__ = "knowledge_bases"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)  # who linked it
+    team_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("teams.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(80))
+    description: Mapped[str] = mapped_column(Text, default="")
+    base_url: Mapped[str] = mapped_column(String(500))
+    project_id: Mapped[str] = mapped_column(String(100))
+    key_enc: Mapped[str | None] = mapped_column(Text)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class MemoryProvider(Base):
+    """Where an agent's memory is also kept (docs/ORG_KNOWLEDGE.md "Memory provider"). A row with no agent is the
+    user's default; a row for an agent overrides it. provider "lumio" is built-in only; "memoryx" also saves to and
+    recalls from a linked Memoryx project. Lumio's own memory is always kept as well, as the fallback."""
+
+    __tablename__ = "memory_providers"
+    __table_args__ = (Index("ix_memory_providers_user_agent", "user_id", "agent_id"),)
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("workspace_agents.id", ondelete="CASCADE"))
+    provider: Mapped[str] = mapped_column(String(12), default="lumio")
+    knowledge_base_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("knowledge_bases.id", ondelete="SET NULL"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)

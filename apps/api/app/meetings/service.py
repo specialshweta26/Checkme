@@ -126,6 +126,12 @@ def event_lines(event: dict) -> str:
     return "\n".join(parts)
 
 
+def _bot_public(bot):
+    from app.meetings.bot import public
+
+    return public(bot)
+
+
 def serialize(m, full: bool = True) -> dict:
     out = {
         "id": str(m.id),
@@ -139,6 +145,7 @@ def serialize(m, full: bool = True) -> dict:
         "created_at": m.created_at.isoformat() if m.created_at else None,
         "has_notes": bool((m.notes or {}).get("summary")),
         "summary": ((m.notes or {}).get("summary") or "")[:240],
+        "bot": _bot_public(getattr(m, "bot", None)),
     }
     if full:
         out.update({
