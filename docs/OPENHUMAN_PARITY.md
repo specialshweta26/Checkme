@@ -156,6 +156,11 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 - **Durable checkpoints:**
   - A run pauses at an approval gate or a restart and resumes exactly where it stopped (`flows_resume`).
   - A per-flow lock stops a schedule burst from running the same flow twice at once.
+- **Not live-tested:** resume after a restart (it would need a production restart); it is covered by
+  `test_workflows_db.py`.
+- **Bug found and fixed (PR below):** a step added after a layout was saved took its automatic spot, which could sit
+  on top of a saved node (the new step covered Result). Unsaved nodes now move down to a free spot, and an edge into
+  a node level with its source leaves from the side.
 - **Canvas:** nodes and edges, plus a run inspector that polls every 2 s.
 - **App-event triggers:** toolkit + trigger slug from the integration provider, for example a new Gmail thread or a
   Linear ticket.
@@ -365,6 +370,9 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
   Chief then offered to undo my hand edits to the draft; I didn't confirm that.
 - **Steps without an agent:** a Code step (Python in the sandbox, 65-137 ms) followed by Skip seen items keyed by
   `name`: the first run had "3 new, 0 seen before" and the second "0 new, 3 seen before".
+  A later run covered every block type at once (487 ms in all): Transform wrote one templated line per item, Run a
+  workflow started a child run of a code-only workflow and returned its result (`child_got: 3`), and Merge joined
+  the earlier outputs.
 - **Resumable runs:** an agent step that sends an email (to a reserved example.com address) paused the run as
   "Paused for approval". Declining it on the Approvals page woke the run, which finished as Done; nothing was sent.
   The step's summary said "Gmail needs reconnecting" rather than "declined"; that wording comes from the agent, not

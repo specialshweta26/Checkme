@@ -111,6 +111,22 @@ function autoLayout(wf: Workflow, nodes: Node[]): Record<string, Pos> {
   return out;
 }
 
+/** Saved positions win. A node without one (a step added after the layout was saved) takes its automatic spot,
+ * moved down until it overlaps no other node. */
+export function placeNodes(ids: string[], auto: Record<string, Pos>, saved?: Record<string, Pos>): Record<string, Pos> {
+  if (!saved) return auto;
+  const out: Record<string, Pos> = {};
+  for (const id of ids) if (saved[id]) out[id] = saved[id];
+  const clash = (p: Pos) => Object.values(out).some((q) => Math.abs(q.x - p.x) < W && Math.abs(q.y - p.y) < H + 8);
+  for (const id of ids) {
+    if (out[id]) continue;
+    const p = { ...(auto[id] || { x: PAD, y: PAD }) };
+    while (clash(p)) p.y += H + GAP_Y;
+    out[id] = p;
+  }
+  return out;
+}
+
 function statusOf(node: Node, run?: WorkflowRun | null): string {
   if (!run) return "";
   if (node.kind === "trigger") return run.status === "queued" ? "queued" : "succeeded";
@@ -138,9 +154,10 @@ export function WorkflowCanvas({
   const auto = useMemo(() => autoLayout(draft, nodes), [draft, nodes]);
   const kept = draft.options?.layout;
   const saved = kept && Object.keys(kept).length ? kept : undefined;
+  const placed = useMemo(() => placeNodes(nodes.map((n) => n.id), auto, saved), [nodes, auto, saved]);
   const [moving, setMoving] = useState<{ id: string; pos: Pos } | null>(null);
   const drag = useRef<{ id: string; sx: number; sy: number; ox: number; oy: number; moved: boolean } | null>(null);
-  const pos = (id: string): Pos => (moving && moving.id === id ? moving.pos : saved?.[id] || auto[id] || { x: PAD, y: PAD });
+  const pos = (id: string): Pos => (moving && moving.id === id ? moving.pos : placed[id] || { x: PAD, y: PAD });
 
   useEffect(() => () => void (drag.current = null), []);
 
@@ -191,8 +208,8 @@ export function WorkflowCanvas({
     const y1 = a.y + H;
     const x2 = b.x + W / 2;
     const y2 = b.y;
-    if (y2 <= y1) {
-      // Going up or sideways (a node dragged above): leave from the side.
+    if (y2 < y1 + 24) {
+      // Going up or sideways (a node dragged above or level): leave from the side.
       const sx = a.x + (b.x >= a.x ? W : 0);
       const sy = a.y + H / 2;
       const ex = b.x + (b.x >= a.x ? 0 : W);
