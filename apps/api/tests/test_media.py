@@ -229,3 +229,34 @@ async def test_user_cap_counts_only_media_lumio_paid(monkeypatch):
 
     monkeypatch.setattr(meter, "usage_rows", rows)
     assert (await meter.day_spend(None, "u1"))["cost_usd"] == pytest.approx(0.04)
+
+
+async def test_own_key_without_image_access_falls_back_to_lumios(monkeypatch):
+    made = []
+
+    async def own_key(db, user_id):
+        return "sk-own", "", "user"
+
+    def fake_provider(api_key, model="", base_url=""):
+        made.append(api_key)
+        return _Refusing() if api_key == "sk-own" else FakeProvider(price=0.04)
+
+    monkeypatch.setattr(tools, "image_key", own_key)
+    monkeypatch.setattr(tools.providers, "image_provider", fake_provider)
+    monkeypatch.setattr(tools.get_settings(), "openai_api_key", "sk-lumio")
+    with meter.metered("u1", "chat"):
+        out = await tools.generate_image(_ctx(), "a cat")
+    assert out["ok"] and out["paid_by"] == "Lumio" and "can't make images" in out["note"]
+    assert made == ["sk-own", "sk-lumio"]
+    assert {k[3] for k in meter._pending} == {"media:usd"}  # Lumio's spend, so it counts toward the daily cap
+
+
+async def test_own_key_refusal_without_a_platform_key_reports_it(monkeypatch):
+    async def own_key(db, user_id):
+        return "sk-own", "", "user"
+
+    monkeypatch.setattr(tools, "image_key", own_key)
+    monkeypatch.setattr(tools.providers, "image_provider", lambda *a, **k: _Refusing())
+    monkeypatch.setattr(tools.get_settings(), "openai_api_key", "")
+    out = await tools.generate_image(_ctx(), "a cat")
+    assert out["reasons"] and "fix" in out

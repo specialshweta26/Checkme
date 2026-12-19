@@ -32,6 +32,8 @@ of the chat and shown inline, open, under the reply. Code: `apps/api/app/media/`
 - If the user saved an OpenAI key on the Models page (`app/model_keys`), that key pays. The newest key that hasn't
   failed its check is used.
 - Otherwise Lumio's `OPENAI_API_KEY` pays.
+- If the user's key can't use any image model (its project has no image access), Lumio's key pays instead, and the
+  reply says so.
 - The approval card says which one is paying.
 
 ## Cost, budget and approval

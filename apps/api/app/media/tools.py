@@ -117,8 +117,18 @@ async def generate_image(ctx: Any, prompt: str, size: str = "1024x1024", quality
         waiting = await _approved(ctx, args, f"Generate an image (about ${cost:.2f})", preview)
         if waiting is not None:
             return waiting
+    fell_back = ""
     try:
-        result = await provider.generate(req)
+        try:
+            result = await provider.generate(req)
+        except providers.MediaError as exc:
+            platform_key = get_settings().openai_api_key or ""
+            if source != "user" or not exc.reasons or not platform_key:
+                raise
+            # The user's own key can't make images (no image model on its project): Lumio's key pays instead.
+            fell_back = "; ".join(exc.reasons)[:300]
+            source = "platform"
+            result = await providers.image_provider(platform_key, get_settings().image_model).generate(req)
     except providers.MediaError as exc:
         out = {"error": f"Image generation failed: {exc}"}
         if exc.reasons:
@@ -138,6 +148,8 @@ async def generate_image(ctx: Any, prompt: str, size: str = "1024x1024", quality
     out = {"ok": True, "filename": name, "attached": True, "model": result.model, "size": req.size, "quality": req.quality,
            "cost_usd": round(result.cost_usd, 4), "paid_by": "user's own key" if source == "user" else "Lumio",
            "note": "The image is attached to this chat and shown inline; don't paste its link."}  # fmt: skip
+    if fell_back:
+        out["note"] += " The user's own OpenAI key can't make images (" + fell_back + "), so Lumio's key was used; say so."
     if result.revised_prompt:
         out["revised_prompt"] = result.revised_prompt[:500]
     return out
