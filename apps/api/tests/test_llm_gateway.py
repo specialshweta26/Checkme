@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from app import llm, llm_gateway
+from app.model_keys import providers
 from app.agent import deep
 from app.config import get_settings
 
@@ -75,6 +76,25 @@ def test_platform_specs_share_lumios_client_and_user_keys_get_their_own(settings
     client = llm_gateway.openai_client(mine)
     assert client is not platform and client is llm_gateway.openai_client(mine)
     assert str(client.base_url).startswith("https://openrouter.ai/api/v1") and client.max_retries == 1
+    llm_gateway._CLIENTS.clear()
+
+
+def test_a_users_openai_key_never_follows_the_proxy_env(settings, monkeypatch):
+    """OPENAI_BASE_URL points at Lumio's own proxy on production: a user's own OpenAI key with no saved address must
+    still go to OpenAI, while Lumio's own key keeps following the env."""
+    proxy = "https://proxy.lumio.test/v1"
+    monkeypatch.setenv("OPENAI_BASE_URL", proxy)
+    monkeypatch.setenv("OPENAI_API_BASE", proxy)
+    openai_url = providers.PROVIDERS["openai"].base_url
+    for source in ("user", "agent"):
+        mine = llm_gateway.ModelSpec(provider="openai", model="gpt-x", api_key="sk-user-" + source, source=source)
+        assert llm_gateway.address(mine) == openai_url
+        assert str(llm_gateway.openai_client(mine).base_url).startswith(openai_url)
+        assert llm_gateway.chat_model(mine).openai_api_base == openai_url
+    saved = llm_gateway.ModelSpec(provider="openai", model="gpt-x", api_key="sk-user", base_url="https://eu.example.com/v1",
+                                  source="user")  # fmt: skip
+    assert llm_gateway.address(saved) == "https://eu.example.com/v1"
+    assert llm_gateway.address(llm_gateway.resolve(None, "agent")) == ""  # Lumio's key: the env decides
     llm_gateway._CLIENTS.clear()
 
 

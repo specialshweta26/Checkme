@@ -253,8 +253,9 @@ async def load_all_choices(db: AsyncSession, user_id) -> dict[str, dict[str, llm
             continue
         out.setdefault(c.scope, {})[c.purpose] = llm_gateway.ModelSpec(
             provider=row.provider, model=c.model, api_key=secret, purpose=c.purpose,
-            # OpenAI uses its SDK's own address; every other provider is reached at its compatible one.
-            base_url=row.base_url or ("" if row.provider == "openai" else p.base_url),
+            # The address the user saved, else the provider's own. Never "": the OpenAI SDK would then follow the
+            # OPENAI_BASE_URL env var (Lumio's own proxy on production) and send the user's key there.
+            base_url=row.base_url or p.base_url,
             source="user" if c.scope == "user" else "agent", tier=c.tier or "", reasoning=getattr(c, "reasoning", "") or "")  # fmt: skip
     return out
 

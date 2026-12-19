@@ -149,6 +149,36 @@ def platform(monkeypatch):
     return s
 
 
+async def test_saved_keys_without_an_address_run_at_the_providers_own(monkeypatch):
+    """Runs without a database: a key saved with no custom address gets its provider's address, never "", for the
+    user's default and for an agent's own choice alike."""
+    from app.model_keys import service
+
+    keys = [SimpleNamespace(id=1, provider="openai", key_enc="e1", base_url=""),
+            SimpleNamespace(id=2, provider="groq", key_enc="e2", base_url=""),
+            SimpleNamespace(id=3, provider="openai", key_enc="e3", base_url="https://eu.example.com/v1")]  # fmt: skip
+    choices = [SimpleNamespace(key_id=1, scope="user", purpose="agent", model="gpt-x", tier="", reasoning=""),
+               SimpleNamespace(key_id=2, scope="user", purpose="small", model="llama", tier="", reasoning=""),
+               SimpleNamespace(key_id=1, scope="agent-a", purpose="agent", model="gpt-y", tier="", reasoning=""),
+               SimpleNamespace(key_id=3, scope="agent-b", purpose="agent", model="gpt-z", tier="", reasoning="")]  # fmt: skip
+
+    async def fake_keys(db, user_id):
+        return keys
+
+    async def fake_choices(db, user_id, scope="user"):
+        return choices
+
+    monkeypatch.setattr(service, "_keys", fake_keys)
+    monkeypatch.setattr(service, "_choices", fake_choices)
+    monkeypatch.setattr(service, "decrypt", lambda enc: "sk-" + enc)
+    out = await service.load_all_choices(None, "u")
+    assert out["user"]["agent"].base_url == providers.PROVIDERS["openai"].base_url
+    assert out["user"]["small"].base_url == providers.PROVIDERS["groq"].base_url
+    assert out["agent-a"]["agent"].base_url == providers.PROVIDERS["openai"].base_url
+    assert out["agent-a"]["agent"].source == "agent"
+    assert out["agent-b"]["agent"].base_url == "https://eu.example.com/v1"
+
+
 def _mine(model="my-model", purpose="agent"):
     return llm_gateway.ModelSpec(provider="openai", model=model, api_key="sk-mine", purpose=purpose, source="user")
 
@@ -319,6 +349,8 @@ async def test_keys_are_checked_encrypted_and_never_sent_back(factory, fake_chec
         assert "sk-secret" not in stored.key_enc
         specs = await load_choices(db, user.id)
         assert specs["agent"].api_key == "sk-secret-9876" and specs["agent"].model == "gpt-mine"
+        # No address saved: pinned to OpenAI's own, never "" (which would follow OPENAI_BASE_URL to Lumio's proxy).
+        assert specs["agent"].base_url == providers.PROVIDERS["openai"].base_url
         assert await load_choices(db, other.id) == {}
 
     async with _client(factory, other) as c:  # another user can't see or use it
