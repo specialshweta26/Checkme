@@ -32,6 +32,8 @@ LEAD_NAME = {"parallel": "Merge", "router": "Router", "supervisor": "Supervisor"
 MAX_ITEMS = 20  # for_each: items per step
 MAX_ATTEMPTS = 3  # retry: tries per step (or per item)
 CONDITION_OPS = ("==", "!=", ">", ">=", "<", "<=", "exists", "empty", "not_empty")
+# Resuming a run (after a restart or an approval) keeps records that already ended this way and runs the rest.
+DONE = ("succeeded", "skipped")
 _sleep = asyncio.sleep  # tests replace it so retries don't wait
 
 
@@ -476,7 +478,11 @@ async def execute(
             rec.update(status="skipped", skip_reason="There were no items to work on.", finished_at=_now(), duration_ms=0)
             await changed()
             return True
-        subs = [_record(f"{rec['id']}.{i + 1}", _item_label(it, i), rec.get("agent_id"), "item") for i, it in enumerate(items)]
+        old = rec.get("items") or []
+        if len(old) == len(items):
+            subs = old  # a resumed run keeps the items that already finished
+        else:
+            subs = [_record(f"{rec['id']}.{i + 1}", _item_label(it, i), rec.get("agent_id"), "item") for i, it in enumerate(items)]
         rec["items"] = subs
         rec["status"] = "running"
         rec["input"] = _clip(build_prompt(name, spec, where, run_input, earlier, notes, ("item", "(one per item)")), MAX_OUTPUT)
@@ -484,6 +490,8 @@ async def execute(
         sem = asyncio.Semaphore(max(1, min(int((spec.get("for_each") or {}).get("concurrency") or 3), 5)))
 
         async def do(i: int, item: Any) -> bool:
+            if subs[i]["status"] in ("succeeded", "needs_approval"):
+                return True
             async with sem:
                 p = build_prompt(name, spec, f"{where}, item {i + 1} of {len(items)}", run_input, earlier, notes, (f"item {i + 1}", item))
                 return await one(i, spec, subs[i], p, untrusted)
@@ -538,6 +546,12 @@ async def execute(
         run_steps = steps[:1] if mode == "single" else steps
         prev: dict | None = None  # the last step that ran
         for i, spec in enumerate(run_steps):
+            if recs[i]["status"] in DONE:  # resumed: this step already ended
+                if recs[i]["status"] == "succeeded":
+                    prev = recs[i]
+                continue
+            if recs[i]["status"] == "needs_approval":
+                return _park(recs)
             if not await gate(spec, recs[i], prev):
                 continue
             ok = await run_one(i, spec, recs[i], position(i, len(run_steps)), prev, untrusted_input or prev is not None)
@@ -546,6 +560,8 @@ async def execute(
                     rest["status"] = "skipped"
                 await changed()
                 return {"status": "failed", "output": "", "error": f'Step "{recs[i]["name"]}" failed: {recs[i]["error"]}', "steps": recs}
+            if recs[i]["status"] == "needs_approval":
+                return _park(recs)  # the run waits for the approval; approving resumes it after this step
             if recs[i]["status"] != "skipped":
                 prev = recs[i]
         if prev is None:
@@ -556,12 +572,21 @@ async def execute(
         branches = steps
 
         async def branch(i: int, spec: dict) -> bool | None:
+            done = recs[i]["status"]
+            if done in ("succeeded", "needs_approval"):  # resumed: this branch already ended
+                return True
+            if done == "skipped":
+                return None
             if not await gate(spec, recs[i], None):
                 return None  # skipped by its condition
             return await run_one(i, spec, recs[i], f"branch {i + 1} of {len(branches)}", None, untrusted_input)
 
         results = await asyncio.gather(*(branch(i, spec) for i, spec in enumerate(branches)))
         merge_rec = recs[len(branches)]
+        if merge_rec["status"] == "succeeded":
+            return _finish(recs, merge_rec["output"])
+        if any(r["status"] == "needs_approval" for r in recs[: len(branches)]):
+            return _park(recs)  # the merge waits until every branch's approval is answered
         ran = [r for r in results if r is not None]
         if not ran or not any(ran):
             merge_rec["status"] = "skipped"
@@ -607,11 +632,20 @@ async def _ask(decide: Decider | None, messages: list[dict]) -> tuple[dict, str]
 async def _route(workflow, name, steps, run_input, recs, one, changed, decide, untrusted_input) -> dict:
     lead = workflow.get("merge") or {}
     rrec = recs[0]
+    ids = [o["id"] for o in _options(steps)]
+    chosen = (rrec.get("decision") or {}).get("step")
+    if rrec["status"] == "succeeded" and chosen in ids:  # resumed: keep the router's choice
+        index = ids.index(chosen)
+        crec = recs[index + 1]
+        if crec["status"] == "succeeded":
+            return _finish(recs, crec["output"])
+        if crec["status"] == "needs_approval":
+            return _park(recs)
+        return await _run_chosen(workflow, name, steps, run_input, recs, one, index, untrusted_input)
     rrec["status"] = "running"
     rrec["started_at"] = _now()
     await changed()
     t0 = time.monotonic()
-    ids = [o["id"] for o in _options(steps)]
     choice, err = await _ask(decide, router_messages(name, lead, steps, run_input))
     picked = str(choice.get("step") or "").strip()
     reason = str(choice.get("reason") or "").strip()[:500]
@@ -634,10 +668,16 @@ async def _route(workflow, name, steps, run_input, recs, one, changed, decide, u
         if i != index:
             rec["status"] = "skipped"
     await changed()
+    return await _run_chosen(workflow, name, steps, run_input, recs, one, index, untrusted_input)
+
+
+async def _run_chosen(workflow, name, steps, run_input, recs, one, index, untrusted_input) -> dict:
     prompt = build_prompt(name, steps[index], "the step the router chose", run_input, [], workflow.get("notes"))
     ok = await one(index, steps[index], recs[index + 1], prompt, untrusted_input)
     if not ok:
         return {"status": "failed", "output": "", "error": f'Step "{recs[index + 1]["name"]}" failed: {recs[index + 1]["error"]}', "steps": recs}
+    if recs[index + 1]["status"] == "needs_approval":
+        return _park(recs)
     return _finish(recs, recs[index + 1]["output"])
 
 
@@ -652,16 +692,25 @@ async def _supervise(workflow, name, steps, run_input, recs, one, changed, decid
     lead = dict(workflow.get("merge") or {})
     lead.setdefault("name", "Supervisor")
     srec = recs[0]
-    srec["status"] = "running"
-    srec["started_at"] = _now()
-    srec["decisions"] = []
-    await changed()
-    t0 = time.monotonic()
+    if srec["status"] == "succeeded":
+        return _finish(recs, srec["output"])
     options = _options(steps)
     by_id = {o["id"]: i for i, o in enumerate(options)}
     by_name = {o["name"].lower(): i for i, o in enumerate(options)}
-    done: list[dict] = []
-    used = 0
+    # Resumed after a restart: delegations that ended stay as history; the ones cut off are dropped and planned again.
+    kept = [r for r in recs[1:] if r.get("kind") == "delegation" and r["status"] in ("succeeded", "failed", "needs_approval")]
+    recs[1:] = kept
+    done: list[dict] = [
+        {"worker": r["name"], "task": r.get("task") or "", "status": r["status"],
+         "output": r["output"] if r["status"] != "failed" else f"(failed: {r['error']})"}
+        for r in kept
+    ]  # fmt: skip
+    used = len(kept)
+    srec["status"] = "running"
+    srec["started_at"] = srec.get("started_at") or _now()
+    srec.setdefault("decisions", [])
+    await changed()
+    t0 = time.monotonic()
     for round_no in range(1, MAX_ROUNDS + 1):
         left = MAX_DELEGATIONS - used
         if left <= 0:
@@ -692,7 +741,7 @@ async def _supervise(workflow, name, steps, run_input, recs, one, changed, decid
         new: list[tuple[int, dict, str, dict]] = []
         for idx, task in tasks:
             used += 1
-            rec = _record(f"d{used}", options[idx]["name"], steps[idx].get("agent_id"), "delegation")
+            rec = _record(f"d{used}-{len(recs)}" if any(r["id"] == f"d{used}" for r in recs) else f"d{used}", options[idx]["name"], steps[idx].get("agent_id"), "delegation")
             rec["step_id"] = options[idx]["id"]
             rec["task"] = task
             recs.append(rec)
@@ -745,6 +794,12 @@ def notes_messages(workflow_name: str, notes: list, output: str) -> list[dict]:
             "drop notes that this run made stale; keep the rest.",
         },
     ]
+
+
+def _park(recs: list[dict]) -> dict[str, Any]:
+    """Stop here until the approvals are answered: the run is saved as waiting_approval and resumes from this point."""
+    waiting = [r["name"] for r in recs if r["status"] == "needs_approval"]
+    return {"status": "waiting_approval", "output": "", "error": "", "waiting_on": waiting, "steps": recs}
 
 
 def _finish(recs: list[dict], output: str) -> dict[str, Any]:

@@ -195,6 +195,29 @@ created as `awaiting_approval` and doesn't count toward the 3 active runs. In ru
 run** or **Decline** (`POST /api/workflows/runs/{id}/decision`). Unanswered runs expire after 3 days. Runs the user
 starts with Run now never wait.
 
+## Resumable runs
+
+A run keeps going across restarts and approvals instead of starting over or failing (OpenHuman parity, group 3
+phase 1).
+
+- **Checkpoints.** Every step record is saved when it starts and ends. A resumed run keeps the records that already
+  ended (`succeeded` or `skipped`, `engine.DONE`) and runs the rest. A loop keeps the items that finished. A router keeps
+  its choice. A supervisor keeps finished delegations as history and plans again from there.
+- **Restarts.** While a process runs a run it writes `workflow_runs.heartbeat_at` every 30 s and on every step change.
+  The worker's scheduler (`runner.recover_runs`, every 30 s) queues again any `running` run with no heartbeat for
+  3 minutes, and any `queued` run nobody started for 3 minutes, and starts it. Starting is a claim
+  (`UPDATE … WHERE status = 'queued'`), so two processes never run the same run. After 3 restarts a run fails with
+  "interrupted".
+- **Approvals inside a run.** When a step's action needs approval, its background job holds the card (as before) and
+  the run **parks** as `waiting_approval` before the next step (parallel: before the merge). Parked runs don't count
+  toward the 3 active runs. When that job ends (approved or declined, then finished; `jobs.service.after_terminal`
+  calls `runner.step_job_finished`), the step takes the job's final reply as its output and the run is queued again,
+  continuing from the next step. A failed or cancelled job fails the step. Supervisor workflows still finish as
+  `needs_approval` and turn `succeeded` when their approvals are answered.
+- **No overlap.** A scheduled run is skipped while the same workflow has a run `queued`, `running` or
+  `waiting_approval` (the scheduler holds the workflow's row lock while it checks). Runs started by hand or by other
+  triggers aren't blocked.
+
 ## Sharing, export and import
 
 - **Export** (`GET /api/workflows/{id}/export`, the editor's **Export** button) gives portable JSON
@@ -295,7 +318,15 @@ Run history showed every step's status, time, output and a link to its conversat
 
 ## Phases
 
-All six phases are done and live-tested (PRs 321-330).
+All six phases are done and live-tested (PRs 321-330). OpenHuman parity (`docs/OPENHUMAN_PARITY.md` group 3) adds:
+
+| Parity phase | Status |
+| --- | --- |
+| 1. Resumable runs (restart recovery, park on approval, schedule lock) | In progress |
+| 2. Code, transform, dedup, sub-workflow and merge steps | Planned |
+| 3. Proposal card from chat | Planned |
+| 4. Canvas in the editor | Planned |
+| 5. Composio app-event triggers | Not planned for now |
 
 1. **Done (PR 321), live-tested: workflows, phase 1.**
    - Single, sequential and parallel-with-merge modes.

@@ -97,10 +97,103 @@ async def test_single_mode_runs_one_step():
     assert res["status"] == "succeeded" and res["output"] == "OUT[Only]" and len(rec.calls) == 1
 
 
-async def test_an_approval_card_makes_the_run_wait_for_approval():
+async def test_an_approval_card_parks_the_run_and_approving_resumes_after_that_step():
+    wf = {"name": "P", "mode": "sequential", "steps": _steps("A", "B", "C")}
     rec = Recorder(pending={"B"})
-    res = await engine.execute({"name": "P", "mode": "sequential", "steps": _steps("A", "B")}, "", run_step=rec.run_step, on_change=rec.on_change)
-    assert res["status"] == "needs_approval" and res["steps"][1]["status"] == "needs_approval"
+    res = await engine.execute(wf, "", run_step=rec.run_step, on_change=rec.on_change)
+    assert res["status"] == "waiting_approval" and res["waiting_on"] == ["B"]
+    assert [s["status"] for s in res["steps"]] == ["succeeded", "needs_approval", "pending"]
+    assert [c[0] for c in rec.calls] == ["A", "B"]
+    # Still waiting: a resume runs nothing.
+    again = Recorder()
+    res2 = await engine.execute(wf, "", run_step=again.run_step, on_change=again.on_change, records=res["steps"])
+    assert res2["status"] == "waiting_approval" and again.calls == []
+    # The approval job finished: the step holds its result and the run carries on from the next step.
+    res["steps"][1].update(status="succeeded", output="B, after approval")
+    after = Recorder()
+    done = await engine.execute(wf, "", run_step=after.run_step, on_change=after.on_change, records=res["steps"])
+    assert done["status"] == "succeeded" and [c[0] for c in after.calls] == ["C"]
+    assert "B, after approval" in after.calls[0][1]
+
+
+async def test_a_last_step_waiting_for_approval_finishes_with_its_approved_result():
+    wf = {"name": "P", "mode": "single", "steps": _steps("Only")}
+    res = await engine.execute(wf, "", run_step=Recorder(pending={"Only"}).run_step, on_change=Recorder().on_change)
+    assert res["status"] == "waiting_approval"
+    res["steps"][0].update(status="succeeded", output="sent")
+    rec = Recorder()
+    done = await engine.execute(wf, "", run_step=rec.run_step, on_change=rec.on_change, records=res["steps"])
+    assert done == {**done, "status": "succeeded", "output": "sent"} and rec.calls == []
+
+
+async def test_a_resumed_run_skips_steps_that_ended_and_reruns_the_one_cut_off():
+    wf = {"name": "R", "mode": "sequential", "steps": _steps("A", "B", "C")}
+    recs = engine.new_records(wf)
+    recs[0].update(status="succeeded", output="A was done before the restart")
+    recs[1].update(status="running", started_at="x")
+    rec = Recorder()
+    res = await engine.execute(wf, "", run_step=rec.run_step, on_change=rec.on_change, records=recs)
+    assert res["status"] == "succeeded" and [c[0] for c in rec.calls] == ["B", "C"]
+    assert "A was done before the restart" in rec.calls[0][1]
+    # A step skipped by its condition stays skipped and the step after it reads the last step that ran.
+    recs = engine.new_records(wf)
+    recs[0].update(status="succeeded", output="from A")
+    recs[1].update(status="skipped")
+    rec = Recorder()
+    await engine.execute(wf, "", run_step=rec.run_step, on_change=rec.on_change, records=recs)
+    assert [c[0] for c in rec.calls] == ["C"] and "from A" in rec.calls[0][1]
+
+
+async def test_parallel_waits_for_branch_approvals_before_the_merge_and_resumes_only_the_merge():
+    wf = {"name": "Par", "mode": "parallel", "steps": _steps("A", "B"), "merge": {"instruction": "join"}}
+    res = await engine.execute(wf, "", run_step=Recorder(pending={"B"}).run_step, on_change=Recorder().on_change)
+    assert res["status"] == "waiting_approval" and res["steps"][-1]["status"] == "pending"
+    res["steps"][1].update(status="succeeded", output="B approved")
+    rec = Recorder()
+    done = await engine.execute(wf, "", run_step=rec.run_step, on_change=rec.on_change, records=res["steps"])
+    assert done["status"] == "succeeded" and [c[0] for c in rec.calls] == ["Merge"] and "B approved" in rec.calls[0][1]
+
+
+async def test_router_and_loops_resume_without_redoing_work():
+    wf = {"name": "Rt", "mode": "router", "steps": _steps("A", "B"), "merge": {"instruction": "pick"}}
+    recs = engine.new_records(wf)
+    recs[0].update(status="succeeded", decision={"step": "s2", "reason": "fits"})
+    rec = Recorder()
+
+    async def no_decide(messages):
+        raise AssertionError("the router's choice is kept")
+
+    res = await engine.execute(wf, "", run_step=rec.run_step, on_change=rec.on_change, records=recs, decide=no_decide)
+    assert res["status"] == "succeeded" and [c[0] for c in rec.calls] == ["B"]
+
+    loop = {"name": "L", "mode": "single", "steps": [{**_steps("Each")[0], "for_each": {"from": "input"}}]}
+    first = await engine.execute(loop, "x\ny\nz", run_step=Recorder(fail={"Each"}).run_step, on_change=Recorder().on_change)
+    items = first["steps"][0]["items"]
+    items[0].update(status="succeeded", output="x done")
+    items[1].update(status="running")
+    first["steps"][0]["status"] = "running"
+    rec = Recorder()
+    res = await engine.execute(loop, "x\ny\nz", run_step=rec.run_step, on_change=rec.on_change, records=first["steps"])
+    assert res["status"] == "succeeded" and len(rec.calls) == 2 and "x done" in res["output"]
+
+
+async def test_a_resumed_supervisor_keeps_finished_delegations_as_history():
+    wf = {"name": "Sv", "mode": "supervisor", "steps": _steps("A", "B"), "merge": {"instruction": "goal"}}
+    recs = engine.new_records(wf)
+    recs[0].update(status="running")
+    recs.append({**engine._record("d1", "A", None, "delegation"), "status": "succeeded", "output": "facts", "task": "facts"})
+    recs.append({**engine._record("d2", "B", None, "delegation"), "status": "running", "task": "cut off"})
+    seen = []
+
+    async def decide(messages):
+        seen.append(messages[-1]["content"])
+        return {"action": "finish", "reason": "enough"}
+
+    rec = Recorder()
+    res = await engine.execute(wf, "", run_step=rec.run_step, on_change=rec.on_change, records=recs, decide=decide)
+    assert res["status"] == "succeeded" and [c[0] for c in rec.calls] == ["Supervisor"]
+    assert '"facts"' in seen[0] and "cut off" not in seen[0]
+    assert [r["id"] for r in res["steps"]] == ["supervisor", "d1"]
 
 
 async def test_input_and_earlier_outputs_are_data_and_steps_that_read_them_are_untrusted():

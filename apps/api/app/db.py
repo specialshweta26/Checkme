@@ -116,6 +116,8 @@ async def _migrate() -> None:
         # Workflows phase 3 (docs/AGENT_BUILDER.md): options and notes kept between runs.
         await conn.execute(text("ALTER TABLE workflows ADD COLUMN IF NOT EXISTS options JSONB DEFAULT '{}'::jsonb"))
         await conn.execute(text("ALTER TABLE workflows ADD COLUMN IF NOT EXISTS notes JSONB DEFAULT '[]'::jsonb"))
+        # Resumable workflow runs (docs/AGENT_BUILDER.md "Resumable runs").
+        await conn.execute(text("ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS heartbeat_at TIMESTAMPTZ"))
         await conn.execute(text("ALTER TABLE inbox_items ADD COLUMN IF NOT EXISTS to_header VARCHAR(1000) DEFAULT ''"))
         await conn.execute(text("ALTER TABLE inbox_items ADD COLUMN IF NOT EXISTS cc_header VARCHAR(1000) DEFAULT ''"))
         await conn.execute(text("ALTER TABLE inbox_items ADD COLUMN IF NOT EXISTS recipient_role VARCHAR(12) DEFAULT 'to'"))
