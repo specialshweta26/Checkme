@@ -32,6 +32,10 @@ class RunLimit(RuntimeError):
     pass
 
 
+class NotSaved(RuntimeError):
+    """A proposal from chat can't run until the user saves and enables it on its card."""
+
+
 def _meter(kind: str, user_id) -> None:
     try:
         from app.agent import meter
@@ -205,6 +209,8 @@ async def active_runs(db, user_id) -> int:
 
 
 async def create_run(db, user: User, wf: Workflow, *, trigger: str, run_input: str, meta: dict | None = None) -> WorkflowRun:
+    if service.is_proposed(wf):
+        raise NotSaved(f'"{wf.name}" is a proposal. Save & enable it on its card in chat first.')
     # A run that something other than the user started waits for their OK when the workflow asks for that.
     # A sub-workflow run (trigger "workflow") is part of its parent's run: it never waits for its own OK or the limit.
     hold = trigger not in ("manual", "workflow") and bool((wf.options or {}).get("approve_before_run"))
@@ -783,6 +789,8 @@ async def scheduler_loop() -> None:
         try:
             await fail_interrupted()
             await recover_runs()
+            async with SessionLocal() as db:
+                await service.delete_stale_proposals(db)
             await tick()
         except Exception:  # noqa: BLE001
             log.exception("workflow scheduler tick failed")

@@ -1,5 +1,6 @@
 "use client";
 
+import { WorkflowProposalCard, isWorkflowProposal } from "../components/WorkflowProposalCard";
 import { FormEvent, Fragment, useEffect, useRef, useState, type CSSProperties } from "react";
 import { dayLabel, msgFull, msgTime, replyDelay, startsNewDay } from "./time";
 import { AttachmentWidget } from "../AttachmentWidget";
@@ -1198,9 +1199,23 @@ export default function ChatPage() {
           </div>
         </div>
         <div className="chat-footer">
-        {pending.length ? (
+        {pending.filter(isWorkflowProposal).map((p) => (
+          <WorkflowProposalCard
+            key={p.token}
+            proposal={p.preview}
+            onSave={() => {
+              setPending((rows) => rows.filter((r) => r.token !== p.token));
+              send("Go ahead", [p]);
+            }}
+            onDismiss={() => {
+              setPending((rows) => rows.filter((r) => r.token !== p.token));
+              send("Leave it");
+            }}
+          />
+        ))}
+        {pending.filter((p) => !isWorkflowProposal(p)).length ? (
           <p className="chat-action-prompt" role="status">
-            I’ve prepared {pending.map((p) => p.title || "an action").join(" and ")}. Reply in your own words if you’d like me to continue{pending.length > 1 ? " with these actions" : ""}; for example, “go ahead” or “leave it”.
+            I’ve prepared {pending.filter((p) => !isWorkflowProposal(p)).map((p) => p.title || "an action").join(" and ")}. Reply in your own words if you’d like me to continue{pending.length > 1 ? " with these actions" : ""}; for example, “go ahead” or “leave it”.
             {pending.some((p) => p.kind === "handoff" || p.preview?.kind === "handoff") ? (
               <> <button className="btn secondary small" type="button" onClick={() => { setControlling(true); setScreenOpen(true); }}>Open the computer screen</button></>
             ) : null}

@@ -1185,6 +1185,8 @@ export type Workflow = {
   webhook_secret?: string;
   template_key: string;
   enabled: boolean;
+  /** A draft proposed in chat: off and unable to run until Save & enable on its chat card. */
+  proposed?: boolean;
   next_run_at: string | null;
   last_run_at: string | null;
   last_run?: WorkflowRun | null;

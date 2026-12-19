@@ -1,0 +1,97 @@
+"use client";
+
+// The card under a chat reply that proposes a workflow (apps/api/app/workflows/chat_tools.py). The workflow is saved
+// as a draft that is off; Save & enable is the only way to turn it on (it approves the card's token).
+
+export type WorkflowProposal = {
+  kind: "workflow_proposal";
+  id: string;
+  name: string;
+  description?: string;
+  mode: string;
+  trigger: string;
+  lead?: { name: string; does: string } | null;
+  steps: { name: string; who: string; does: string; extras?: string[] }[];
+  link: string;
+};
+
+const MODE_WORDS: Record<string, string> = {
+  single: "One agent",
+  sequential: "Steps in order",
+  parallel: "Steps at the same time, then merged",
+  router: "Picks one step per input",
+  supervisor: "A supervisor hands out tasks",
+};
+
+export function isWorkflowProposal(p: any): boolean {
+  return p?.preview?.kind === "workflow_proposal";
+}
+
+export function WorkflowProposalCard({
+  proposal,
+  busy,
+  onSave,
+  onDismiss,
+}: {
+  proposal: WorkflowProposal;
+  busy?: boolean;
+  onSave: () => void;
+  onDismiss: () => void;
+}) {
+  const href = (() => {
+    try {
+      const u = new URL(proposal.link);
+      return `${u.pathname}${u.search}`;
+    } catch {
+      return `/workflows?id=${proposal.id}`;
+    }
+  })();
+  return (
+    <section className="wf-proposal" aria-label={`Proposed workflow: ${proposal.name}`}>
+      <div className="wf-proposal-head">
+        <span className="wf-proposal-badge">Proposed workflow</span>
+        <strong>{proposal.name}</strong>
+      </div>
+      {proposal.description ? <p className="wf-proposal-desc">{proposal.description}</p> : null}
+      <p className="wf-proposal-meta">
+        <span>{proposal.trigger}</span>
+        <span aria-hidden>·</span>
+        <span>{MODE_WORDS[proposal.mode] || proposal.mode}</span>
+      </p>
+      {proposal.lead && proposal.mode !== "parallel" ? (
+        <p className="wf-proposal-lead">
+          <strong>{proposal.lead.name}:</strong> {proposal.lead.does}
+        </p>
+      ) : null}
+      <ol className="wf-proposal-steps">
+        {proposal.steps.map((s, i) => (
+          <li key={`${i}-${s.name}`}>
+            <span className="wf-proposal-step-name">{s.name}</span>
+            <span className="wf-proposal-who">{s.who}</span>
+            <span className="wf-proposal-does">
+              {s.does}
+              {s.extras && s.extras.length ? <span className="faint"> ({s.extras.join(", ")})</span> : null}
+            </span>
+          </li>
+        ))}
+      </ol>
+      {proposal.lead && proposal.mode === "parallel" ? (
+        <p className="wf-proposal-lead">
+          <strong>Then {proposal.lead.name}:</strong> {proposal.lead.does}
+        </p>
+      ) : null}
+      <p className="faint wf-proposal-note">Saved as a draft that is off. Nothing runs until you save and enable it.</p>
+      <div className="wf-proposal-actions">
+        <button className="btn small" type="button" disabled={busy} onClick={onSave}>
+          Save &amp; enable
+        </button>
+        <a className="btn small secondary" href={href}>
+          Open draft
+        </a>
+        <button className="btn small secondary" type="button" disabled={busy} onClick={onDismiss}>
+          Not now
+        </button>
+      </div>
+    </section>
+  );
+}

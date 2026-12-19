@@ -285,9 +285,23 @@ Agents can build and run workflows in a conversation (`app/workflows/chat_tools.
 | `workflow_run` | starts a run now with optional input, like Run now |
 | `workflow_runs` | recent runs with each step's status and the output |
 
-Creating and changing a workflow never happens straight away. The tool checks the proposal with the builder's own
-validation, then shows a card with the steps, agents, trigger and options. It's saved only when the user confirms
-(slug `__lumio_workflows__`, run by the same confirmed-action path as deleting an agent).
+**New workflows are proposals** (OpenHuman parity, group 3 phase 3):
+
+- `workflow_create` checks the workflow with the builder's own validation and saves a **draft**
+  (`options.status = "proposed"`, `proposed: true` in the API). A draft is off, has no schedule, mail, meeting or page
+  automation and no webhook secret, and can't run: `runner.create_run` raises `NotSaved` (HTTP 409), and PATCH with
+  `enabled: true` is refused.
+- The chat shows a **proposal card** (`components/WorkflowProposalCard.tsx`, a pending confirmation whose
+  `preview.kind` is `workflow_proposal`): the name, trigger, mode and each step in plain words (agent and instruction,
+  or what a block does), with **Save & enable**, **Open draft** and **Not now**.
+- **Save & enable** approves the card's token (slug `__lumio_workflows__`, tool `workflow_enable`), which calls
+  `service.enable_proposal`: the draft is turned on and its trigger armed (webhook secret, automation, next run). This
+  is the only way a draft gets turned on.
+- Asking for a change before saving (`workflow_update` on a draft) edits the draft at once and shows a fresh card.
+- Unsaved drafts are deleted after 7 days (`service.delete_stale_proposals`, in the scheduler loop). They count toward
+  the 30-workflow limit until then.
+
+Changes to a **saved** workflow are still shown on a card first and applied only when the user confirms.
 
 Not allowed:
 
@@ -348,7 +362,7 @@ All six phases are done and live-tested (PRs 321-330). OpenHuman parity (`docs/O
 | --- | --- |
 | 1. Resumable runs (restart recovery, park on approval, schedule lock) | In progress |
 | 2. Code, transform, dedup, sub-workflow and merge steps | In progress |
-| 3. Proposal card from chat | Planned |
+| 3. Proposal card from chat | In progress |
 | 4. Canvas in the editor | Planned |
 | 5. Composio app-event triggers | Not planned for now |
 

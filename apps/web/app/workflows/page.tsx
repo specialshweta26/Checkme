@@ -405,7 +405,7 @@ export default function WorkflowsPage() {
                       </span>
                       <MiniChain mode={w.mode} names={leadNames(w.mode, w.steps.map((s) => s.name))} />
                       <span className="wf-card-foot">
-                        <span className="muted">{w.enabled ? w.trigger_label : "Turned off"}</span>
+                        <span className="muted">{w.proposed ? <span className="wf-proposal-badge">Proposal, not saved</span> : w.enabled ? w.trigger_label : "Turned off"}</span>
                         {w.last_run ? <StatusBadge status={w.last_run.status} /> : <span className="faint">Not run yet</span>}
                       </span>
                       {counts[w.id] ? (
@@ -692,8 +692,8 @@ function Editor({
       <div className="wf-titlebar">
         <input className="wf-name" aria-label="Workflow name" value={draft.name} onChange={(e) => change({ name: e.target.value })} />
         <label className="wf-toggle">
-          <input type="checkbox" checked={draft.enabled} onChange={(e) => change({ enabled: e.target.checked })} />
-          <span>{draft.enabled ? "On" : "Off"}</span>
+          <input type="checkbox" checked={draft.enabled} disabled={!!workflow.proposed} onChange={(e) => change({ enabled: e.target.checked })} />
+          <span>{workflow.proposed ? "Proposal" : draft.enabled ? "On" : "Off"}</span>
         </label>
         <button className="btn" type="button" disabled={!dirty || saving} onClick={save}>
           {saving ? "Saving…" : dirty ? "Save" : "Saved"}
@@ -711,6 +711,12 @@ function Editor({
         value={draft.description}
         onChange={(e) => change({ description: e.target.value })}
       />
+      {workflow.proposed ? (
+        <p className="wf-proposal-banner" role="status">
+          This workflow was proposed in chat and isn&apos;t saved yet: it is off and can&apos;t run. Use <strong>Save &amp; enable</strong> on its
+          card in chat (or ask there to save it). You can still edit it here. Unsaved proposals are deleted after 7 days.
+        </p>
+      ) : null}
       {error ? <p className="err">{error}</p> : null}
 
       <ToolsContext.Provider value={tools}>
@@ -895,7 +901,7 @@ function Editor({
           <textarea rows={3} value={runInput} onChange={(e) => setRunInput(e.target.value)} placeholder="e.g. the job description and résumés, a ticket, a list of competitors" />
         </label>
         <div className="wf-run-row">
-          <button className="btn" type="button" disabled={starting || active} onClick={runNow}>
+          <button className="btn" type="button" disabled={starting || active || !!workflow.proposed} onClick={runNow}>
             {starting ? "Starting…" : active ? "Running…" : dirty ? "Save and run now" : "Run now"}
           </button>
           <span className="faint">Agents draft and report; anything they would send or change waits for your approval.</span>

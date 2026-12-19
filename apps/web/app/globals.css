@@ -5347,3 +5347,17 @@ button.wf-card:hover { border-color: var(--line-strong); background: var(--lift)
 .wf-codebox { font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--text-xs); white-space: pre; overflow-x: auto; tab-size: 4; }
 .wf-checks { border: 0; padding: 0; margin: 0; display: grid; gap: 6px; min-width: 0; }
 .wf-checks legend { padding: 0; margin-bottom: 4px; }
+
+/* Workflow proposal card in chat (components/WorkflowProposalCard.tsx) and the proposal banner on the workflows page. */
+.wf-proposal { display: grid; gap: 8px; margin: 0 0 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); min-width: 0; overflow-wrap: anywhere; }
+.wf-proposal-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.wf-proposal-badge { display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: var(--text-2xs); font-weight: var(--weight-semibold); }
+.wf-proposal-desc, .wf-proposal-meta, .wf-proposal-lead, .wf-proposal-note { margin: 0; font-size: var(--text-sm); }
+.wf-proposal-meta { display: flex; flex-wrap: wrap; gap: 6px; color: var(--muted); }
+.wf-proposal-steps { margin: 0; padding-left: 20px; display: grid; gap: 6px; font-size: var(--text-sm); }
+.wf-proposal-steps li { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); column-gap: 8px; }
+.wf-proposal-step-name { font-weight: var(--weight-semibold); }
+.wf-proposal-who { color: var(--muted); }
+.wf-proposal-does { grid-column: 1 / -1; color: var(--text); }
+.wf-proposal-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.wf-proposal-banner { margin: 8px 0; padding: 10px 12px; border-radius: 10px; background: var(--warn-soft); color: var(--warn-text); font-size: var(--text-sm); }

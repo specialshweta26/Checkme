@@ -45,6 +45,15 @@ class WorkflowError(ValueError):
     pass
 
 
+PROPOSAL_DAYS = 7  # a proposal nobody saved is deleted after this many days
+
+
+def is_proposed(row) -> bool:
+    """A draft the chat agent proposed (options.status = "proposed"): off, no trigger armed, no webhook secret, and
+    turned on only by Save & enable on its card in chat (enable_proposal)."""
+    return (getattr(row, "options", None) or {}).get("status") == "proposed"
+
+
 def _tz(user: User) -> ZoneInfo:
     try:
         return ZoneInfo(user.timezone or "UTC")
@@ -634,6 +643,7 @@ def serialize(row: Workflow, tz: ZoneInfo | None = None, *, last_run: dict | Non
         "webhook_ready": bool(row.webhook_secret_hash),
         "template_key": row.template_key or "",
         "enabled": bool(row.enabled),
+        "proposed": is_proposed(row),
         "options": public_options(row.options),
         "notes": list(row.notes or []),
         "next_run_at": row.next_run_at.isoformat() if row.next_run_at else None,
@@ -688,15 +698,24 @@ async def count_workflows(db: AsyncSession, user: User) -> int:
     )
 
 
-async def create(db: AsyncSession, user: User, body: dict, *, template_key: str = "") -> tuple[Workflow, str | None]:
-    """Create a workflow. Returns it and, for a webhook trigger, the secret (shown once)."""
+async def create(db: AsyncSession, user: User, body: dict, *, template_key: str = "", proposed: bool = False) -> tuple[Workflow, str | None]:
+    """Create a workflow. Returns it and, for a webhook trigger, the secret (shown once). A proposal (from chat) is
+    saved off, with no trigger armed and no secret, until enable_proposal."""
     if await count_workflows(db, user) >= MAX_WORKFLOWS:
         raise WorkflowError(f"You can have at most {MAX_WORKFLOWS} workflows.")
     data = clean_workflow(body)
     await check_agents(db, user, data)
     row = Workflow(user_id=user.id, template_key=template_key, enabled=True, description="", merge={}, options={}, notes=[])
+    if proposed:
+        data["enabled"] = False
+        data["options"] = {**(data.get("options") or {}), "status": "proposed"}
     apply(row, data, user)
     secret = None
+    if proposed:
+        db.add(row)
+        await db.commit()
+        await db.refresh(row)
+        return row, None
     if (row.trigger or {}).get("type") == "webhook":
         secret = random_token(24)
         row.webhook_secret_hash = hash_secret(secret)
@@ -734,12 +753,37 @@ async def get_owned(db: AsyncSession, user: User, wf_id) -> Workflow:
     return row
 
 
+async def enable_proposal(db: AsyncSession, user: User, row: Workflow) -> tuple[Workflow, str | None]:
+    """Save & enable on a proposal card: the draft becomes a normal workflow, on, with its trigger armed."""
+    if not is_proposed(row):
+        raise WorkflowError("That workflow was already saved.")
+    opts = dict(row.options or {})
+    opts.pop("status", None)
+    row.options = opts
+    row.enabled = True
+    row.next_run_at = next_run(row.trigger or {}, _tz(user))
+    secret = None
+    if (row.trigger or {}).get("type") == "webhook" and not row.webhook_secret_hash:
+        secret = random_token(24)
+        row.webhook_secret_hash = hash_secret(secret)
+    await sync_automation(db, user, row)
+    await db.commit()
+    await db.refresh(row)
+    return row, secret
+
+
 async def update(db: AsyncSession, user: User, row: Workflow, body: dict) -> tuple[Workflow, str | None]:
+    if is_proposed(row) and body.get("enabled"):
+        raise WorkflowError("This workflow is a proposal. Turn it on with Save & enable on its card in chat.")
     data = clean_workflow(body, partial=True, current=row)
     await check_agents(db, user, {"steps": data.get("steps") or [], "merge": data.get("merge") or {}, "_self": row.id})
     was_webhook = (row.trigger or {}).get("type") == "webhook"
     apply(row, data, user)
     secret = None
+    if is_proposed(row):
+        await db.commit()
+        await db.refresh(row)
+        return row, None
     if (row.trigger or {}).get("type") == "webhook" and not was_webhook and not row.webhook_secret_hash:
         secret = random_token(24)
         row.webhook_secret_hash = hash_secret(secret)
@@ -794,6 +838,16 @@ async def sync_automation(db: AsyncSession, user: User, row: Workflow) -> None:
     await db.flush()
     opts["automation_id"] = linked.id
     row.options = opts
+
+
+async def delete_stale_proposals(db: AsyncSession) -> int:
+    """Proposals nobody saved within PROPOSAL_DAYS are deleted (they never ran and have no trigger armed)."""
+    from sqlalchemy import delete
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=PROPOSAL_DAYS)
+    res = await db.execute(delete(Workflow).where(Workflow.options["status"].astext == "proposed", Workflow.created_at < cutoff))
+    await db.commit()
+    return int(res.rowcount or 0)
 
 
 async def run_counts(db: AsyncSession, user: User, days: int = 7) -> dict:

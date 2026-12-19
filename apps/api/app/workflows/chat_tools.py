@@ -1,10 +1,16 @@
 """Building and running workflows from chat (docs/AGENT_BUILDER.md "Workflows by chat").
 
-The agent can list templates and workflows, read recent runs and start a run. Creating or changing a workflow never
-happens straight away: the tool checks the workflow with the same validation as the builder page and shows a card
-(steps, trigger, options). It is saved only when the user confirms, through ``run_confirmed`` (slug ``SLUG``), the
-same path as deleting an agent. A schedule or webhook makes a workflow run on its own, so a scheduled task or a turn
-with third-party content can't create one.
+The agent can list templates and workflows, read recent runs and start a run.
+
+- **New workflows are proposals.** ``workflow_create`` checks the workflow with the builder's validation and saves a
+  draft (``options.status = "proposed"``): off, no schedule, automation or webhook secret, and it can't run. The chat
+  shows a proposal card with the steps in plain words. **Save & enable** on that card (a confirmation through
+  ``run_confirmed``, slug ``SLUG``) is the only way the draft is turned on. Unsaved drafts are deleted after 7 days.
+- **Changes to a saved workflow** are confirmed on a card before they're applied. Changes to a proposal update the
+  draft straight away and show a fresh proposal card.
+
+A schedule or webhook makes a workflow run on its own, so a scheduled task or a turn with third-party content can't
+create or change one.
 """
 
 from __future__ import annotations
@@ -19,7 +25,7 @@ from app.models import Workflow, WorkspaceAgent
 from app.workflows import service, templates
 
 SLUG = "__lumio_workflows__"
-CREATE, UPDATE = "workflow_create", "workflow_update"
+CREATE, UPDATE, ENABLE = "workflow_create", "workflow_update", "workflow_enable"
 _STEP_KEYS = ("id", "name", "role", "instruction", "agent_id", "scope", "condition", "output_schema", "for_each", "retry",
               "type", "config")
 
@@ -104,6 +110,49 @@ def _summary(body: dict, agents: list) -> str:
     return "\n".join(lines)
 
 
+def plain_steps(body: dict, agents: list) -> list[dict]:
+    """The steps in plain words for the proposal card: [{name, who, does, extras}]."""
+    from app.workflows.blocks import describe
+
+    names = {str(a.id): a.name for a in agents}
+    out = []
+    for i, s in enumerate(body.get("steps") or []):
+        extras = [x for x, on in (("only if a condition holds", s.get("condition")), ("once per item", s.get("for_each")),
+                                  ("returns JSON", s.get("output_schema")),
+                                  (f"retries x{(s.get('retry') or {}).get('attempts')}", s.get("retry"))) if on]  # fmt: skip
+        if (s.get("type") or "agent") != "agent":
+            out.append({"name": s.get("name") or f"Step {i + 1}", "who": "No agent", "does": describe(s)[:240], "extras": extras})
+        else:
+            out.append({"name": s.get("name") or f"Step {i + 1}", "who": names.get(str(s.get("agent_id") or ""), "Chief"),
+                        "does": (s.get("instruction") or "")[:240], "extras": extras})  # fmt: skip
+    return out
+
+
+def _proposal_card(ctx, row: Workflow, agents: list, *, changed: bool = False) -> dict:
+    """The card for a saved proposal: Save & enable turns it on (ENABLE)."""
+    from app.agent.confirm import sign_confirm
+
+    body = {"name": row.name, "mode": row.mode, "steps": row.steps, "merge": row.merge, "trigger": row.trigger, "options": row.options}
+    lead = row.merge or {}
+    preview = {
+        "kind": "workflow_proposal",
+        "id": str(row.id),
+        "name": row.name,
+        "description": row.description or "",
+        "mode": row.mode,
+        "trigger": service.schedule_label(row.trigger or {}),
+        "lead": ({"name": lead.get("name") or "", "does": (lead.get("instruction") or "")[:240]} if row.mode in service.LEAD_MODES else None),
+        "steps": plain_steps(body, agents),
+        "link": link(row.id),
+        "text": _summary(body, agents),
+    }
+    token = sign_confirm("tool", {"slug": SLUG, "tool": ENABLE, "args": {"id": str(row.id)}})
+    ctx.pending.append({"needs_confirm": True, "token": token, "title": f"Save & enable workflow: {row.name}"[:200], "preview": preview})
+    return {"status": "proposed", "id": str(row.id), "preview": {"text": preview["text"]}, "link": link(row.id),
+            "note": ("Updated the proposal. " if changed else "") + "It is saved as a draft that is off and can't run. Tell the user, in a "
+            "sentence, what it will do; the card under your reply has Save & enable. Don't say it's enabled."}  # fmt: skip
+
+
 def _blocked(ctx) -> str | None:
     if getattr(ctx, "auto_confirm", False) or getattr(ctx, "job", None) is not None:
         return "Workflows can only be created or changed while the user is in the chat, so they can confirm it."
@@ -167,7 +216,7 @@ async def start_run(ctx, workflow: str, run_input: str = "") -> dict:
     try:
         row = await _find(ctx, workflow)
         run = await runner.create_run(ctx.db, ctx.user, row, trigger="manual", run_input=str(run_input or "")[:20000])
-    except (LookupError, runner.RunLimit) as exc:
+    except (LookupError, runner.RunLimit, runner.NotSaved) as exc:
         return {"error": str(exc)}
     runner.start_in_background(run.id)
     return {"ok": True, "run_id": str(run.id), "status": run.status, "link": f"{link(row.id)}&run={run.id}",
@@ -201,12 +250,10 @@ async def request_create(ctx, template: str = "", name: str = "", mode: str = ""
             body["options"] = {**(body.get("options") or {}), **{k: v for k, v in options.items() if k in ("memory", "approve_before_run", "budget")}}
         cleaned = service.clean_workflow(body)
         await service.check_agents(ctx.db, ctx.user, cleaned)
-        if await service.count_workflows(ctx.db, ctx.user) >= service.MAX_WORKFLOWS:
-            raise service.WorkflowError(f"You can have at most {service.MAX_WORKFLOWS} workflows.")
+        row, _ = await service.create(ctx.db, ctx.user, cleaned, template_key=template or "", proposed=True)
     except service.WorkflowError as exc:
         return {"error": str(exc)}
-    args = {"body": cleaned, "template": template or ""}
-    return _card(ctx, CREATE, args, f"Create workflow: {cleaned['name']}", _summary(cleaned, agents))
+    return _proposal_card(ctx, row, agents)
 
 
 async def request_update(ctx, workflow: str, name: str = "", mode: str = "", steps: list | None = None, merge: dict | None = None,
@@ -237,6 +284,13 @@ async def request_update(ctx, workflow: str, name: str = "", mode: str = "", ste
             changes["enabled"] = bool(enabled)
         if not changes:
             return {"error": "Say what to change: steps, trigger, mode, name, options or on/off."}
+        if service.is_proposed(row):
+            # Not saved yet: change the draft now and show a fresh card. Turning it on is the card's Save & enable.
+            changes.pop("enabled", None)
+            if changes:
+                await service.check_agents(ctx.db, ctx.user, {"steps": changes.get("steps") or [], "merge": changes.get("merge") or {}, "_self": row.id})
+                row, _ = await service.update(ctx.db, ctx.user, row, changes)
+            return _proposal_card(ctx, row, agents, changed=bool(changes))
         service.clean_workflow(changes, partial=True, current=row)  # check now, so the card never shows something invalid
         await service.check_agents(ctx.db, ctx.user, {"steps": changes.get("steps") or [], "merge": changes.get("merge") or {}})
     except (LookupError, service.WorkflowError) as exc:
@@ -256,7 +310,14 @@ async def request_update(ctx, workflow: str, name: str = "", mode: str = "", ste
 async def run_confirmed(ctx, tool: str, args: dict) -> dict:
     """Save a workflow the user confirmed on its card."""
     try:
-        if tool == CREATE:
+        if tool == ENABLE:
+            row = await service.get_owned(ctx.db, ctx.user, uuid.UUID(str(args.get("id"))))
+            row, _secret = await service.enable_proposal(ctx.db, ctx.user, row)
+            out = {"ok": True, "enabled": True, "saved": row.name, "id": str(row.id), "trigger": service.schedule_label(row.trigger or {}), "link": link(row.id)}
+            if (row.trigger or {}).get("type") == "webhook":
+                out["note"] = "The webhook address and its secret are shown on the workflow's page (Make a new secret)."
+            return out
+        if tool == CREATE:  # cards made before proposals (still valid until they expire)
             row, _secret = await service.create(ctx.db, ctx.user, dict(args.get("body") or {}), template_key=str(args.get("template") or ""))
             out = {"ok": True, "created": row.name, "id": str(row.id), "trigger": service.schedule_label(row.trigger or {}), "link": link(row.id)}
             if (row.trigger or {}).get("type") == "webhook":
