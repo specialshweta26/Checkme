@@ -3723,6 +3723,63 @@ body.app-dark .att-preview-scroll {
 .today-card time { white-space: nowrap; }
 .today-empty { margin: 28px 8px; }
 .agent-avatar.today-face { width: 34px; height: 34px; flex: none; }
+/* Chat: the conversation's task board drawer (docs/GOALS.md). */
+.chat-board-btn { position: relative; }
+.chat-board-btn.on { background: var(--accent-soft); color: var(--text); }
+.chat-board-dot { position: absolute; top: 7px; right: 7px; width: 7px; height: 7px; border-radius: 99px; background: #f5c16c; }
+.board-scrim { position: fixed; inset: 0; z-index: 46; border: 0; background: var(--scrim); }
+.board-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 47;
+  width: min(420px, 100vw);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 16px calc(20px + env(safe-area-inset-bottom));
+  background: var(--surface);
+  border-left: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  overflow-y: auto;
+  box-sizing: border-box;
+  color: var(--text);
+}
+.board-head { display: flex; align-items: center; gap: 8px; }
+.board-head h2 { margin: 0; font-size: 16px; }
+.board-sub { color: var(--muted); font-size: 12.5px; flex: 1; }
+.board-close { width: 38px; height: 38px; display: grid; place-items: center; border: 0; border-radius: 10px; background: transparent; color: var(--muted); }
+.board-close:hover { background: var(--lift); color: var(--text); }
+.board-add { display: flex; gap: 8px; }
+.board-add input { flex: 1; min-width: 0; padding: 9px 12px; border-radius: 12px; border: 1px solid var(--line); background: transparent; color: var(--text); }
+.board-add button, .board-primary { min-height: 40px; padding: 0 14px; border: 0; border-radius: 10px; background: #3b82f6; color: #fff; font-weight: 600; }
+.board-add button:disabled { opacity: 0.45; }
+.board-empty { color: var(--muted); font-size: 13px; margin: 8px 2px; }
+.board-error { color: #f0a8b0; font-size: 12.5px; margin: 0; }
+.board-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.board-card { border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; background: var(--panel); display: grid; gap: 6px; }
+.board-card.status-awaiting_approval { border-color: #f5c16c; }
+.board-card.status-in_progress { border-left: 3px solid #4ade80; }
+.board-card.status-blocked { border-left: 3px solid #f87171; }
+.board-list-closed .board-card { opacity: 0.7; }
+.board-card-top { display: flex; align-items: flex-start; gap: 8px; }
+.board-card-title { flex: 1; min-width: 0; display: flex; gap: 8px; align-items: baseline; border: 0; background: none; padding: 6px 0; text-align: left; font: inherit; font-size: 14px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.board-id { flex: none; color: var(--faint); font-size: 11.5px; font-weight: 650; }
+.board-status { flex: none; max-width: 140px; min-height: 34px; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font-size: 12.5px; }
+.board-card-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--muted); font-size: 12px; }
+.board-card-meta:empty { display: none; }
+.board-approve, .board-card-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.board-approve button, .board-card-actions button { min-height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--text); font-size: 12.5px; font-weight: 600; }
+.board-approve .board-primary { border-color: #3b82f6; background: #3b82f6; color: #fff; }
+.board-danger { color: #f87171 !important; }
+.board-card-body { display: grid; gap: 6px; font-size: 13px; }
+.board-card-body p { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+.board-card-body strong { color: var(--muted); font-weight: 650; margin-right: 4px; }
+.board-notes { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
+.board-notes textarea { padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--text); font: inherit; font-size: 13px; resize: vertical; }
+.board-closed-toggle { align-self: flex-start; border: 0; background: none; color: var(--muted); font-size: 12.5px; padding: 6px 2px; min-height: 32px; }
+.board-closed-toggle:hover { color: var(--text); }
 /* Chat: the conversation's goal bar under the header (docs/GOALS.md). */
 .chat-goal-slot { min-width: 0; }
 .cgoal {

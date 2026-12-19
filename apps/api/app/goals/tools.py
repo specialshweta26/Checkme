@@ -13,7 +13,7 @@ from typing import Any
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 
-from app.goals import service, thread
+from app.goals import board, service, thread
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +29,25 @@ class GoalSetInput(BaseModel):
 
 class GoalCompleteInput(BaseModel):
     summary: str = Field(description="One line: what was achieved.")
+
+
+class TodoAddInput(BaseModel):
+    title: str = Field(description="The task, short and concrete.")
+    status: str = Field(default="todo", description="todo, in_progress, awaiting_approval, ready or blocked.")
+    plan: str = Field(default="", description="How you'll do it, briefly.")
+    acceptance: str = Field(default="", description="What done looks like.")
+    assignee: str = Field(default="", description="Who does it: an agent's name, or 'you' for the user.")
+
+
+class TodoUpdateInput(BaseModel):
+    id: str = Field(description="The card's id, e.g. c3.")
+    status: str | None = Field(default=None, description="todo, in_progress, awaiting_approval, ready, blocked, done or rejected.")
+    title: str | None = None
+    plan: str | None = None
+    acceptance: str | None = None
+    assignee: str | None = None
+    notes: str | None = Field(default=None, description="Progress notes (replaces the card's notes).")
+    evidence: str | None = Field(default=None, description="Proof it's done: links, ids, results.")
 
 
 class GoalsUpdateInput(BaseModel):
@@ -113,6 +132,44 @@ def tools(ctx: Any) -> list[StructuredTool]:
             return _dumps({"error": str(exc)})
         return _dumps({"goal": thread.serialize(goal)})
 
+    def _board_ready() -> bool:
+        return ctx.db is not None and bool(getattr(ctx, "session_id", None))
+
+    async def todo_list() -> str:
+        """The conversation's shared task board (cards the user also sees and edits beside the chat)."""
+        ctx.used_tools.append("todo_list")
+        if not _board_ready():
+            return _dumps({"cards": []})
+        return _dumps({"cards": [board.serialize(c) for c in await board.list_cards(ctx.db, ctx.user.id, ctx.session_id)]})
+
+    async def todo_add(title: str, status: str = "todo", plan: str = "", acceptance: str = "", assignee: str = "") -> str:
+        """Add a card to the conversation's shared task board, for multi-step work the user should be able to follow."""
+        ctx.used_tools.append("todo_add")
+        if not _board_ready():
+            return _dumps({"error": "This conversation has no board."})
+        if status in ("done", "rejected"):
+            return _dumps({"error": "Add cards that are still to do; update them as they finish."})
+        try:
+            card = await board.add_card(ctx.db, ctx.user.id, ctx.session_id, title, status=status, created_by="agent",
+                                        plan=plan, acceptance=acceptance, assignee=assignee)  # fmt: skip
+        except board.BoardError as exc:
+            return _dumps({"error": str(exc)})
+        return _dumps({"card": board.serialize(card)})
+
+    async def todo_update(id: str, status: str | None = None, title: str | None = None, plan: str | None = None,  # noqa: A002
+                          acceptance: str | None = None, assignee: str | None = None, notes: str | None = None,
+                          evidence: str | None = None) -> str:  # fmt: skip
+        """Update a card on the board: status, notes, evidence. There is no delete; mark a dropped card rejected."""
+        ctx.used_tools.append("todo_update")
+        if not _board_ready():
+            return _dumps({"error": "This conversation has no board."})
+        try:
+            card = await board.update_card(ctx.db, ctx.user.id, ctx.session_id, id, by="agent", status=status, title=title,
+                                           plan=plan, acceptance=acceptance, assignee=assignee, notes=notes, evidence=evidence)  # fmt: skip
+        except board.BoardError as exc:
+            return _dumps({"error": str(exc)})
+        return _dumps({"card": board.serialize(card)})
+
     return [
         StructuredTool.from_function(coroutine=goals_list, name="goals_list", description=goals_list.__doc__),
         StructuredTool.from_function(coroutine=goals_add, name="goals_add", description=goals_add.__doc__, args_schema=GoalsAddInput),
@@ -120,6 +177,9 @@ def tools(ctx: Any) -> list[StructuredTool]:
         StructuredTool.from_function(coroutine=goal_set, name="goal_set", description=goal_set.__doc__, args_schema=GoalSetInput),
         StructuredTool.from_function(coroutine=goal_get, name="goal_get", description=goal_get.__doc__),
         StructuredTool.from_function(coroutine=goal_complete, name="goal_complete", description=goal_complete.__doc__, args_schema=GoalCompleteInput),
+        StructuredTool.from_function(coroutine=todo_list, name="todo_list", description=todo_list.__doc__),
+        StructuredTool.from_function(coroutine=todo_add, name="todo_add", description=todo_add.__doc__, args_schema=TodoAddInput),
+        StructuredTool.from_function(coroutine=todo_update, name="todo_update", description=todo_update.__doc__, args_schema=TodoUpdateInput),
     ]
 
 
@@ -133,6 +193,7 @@ async def turn_block(ctx: Any) -> str:
         parts.append(service.context_block(await service.list_goals(ctx.db, ctx.user.id, ("active",))))
         if getattr(ctx, "session_id", None):
             parts.append(thread.context_block(await thread.get(ctx.db, ctx.user.id, ctx.session_id)))
+            parts.append(board.context_block(await board.list_cards(ctx.db, ctx.user.id, ctx.session_id)))
     except Exception:  # noqa: BLE001 - goals are a hint, never a reason to fail a turn
         log.info("goals: context read failed", exc_info=True)
     return "\n\n".join(p for p in parts if p)

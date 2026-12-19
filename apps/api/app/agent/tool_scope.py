@@ -72,6 +72,12 @@ GROUPS: dict[str, tuple[re.Pattern, str, re.Pattern]] = {
         re.compile(r"\b(skills?|workflow|routine|teach|learn|watch me|show you|remember how|automate|every time|"
                    r"save (?:this|that|it|these steps))\b", re.I),  # fmt: skip
     ),
+    "planning": (
+        re.compile(r"^(goals_list|goals_add|goals_update|goal_set|goal_get|goal_complete|todo_list|todo_add|todo_update)$"),
+        "the user's long-term goals, this chat's goal and budget, and its shared task board",
+        re.compile(r"\b(goals?|objectives?|aims?|budget|tokens?|board|cards?|todos?|to-?do|tasks?|checklist|milestones?|"
+                   r"plan|track\w*|steps?|progress|priorit\w*)\b", re.I),  # fmt: skip
+    ),
     "mail_files": (
         re.compile(r"^save_mail_attachments$"),
         "save email attachments as files",

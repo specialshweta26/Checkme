@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.deps import current_user
-from app.goals import service, thread
+from app.goals import board, service, thread
 from app.models import User
 
 router = APIRouter(prefix="/goals", tags=["goals"])
@@ -101,3 +101,62 @@ async def change_thread_goal(session_id: uuid.UUID, body: ThreadGoalPatch, user:
 async def clear_thread_goal(session_id: uuid.UUID, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     await _own_session(db, user, session_id)
     return {"cleared": await thread.clear(db, user.id, session_id)}
+
+
+# ---------------------------------------------------------------- task board per conversation (docs/GOALS.md)
+
+
+class CardIn(BaseModel):
+    title: str
+    status: str = "todo"
+    plan: str | None = None
+    acceptance: str | None = None
+    assignee: str | None = None
+    notes: str | None = None
+
+
+class CardPatch(BaseModel):
+    title: str | None = None
+    status: str | None = None
+    position: int | None = None
+    plan: str | None = None
+    acceptance: str | None = None
+    assignee: str | None = None
+    notes: str | None = None
+    evidence: str | None = None
+
+
+@router.get("/board/{session_id}")
+async def list_cards(session_id: uuid.UUID, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    await _own_session(db, user, session_id)
+    cards = await board.list_cards(db, user.id, session_id)
+    return {"cards": [board.serialize(c) for c in cards], "statuses": list(board.STATUSES)}
+
+
+@router.post("/board/{session_id}")
+async def add_card(session_id: uuid.UUID, body: CardIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    await _own_session(db, user, session_id)
+    try:
+        card = await board.add_card(db, user.id, session_id, body.title, status=body.status, created_by="user",
+                                    **body.model_dump(exclude={"title", "status"}))  # fmt: skip
+    except board.BoardError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return board.serialize(card)
+
+
+@router.patch("/board/{session_id}/{card_id}")
+async def update_card(session_id: uuid.UUID, card_id: str, body: CardPatch, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    await _own_session(db, user, session_id)
+    try:
+        card = await board.update_card(db, user.id, session_id, card_id, by="user", **body.model_dump())
+    except board.BoardError as exc:
+        raise HTTPException(404 if "No card" in str(exc) else 400, str(exc)) from exc
+    return board.serialize(card)
+
+
+@router.delete("/board/{session_id}/{card_id}")
+async def delete_card(session_id: uuid.UUID, card_id: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    await _own_session(db, user, session_id)
+    if not await board.delete_card(db, user.id, session_id, card_id):
+        raise HTTPException(404, "No such card")
+    return {"deleted": True}
