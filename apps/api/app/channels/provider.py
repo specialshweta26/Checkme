@@ -32,7 +32,7 @@ TEXT_MAX = 4096
 @dataclass
 class Inbound:
     message_id: str
-    address: str  # E.164 with "+"
+    address: str  # the sender on its platform: E.164 with "+" for WhatsApp, a platform user id elsewhere
     kind: str  # text | button | image | document | audio | other
     text: str = ""
     name: str = ""
@@ -43,6 +43,7 @@ class Inbound:
     timestamp: int = 0
     raw_type: str = ""
     extra: dict = field(default_factory=dict)
+    channel: str = "whatsapp"  # a registry id (app/channels/registry.py)
 
 
 class SendError(Exception):

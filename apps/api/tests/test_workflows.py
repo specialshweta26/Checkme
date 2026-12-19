@@ -622,7 +622,7 @@ def test_delivery_options_keep_secrets_out_of_the_browser():
     d = opts["deliver"]
     assert decrypt(d["slack"]["enc"]).endswith("abcdefghijkl") and decrypt(d["webhook"]["secret_enc"])
     shown = service.public_options({**opts, "automation_id": 5})
-    assert shown["deliver"] == {"on": "failure", "email": True, "slack": "hooks.slack.com/…ijkl", "webhook_url": "https://example.com/hook"}
+    assert shown["deliver"] == {"on": "failure", "email": True, "channel": False, "slack": "hooks.slack.com/…ijkl", "webhook_url": "https://example.com/hook"}
     assert "automation_id" not in shown and "enc" not in str(shown)
     same = service.clean_options({"deliver": {"webhook_url": "https://example.com/hook"}}, opts)
     assert same["deliver"]["webhook"]["secret_enc"] == d["webhook"]["secret_enc"]  # same URL keeps its signing secret

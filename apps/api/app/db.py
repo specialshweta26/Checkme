@@ -178,6 +178,7 @@ async def _migrate() -> None:
             "updated_at TIMESTAMPTZ",
         ):
             await conn.execute(text(f"ALTER TABLE agent_skills ADD COLUMN IF NOT EXISTS {ddl}"))
+        await _migrate_channels(conn)
         await _migrate_github(conn)
         await _migrate_jobs(conn)
         await _migrate_agent_scope(conn)
@@ -185,6 +186,19 @@ async def _migrate() -> None:
         await _migrate_tool_policy(conn)
         await _migrate_user_memory(conn)
         await conn.execute(text("ALTER TABLE agent_skills ADD COLUMN IF NOT EXISTS revision INTEGER DEFAULT 1"))
+
+
+async def _migrate_channels(conn) -> None:
+    """channel_links.address was VARCHAR(32) (phone numbers only); other channels need longer ids. Only alters once."""
+    res = await conn.execute(
+        text(
+            "SELECT character_maximum_length FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = 'channel_links' AND column_name = 'address'"
+        )
+    )
+    width = res.scalar()
+    if width is not None and width < 320:
+        await conn.execute(text("ALTER TABLE channel_links ALTER COLUMN address TYPE VARCHAR(320)"))
 
 
 async def _migrate_jobs(conn) -> None:

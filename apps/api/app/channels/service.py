@@ -1,11 +1,13 @@
-"""WhatsApp channel: linking a number, routing a message to an agent, and replying.
+"""Messaging channels: linking an address, routing a message to an agent, and replying (docs/CHANNELS.md).
 
+Every channel in the registry (app/channels/registry.py: WhatsApp, Telegram, Slack, ...) shares this code.
 Flow: webhook (routes.py) -> ``handle_inbound`` in the background -> a chat job on the existing agent_jobs worker
-(full agent: skills, computer, memory, task state) in a per (user, agent, whatsapp) ChatSession, so the thread
+(full agent: skills, computer, memory, task state) in a per (user, agent, channel) ChatSession, so the thread
 also shows in the app. The job runner calls ``after_run`` and ``JobProgress`` calls ``progress`` to reply.
+``notify_user`` sends a proactive message through the user's default channel.
 
-Security: only a linked number reaches a user's agents (unknown numbers just get "connect from the app");
-everything is scoped by the link's user_id; approvals are only accepted from a number linked to the job's user."""
+Security: only a linked address reaches a user's agents (unknown senders just get "connect from the app");
+everything is scoped by the link's user_id; approvals are only accepted from an address linked to the job's user."""
 
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.channels.formatting import LIMIT, chunk, to_whatsapp
+from app.channels import registry
 from app.channels.provider import BUTTON_MAX, Inbound, SendError, e164, get_provider
 from app.config import get_settings
 from app.models import (
@@ -33,6 +36,7 @@ from app.models import (
     ChannelInbound,
     ChannelLink,
     ChannelLinkCode,
+    ChannelPref,
     ChatMessage,
     ChatSession,
     User,
@@ -53,7 +57,7 @@ PROGRESS_MAX = 4
 HISTORY_MAX = 8
 
 HELP = (
-    "**Checkme on WhatsApp**\n"
+    "**Checkme on {label}**\n"
     "Just type a message and your default agent handles it.\n\n"
     "• `tony: …` or `@tony …` asks a specific agent\n"
     "• `/use tony` keeps talking to Tony (`/use default` to reset)\n"
@@ -61,23 +65,63 @@ HELP = (
     "• `/room name` talks to a group room (`/room off` to leave)\n"
     "• `/new` starts a fresh conversation\n"
     "• `stop` or `/stop` stops what the agent is doing (`continue` picks it up again)\n"
-    "• `/unlink` disconnects this number\n"
-    "Voice notes, photos and documents work too."
+    "• `/unlink` disconnects this {thing}\n"
+    "{extras}"
 )
 UNKNOWN = (
-    "This number isn't connected to Checkme yet. Open Checkme → Connectors → Connect WhatsApp and send the "
+    "This {thing} isn't connected to Checkme yet. Open Checkme → Connectors → Connect {label} and send the "
     "link code shown there."
 )
 CHANNEL_NOTE = (
-    "[The user is messaging from WhatsApp. Reply briefly in plain text (bold, italics, bullets and short code blocks "
-    "are fine; no tables). Approvals reach them as buttons. Files you attach are sent to them.]"
+    "[The user is messaging from {label}. Reply briefly in plain text (bold, italics, bullets and short code blocks "
+    "are fine; no tables). Approvals reach them as {approvals}. Files you attach are sent to them.]"
 )
+NOTE_PREFIX = "[The user is messaging from "
+
+
+def _ch(channel: str) -> registry.Channel:
+    c = registry.get(channel)
+    if c is None:
+        raise LookupError(f"Unknown channel {channel!r}")
+    return c
+
+
+def _thing(channel: str) -> str:
+    return "number" if channel in {"whatsapp", "signal"} else "account"
+
+
+def help_text(channel: str = CHANNEL) -> str:
+    c = _ch(channel)
+    caps = c.capabilities
+    extras = "Voice notes, photos and documents work too." if caps.voice and caps.media else (
+        "Photos and documents work too." if caps.media else "")
+    return HELP.format(label=c.label, thing=_thing(channel), extras=extras).strip()
+
+
+def unknown_text(channel: str = CHANNEL) -> str:
+    return UNKNOWN.format(label=_ch(channel).label, thing=_thing(channel))
+
+
+def channel_note(channel: str = CHANNEL) -> str:
+    c = _ch(channel)
+    return CHANNEL_NOTE.format(label=c.label, approvals="buttons" if c.capabilities.buttons else "a YES / NO question")
+
+
+def strip_note(prompt: str) -> str:
+    """The prompt without the channel note it was sent with (for resuming a stopped job)."""
+    text = prompt or ""
+    if text.startswith(NOTE_PREFIX):
+        end = text.find("]\n\n")
+        if end != -1:
+            return text[end + 3 :].strip()
+    return text.strip()
 
 _progress_state: dict[str, dict] = {}
 
 
-def enabled() -> bool:
-    return get_provider().enabled()
+def enabled(channel: str = CHANNEL) -> bool:
+    c = registry.get(channel)
+    return bool(c and c.enabled())
 
 
 def _now() -> datetime:
@@ -114,9 +158,9 @@ def new_code() -> str:
 
 def business_number() -> str:
     """E.164 of the shared business number of the active provider (Twilio sender or Meta number)."""
-    p = get_provider()
-    fn = getattr(p, "business_number", None)
-    return (fn() if callable(fn) else "") or e164(get_settings().whatsapp_business_number)
+    from app.channels.whatsapp import CHANNEL as wa
+
+    return wa.business_number()
 
 
 def wa_link(code: str = "") -> str:
@@ -126,20 +170,19 @@ def wa_link(code: str = "") -> str:
     return f"https://wa.me/{digits}" + (f"?text=link%20{code}" if code else "")
 
 
-async def create_link_code(db: AsyncSession, user: User) -> dict:
-    await db.execute(delete(ChannelLinkCode).where(ChannelLinkCode.user_id == user.id))
+async def create_link_code(db: AsyncSession, user: User, channel: str = CHANNEL) -> dict:
+    c = _ch(channel)
+    await db.execute(delete(ChannelLinkCode).where(ChannelLinkCode.user_id == user.id, ChannelLinkCode.channel == channel))
     await db.execute(delete(ChannelLinkCode).where(ChannelLinkCode.expires_at < _now()))
     code = new_code()
     expires = _now() + CODE_TTL
-    db.add(ChannelLinkCode(code=code, user_id=user.id, channel=CHANNEL, expires_at=expires))
+    db.add(ChannelLinkCode(code=code, user_id=user.id, channel=channel, expires_at=expires))
     await db.flush()
-    return {
-        "code": code,
-        "message": f"link {code}",
-        "expires_at": expires.isoformat(),
-        "wa_link": wa_link(code),
-        "business_number": business_number(),
-    }
+    info = c.link_info(code)
+    out = {"code": code, "channel": channel, "expires_at": expires.isoformat(), **info}
+    if channel == "whatsapp":
+        out.update({"wa_link": wa_link(code), "business_number": business_number()})
+    return out
 
 
 def serialize_link(link: ChannelLink, agents: dict | None = None) -> dict:
@@ -153,26 +196,99 @@ def serialize_link(link: ChannelLink, agents: dict | None = None) -> dict:
         "linked_at": link.created_at.isoformat() if link.created_at else "",
         "last_inbound_at": link.last_inbound_at.isoformat() if link.last_inbound_at else "",
         "window_open": in_window(link),
+        "default": False,
         "queued": len(link.outbox or []),
     }
 
 
-async def status(db: AsyncSession, user: User) -> dict:
-    links = (
-        (await db.execute(select(ChannelLink).where(ChannelLink.user_id == user.id, ChannelLink.channel == CHANNEL)))
-        .scalars()
-        .all()
-    )
-    names = {
+async def _agent_names(db: AsyncSession, user: User) -> dict:
+    return {
         str(a.id): a.name
         for a in (await db.execute(select(WorkspaceAgent).where(WorkspaceAgent.user_id == user.id))).scalars().all()
     }
-    return {
-        "enabled": enabled(),
-        "business_number": business_number(),
-        "wa_link": wa_link(),
-        "links": [serialize_link(link, names) for link in links],
-    }
+
+
+async def status(db: AsyncSession, user: User, channel: str = CHANNEL) -> dict:
+    c = _ch(channel)
+    links = (
+        (await db.execute(select(ChannelLink).where(ChannelLink.user_id == user.id, ChannelLink.channel == channel)))
+        .scalars()
+        .all()
+    )
+    names = await _agent_names(db, user)
+    out = {**c.describe(), "links": [serialize_link(link, names) for link in links]}
+    if channel == "whatsapp":
+        out.update({"business_number": business_number(), "wa_link": wa_link()})
+    return out
+
+
+# ---------------------------------------------------------------- default channel (proactive delivery)
+
+
+async def get_default(db: AsyncSession, user_id) -> str:
+    row = await db.get(ChannelPref, user_id)
+    return (row.default_channel if row else "") or ""
+
+
+async def set_default(db: AsyncSession, user: User, channel: str) -> str:
+    """'' turns proactive channel messages off; otherwise the channel must be enabled and linked."""
+    channel = (channel or "").strip().lower()
+    if channel:
+        if not enabled(channel):
+            raise ValueError(f"{registry.get(channel).label if registry.get(channel) else channel} isn't available on this server.")
+        linked = (
+            await db.execute(select(ChannelLink.id).where(ChannelLink.user_id == user.id, ChannelLink.channel == channel).limit(1))
+        ).scalar_one_or_none()
+        if linked is None:
+            raise ValueError(f"Connect {registry.get(channel).label} first.")
+    row = await db.get(ChannelPref, user.id)
+    if row is None:
+        row = ChannelPref(user_id=user.id, default_channel=channel)
+        db.add(row)
+    else:
+        row.default_channel = channel
+        row.updated_at = _now()
+    await db.flush()
+    return channel
+
+
+async def overview(db: AsyncSession, user: User) -> dict:
+    """Every channel the server knows, with this user's links and the default channel."""
+    names = await _agent_names(db, user)
+    links = (await db.execute(select(ChannelLink).where(ChannelLink.user_id == user.id))).scalars().all()
+    default = await get_default(db, user.id)
+    out = []
+    for c in registry.all_channels():
+        mine = [serialize_link(link, names) for link in links if link.channel == c.id]
+        out.append({**c.describe(), "links": mine, "default": c.id == default})
+    return {"default_channel": default, "channels": out}
+
+
+async def notify_user(db: AsyncSession, user_id, text: str, *, channel: str = "", notify: str = "") -> str:
+    """Send a proactive message (briefing, watch, workflow result) through ``channel`` or the user's default channel.
+
+    Returns 'sent', 'queued' (held until the platform's reply window reopens), 'off' (no default channel),
+    'unlinked' or 'failed'. Never raises."""
+    try:
+        channel = channel or await get_default(db, user_id)
+        if not channel:
+            return "off"
+        if not enabled(channel):
+            return "failed"
+        link = (
+            await db.execute(
+                select(ChannelLink)
+                .where(ChannelLink.user_id == user_id, ChannelLink.channel == channel)
+                .order_by(ChannelLink.last_inbound_at.desc().nulls_last())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if link is None:
+            return "unlinked"
+        return await deliver(db, link, text_parts(text, channel), notify=notify or text)
+    except Exception as exc:  # noqa: BLE001 - a proactive message must never break its caller
+        log.warning("notify via %s failed: %s", channel or "default channel", type(exc).__name__)
+        return "failed"
 
 
 async def unlink(db: AsyncSession, user: User, link_id: uuid.UUID) -> bool:
@@ -183,20 +299,20 @@ async def unlink(db: AsyncSession, user: User, link_id: uuid.UUID) -> bool:
     return True
 
 
-async def redeem(db: AsyncSession, address: str, code: str, name: str = "") -> ChannelLink | None:
-    """'link CODE' from a number: a valid unexpired code links (or moves) that number to the code's user."""
+async def redeem(db: AsyncSession, address: str, code: str, name: str = "", channel: str = CHANNEL) -> ChannelLink | None:
+    """'link CODE' from an address: a valid unexpired code links (or moves) that address to the code's user."""
     code = (code or "").strip().upper()
     if not re.fullmatch(rf"[{CODE_ALPHABET}]{{{CODE_LEN}}}", code):
         return None
     row = await db.get(ChannelLinkCode, code)
-    if row is None or row.channel != CHANNEL:
+    if row is None or row.channel != channel:
         return None
     if (_aware(row.expires_at) or _now()) < _now():
         await db.delete(row)
         return None
-    link = await find_link(db, address)
+    link = await find_link(db, address, channel)
     if link is None:
-        link = ChannelLink(user_id=row.user_id, channel=CHANNEL, address=address, display_name=name[:120], outbox=[])
+        link = ChannelLink(user_id=row.user_id, channel=channel, address=address, display_name=name[:120], outbox=[])
         db.add(link)
     else:
         if link.user_id != row.user_id:
@@ -211,18 +327,25 @@ async def redeem(db: AsyncSession, address: str, code: str, name: str = "") -> C
     return link
 
 
-async def find_link(db: AsyncSession, address: str) -> ChannelLink | None:
+async def find_link(db: AsyncSession, address: str, channel: str = CHANNEL) -> ChannelLink | None:
     return (
-        await db.execute(select(ChannelLink).where(ChannelLink.channel == CHANNEL, ChannelLink.address == address))
+        await db.execute(select(ChannelLink).where(ChannelLink.channel == channel, ChannelLink.address == address))
     ).scalar_one_or_none()
 
 
-async def claim_message(db: AsyncSession, message_id: str) -> bool:
+def dedupe_key(message_id: str, channel: str = CHANNEL) -> str:
+    """WhatsApp ids are stored as they are (unchanged from before the registry); others get a channel prefix."""
+    return message_id[:160] if channel == CHANNEL else f"{channel}:{message_id}"[:160]
+
+
+async def claim_message(db: AsyncSession, message_id: str, channel: str = CHANNEL) -> bool:
     """True the first time a provider message id is seen (webhook retries are ignored)."""
     from sqlalchemy.dialects.postgresql import insert
 
     res = await db.execute(
-        insert(ChannelInbound).values(message_id=message_id, channel=CHANNEL, created_at=_now()).on_conflict_do_nothing()
+        insert(ChannelInbound)
+        .values(message_id=dedupe_key(message_id, channel), channel=channel, created_at=_now())
+        .on_conflict_do_nothing()
     )
     return bool(res.rowcount)
 
@@ -292,29 +415,28 @@ def match_name(items: list, name: str, attr: str = "name"):
 
 
 def in_window(link: ChannelLink, now: datetime | None = None) -> bool:
+    """Free-form sends are allowed: always on channels without a reply window, else within it."""
+    c = registry.get(getattr(link, "channel", CHANNEL) or CHANNEL)
+    hours = c.capabilities.window_hours if c is not None else 24
+    if hours <= 0:
+        return True
     last = _aware(link.last_inbound_at)
     if last is None:
         return False
-    return (now or _now()) - last < WINDOW - WINDOW_MARGIN
+    return (now or _now()) - last < timedelta(hours=hours) - WINDOW_MARGIN
 
 
 # ---------------------------------------------------------------- sending
 
 
-def text_parts(md: str) -> list[dict]:
-    limit = int(getattr(get_provider(), "text_max", 0) or LIMIT)
-    return [{"type": "text", "text": c} for c in chunk(to_whatsapp(md), limit)]
+def text_parts(md: str, channel: str = CHANNEL) -> list[dict]:
+    c = _ch(channel)
+    limit = int(c.capabilities.text_max or LIMIT)
+    return [{"type": "text", "text": part} for part in chunk(c.format(md), limit)]
 
 
-async def _send(address: str, part: dict) -> None:
-    p = get_provider()
-    kind = part.get("type")
-    if kind == "buttons":
-        await p.send_buttons(address, part["text"], [tuple(b) for b in part.get("buttons") or []])
-    elif kind == "media":
-        await p.send_media(address, part["url"], part.get("kind") or "document", part.get("caption") or "", part.get("filename") or "")
-    else:
-        await p.send_text(address, part.get("text") or "")
+async def _send(address: str, part: dict, channel: str = CHANNEL) -> None:
+    await _ch(channel).send(address, part)
 
 
 async def deliver(db: AsyncSession | None, link: ChannelLink, parts: list[dict], *, notify: str = "") -> str:
@@ -322,27 +444,25 @@ async def deliver(db: AsyncSession | None, link: ChannelLink, parts: list[dict],
     notification template is configured, send that template so they know something is waiting.
 
     Returns 'sent', 'queued' or 'failed'."""
+    channel = getattr(link, "channel", CHANNEL) or CHANNEL
     parts = [p for p in parts if p]
-    if not parts or not enabled():
+    if not parts or not enabled(channel):
         return "failed"
     if in_window(link):
         ok = True
         for part in parts:
             try:
-                await _send(link.address, part)
+                await _send(link.address, part, channel)
             except SendError as exc:
                 ok = False
-                log.warning("whatsapp send to %s failed: %s", mask(link.address), exc)
+                log.warning("%s send to %s failed: %s", channel, mask(link.address), exc)
         return "sent" if ok else "failed"
     link.outbox = [*(link.outbox or []), *parts][-OUTBOX_MAX:]
-    fn = getattr(get_provider(), "notify_template", None)
-    template = (fn() if callable(fn) else get_settings().whatsapp_template_notify).strip()
-    if template:
-        summary = " ".join((notify or parts[0].get("text") or "You have a new update.").split())[:200]
-        try:
-            await get_provider().send_template(link.address, template, get_settings().whatsapp_template_lang, [summary])
-        except SendError as exc:
-            log.warning("whatsapp template to %s failed: %s", mask(link.address), exc)
+    summary = " ".join((notify or parts[0].get("text") or "You have a new update.").split())[:200]
+    try:
+        await _ch(channel).notify_closed_window(link.address, summary)
+    except SendError as exc:
+        log.warning("%s template to %s failed: %s", channel, mask(link.address), exc)
     if db is not None:
         await db.flush()
     return "queued"
@@ -353,22 +473,28 @@ async def flush_outbox(link: ChannelLink) -> int:
     if not held:
         return 0
     link.outbox = []
+    channel = getattr(link, "channel", CHANNEL) or CHANNEL
     for part in held:
         try:
-            await _send(link.address, part)
+            await _send(link.address, part, channel)
         except SendError as exc:
-            log.warning("whatsapp outbox send to %s failed: %s", mask(link.address), exc)
+            log.warning("%s outbox send to %s failed: %s", channel, mask(link.address), exc)
     return len(held)
 
 
-async def reply(link_or_address, text: str) -> None:
+async def reply(link_or_address, text: str, channel: str = "") -> None:
     """A direct answer to an inbound message (always inside the window)."""
-    address = link_or_address.address if isinstance(link_or_address, ChannelLink) else str(link_or_address)
-    for part in text_parts(text):
+    if isinstance(link_or_address, ChannelLink):
+        address = link_or_address.address
+        channel = channel or getattr(link_or_address, "channel", "") or CHANNEL
+    else:
+        address = str(link_or_address)
+        channel = channel or CHANNEL
+    for part in text_parts(text, channel):
         try:
-            await _send(address, part)
+            await _send(address, part, channel)
         except SendError as exc:
-            log.warning("whatsapp reply to %s failed: %s", mask(address), exc)
+            log.warning("%s reply to %s failed: %s", channel, mask(address), exc)
 
 
 # ---------------------------------------------------------------- inbound
@@ -385,7 +511,7 @@ async def handle_inbound(msg: Inbound, session_factory: Callable | None = None) 
             outcome = await _handle(db, msg)
             await db.commit()
         except Exception:
-            log.exception("whatsapp inbound from %s failed", mask(msg.address))
+            log.exception("%s inbound from %s failed", msg.channel, mask(msg.address))
             await db.rollback()
             return "error"
     if outcome.startswith("job"):
@@ -395,27 +521,35 @@ async def handle_inbound(msg: Inbound, session_factory: Callable | None = None) 
     return outcome
 
 
+def _rl(channel: str, kind: str, address: str) -> str:
+    """Rate-limit keys; WhatsApp keeps its old keys."""
+    prefix = "wa" if channel == CHANNEL else f"ch-{channel}"
+    return f"{prefix}{'-' + kind if kind else ''}:{address}"
+
+
 async def _handle(db: AsyncSession, msg: Inbound) -> str:
     s = get_settings()
-    link = await find_link(db, msg.address)
+    channel = msg.channel or CHANNEL
+    label = _ch(channel).label
+    link = await find_link(db, msg.address, channel)
     cmd = parse(msg.text) if msg.kind == "text" else Command("message", body=msg.text)
     if link is None:
         if cmd.kind == "link":
-            if await _limited(f"wa-link:{msg.address}", 5, 600):
-                await reply(msg.address, "Too many link attempts. Try again in a few minutes.")
+            if await _limited(_rl(channel, "link", msg.address), 5, 600):
+                await reply(msg.address, "Too many link attempts. Try again in a few minutes.", channel)
                 return "link_limited"
-            link = await redeem(db, msg.address, cmd.arg, msg.name)
+            link = await redeem(db, msg.address, cmd.arg, msg.name, channel)
             if link is None:
-                await reply(msg.address, "That link code is invalid or expired. Open Checkme → Connectors → Connect WhatsApp for a new one.")
+                await reply(msg.address, f"That link code is invalid or expired. Open Checkme → Connectors → Connect {label} for a new one.", channel)
                 return "link_invalid"
-            await reply(link, "✅ WhatsApp is connected to your Checkme account.\n\n" + HELP)
+            await reply(link, f"✅ {label} is connected to your Checkme account.\n\n" + help_text(channel))
             return "linked"
-        if not await _limited(f"wa-unknown:{msg.address}", 1, 3600):
-            await reply(msg.address, UNKNOWN)
+        if not await _limited(_rl(channel, "unknown", msg.address), 1, 3600):
+            await reply(msg.address, unknown_text(channel), channel)
         return "unknown"
 
-    if await _limited(f"wa:{msg.address}", max(1, s.whatsapp_rate_limit_per_minute), 60):
-        if not await _limited(f"wa-slow:{msg.address}", 1, 60):
+    if await _limited(_rl(channel, "", msg.address), max(1, s.whatsapp_rate_limit_per_minute), 60):
+        if not await _limited(_rl(channel, "slow", msg.address), 1, 60):
             await reply(link, "You're sending messages quickly; give me a minute.")
         return "rate_limited"
     link.last_inbound_at = _now()
@@ -429,10 +563,10 @@ async def _handle(db: AsyncSession, msg: Inbound) -> str:
     if msg.kind == "button":
         return await _button(db, user, link, msg.button_id)
     if cmd.kind == "link":
-        await reply(link, "This number is already connected. Send /help to see what you can do.")
+        await reply(link, f"This {_thing(channel)} is already connected. Send /help to see what you can do.")
         return "already_linked"
     if cmd.kind == "help":
-        await reply(link, HELP)
+        await reply(link, help_text(channel))
         return "help"
     if cmd.kind == "agents":
         await reply(link, await agents_text(db, user, link))
@@ -445,13 +579,25 @@ async def _handle(db: AsyncSession, msg: Inbound) -> str:
         return await stop_running(db, user, link)
     if cmd.kind == "unlink":
         await db.delete(link)
-        await reply(msg.address, "WhatsApp is disconnected from Checkme. Link it again from Connectors any time.")
+        await reply(msg.address, f"{label} is disconnected from Checkme. Link it again from Connectors any time.", channel)
         return "unlinked"
 
     text, uploads, note = await _content(user, msg, cmd)
     if not text:
         await reply(link, note or "I can read text, voice notes, photos and documents. Send /help for commands.")
         return "empty"
+    if cmd.kind == "message" and not uploads:
+        from app.channels import hooks
+
+        decision = await hooks.triage(db, user, link, text)
+        if decision is not None:
+            if decision.action == "ignore":
+                return "triage_ignore"
+            if decision.action == "reply":
+                await reply(link, decision.text)
+                return "triage_reply"
+            if decision.action == "brief" and decision.text:
+                text = decision.text
     return await route_message(db, user, link, text, target=cmd.target, uploads=uploads, new_thread=cmd.kind == "new")
 
 
@@ -529,7 +675,7 @@ async def _content(user: User, msg: Inbound, cmd: Command) -> tuple[str, list[di
     if msg.kind in {"text", "button"} or not msg.media_id:
         return text, [], ""
     try:
-        data, mime = await get_provider().download_media(msg.media_id)
+        data, mime = await _ch(msg.channel or CHANNEL).download(msg.media_id)
     except SendError as exc:
         return text, [], f"I couldn't download that file ({exc})."
     mime = (msg.mime_type or mime or "application/octet-stream").split(";")[0].strip()
@@ -540,22 +686,25 @@ async def _content(user: User, msg: Inbound, cmd: Command) -> tuple[str, list[di
         try:
             said = " ".join(seg.get("text", "") for seg in await transcribe(data, ext)).strip()
         except Exception as exc:  # noqa: BLE001
-            log.info("whatsapp voice transcription failed: %s", type(exc).__name__)
+            log.info("%s voice transcription failed: %s", msg.channel, type(exc).__name__)
             said = ""
         if not said:
             return text, [], "I couldn't make out that voice note. Could you type it?"
         return (f"{text}\n\n" if text else "") + f"(voice note) {said}", [], ""
-    card = await asyncio.to_thread(_store_upload, user, data, mime, msg.filename or _default_name(msg.kind, mime))
+    card = await asyncio.to_thread(_store_upload, user, data, mime, msg.filename or _default_name(msg.kind, mime, msg.channel or CHANNEL))
     extracted = (card.get("extracted_text") or "").strip()
     bits = f"- {card['filename']} (attachment_key={card['key']})" + (f"\n{extracted[:3000]}" if extracted else "")
     body = (text or ("Please look at this photo." if msg.kind == "image" else "Please review the attached file."))
-    agent_text = body + "\n\nThe user sent these files on WhatsApp. Use the attachment_keys to open or forward them.\n" + bits
+    agent_text = body + f"\n\n{FILES_NOTE.format(label=_ch(msg.channel or CHANNEL).label)} Use the attachment_keys to open or forward them.\n" + bits
     return agent_text, [card], ""
 
 
-def _default_name(kind: str, mime: str) -> str:
+FILES_NOTE = "The user sent these files on {label}."
+
+
+def _default_name(kind: str, mime: str, channel: str = CHANNEL) -> str:
     ext = (mime.split("/")[-1] or "bin").split("+")[0][:8]
-    return f"whatsapp-{kind}-{int(time.time())}.{ext}"
+    return f"{channel}-{kind}-{int(time.time())}.{ext}"
 
 
 def _store_upload(user: User, data: bytes, mime: str, filename: str) -> dict:
@@ -581,9 +730,11 @@ def _store_upload(user: User, data: bytes, mime: str, filename: str) -> dict:
     }
 
 
-async def _thread(db: AsyncSession, user: User, agent: WorkspaceAgent, group: AgentGroup | None, fresh: bool) -> ChatSession:
-    """The per (user, agent|room, whatsapp) chat thread; it also shows in the app under that agent."""
-    stmt = select(ChatSession).where(ChatSession.user_id == user.id, ChatSession.state["channel"].astext == CHANNEL)
+async def _thread(
+    db: AsyncSession, user: User, agent: WorkspaceAgent, group: AgentGroup | None, fresh: bool, channel: str = CHANNEL
+) -> ChatSession:
+    """The per (user, agent|room, channel) chat thread; it also shows in the app under that agent."""
+    stmt = select(ChatSession).where(ChatSession.user_id == user.id, ChatSession.state["channel"].astext == channel)
     stmt = stmt.where(ChatSession.group_id == group.id) if group is not None else stmt.where(
         ChatSession.agent_id == agent.id, ChatSession.group_id.is_(None)
     )
@@ -592,8 +743,8 @@ async def _thread(db: AsyncSession, user: User, agent: WorkspaceAgent, group: Ag
         label = group.name if group is not None else agent.name
         sess = ChatSession(
             user_id=user.id,
-            title=f"WhatsApp · {label}"[:200],
-            state={"channel": CHANNEL},
+            title=f"{_ch(channel).label} · {label}"[:200],
+            state={"channel": channel},
             agent_id=None if group is not None else agent.id,
             group_id=group.id if group is not None else None,
         )
@@ -650,7 +801,7 @@ async def stop_running(db: AsyncSession, user: User, link: ChannelLink) -> str:
     from app.jobs import service as jobs
 
     agent, group = await _routed_agent(db, user, link)
-    sess = await _thread(db, user, agent, group, fresh=False)
+    sess = await _thread(db, user, agent, group, fresh=False, channel=(getattr(link, "channel", "") or CHANNEL))
     stopped = await jobs.stop_chat_jobs(db, user.id, sess.id, agent_id=None if group is not None else agent.id)
     runs = run_cancel.cancel_runs(run_cancel.find(user.id, session_id=sess.id, kind="turn"), "stopped")
     name = group.name if group is not None else agent.name
@@ -658,7 +809,7 @@ async def stop_running(db: AsyncSession, user: User, link: ChannelLink) -> str:
         db.add(
             ChatMessage(
                 session_id=sess.id, user_id=user.id, role="assistant", content="⏹ Stopped.",
-                meta={"channel": CHANNEL, "stopped": True, "can_continue": True, "agent_id": str(agent.id), "agent_name": agent.name},
+                meta={"channel": (getattr(link, "channel", "") or CHANNEL), "stopped": True, "can_continue": True, "agent_id": str(agent.id), "agent_name": agent.name},
                 request_id=f"wa-stop-{secrets.token_hex(4)}",
             )
         )
@@ -685,7 +836,7 @@ async def _last_stopped_job(db: AsyncSession, user_id, session_id, agent_id) -> 
 
 async def _triage(
     db: AsyncSession, user: User, link: ChannelLink, sess: ChatSession, agent: WorkspaceAgent, text: str,
-    history: list[dict], request_id: str,
+    history: list[dict], request_id: str, channel: str = CHANNEL,
 ) -> tuple[str, str, dict | None]:
     """Fast triage of a new message (app/agent/triage.py). Returns (outcome, task, triage meta): an outcome when
     triage answered or skipped it, else the deep agent's task (the brief, or the raw text)."""
@@ -696,7 +847,7 @@ async def _triage(
         db.add(
             ChatMessage(
                 session_id=sess.id, user_id=user.id, role="assistant", content=t.reply,
-                meta={"request_id": request_id, "channel": CHANNEL, "triage": t.as_meta(), "agent_id": str(agent.id), "agent_name": agent.name},
+                meta={"request_id": request_id, "channel": channel, "triage": t.as_meta(), "agent_id": str(agent.id), "agent_name": agent.name},
                 request_id=request_id,
             )
         )
@@ -721,6 +872,8 @@ async def route_message(
     from app.agents.service import ensure_default_agent
     from app.jobs import service as jobs
 
+    channel = (getattr(link, "channel", "") or CHANNEL)
+    note = channel_note(channel)
     chief = await ensure_default_agent(db, user)
     agents = await _agents(db, user)
     agent = None
@@ -744,19 +897,19 @@ async def route_message(
             group = None
     agent = agent or chief
     if new_thread:
-        await _thread(db, user, agent, group, fresh=True)
+        await _thread(db, user, agent, group, fresh=True, channel=channel)
         await reply(link, f"Started a new conversation with **{group.name if group else agent.name}**.")
         return "new_thread"
 
-    sess = await _thread(db, user, agent, group, fresh=False)
+    sess = await _thread(db, user, agent, group, fresh=False, channel=channel)
     sess.updated_at = _now()
     request_id = f"wa-{secrets.token_hex(6)}"
-    user_meta: dict[str, Any] = {"channel": CHANNEL, "request_id": request_id}
+    user_meta: dict[str, Any] = {"channel": channel, "request_id": request_id}
     if uploads:
         user_meta["uploads"] = [{k: v for k, v in u.items() if k != "extracted_text"} for u in uploads]
-    shown = text.split("\n\nThe user sent these files on WhatsApp.")[0]
+    shown = text.split("\n\n" + FILES_NOTE.format(label=_ch(channel).label))[0]
     db.add(ChatMessage(session_id=sess.id, user_id=user.id, role="user", content=shown, meta=user_meta, request_id=request_id))
-    channel = {"type": CHANNEL, "link_id": str(link.id), "address": link.address, "inbound_at": _now().isoformat(), "show_name": agent.id != chief.id}
+    ch_meta = {"type": channel, "link_id": str(link.id), "address": link.address, "inbound_at": _now().isoformat(), "show_name": agent.id != chief.id}
     latest = await jobs.latest_chat_job(db, user.id, sess.id, agent.id)
     speaker = agent.name
     job = None
@@ -787,32 +940,32 @@ async def route_message(
         if not history:
             history = await _recent_history(db, sess)
             history = history[:-1] if history and history[-1].get("role") == "user" else history
-        prompt = f"{CHANNEL_NOTE}\n\n{text}"
+        prompt = f"{note}\n\n{text}"
         resuming = text.strip().lower().rstrip(".! ") in CONTINUE_WORDS
         if not uploads and not resuming:
-            done, task, triage_meta = await _triage(db, user, link, sess, agent, text, history, request_id)
+            done, task, triage_meta = await _triage(db, user, link, sess, agent, text, history, request_id, channel)
             if done:
                 return done
-            prompt = f"{CHANNEL_NOTE}\n\n{task}"
+            prompt = f"{note}\n\n{task}"
         if resuming:
             stopped = await _last_stopped_job(db, user.id, sess.id, agent.id)
             if stopped is not None:
                 from app.agent.cancel import resume_prompt
 
-                original = (stopped.prompt or "").replace(CHANNEL_NOTE, "").strip()
-                prompt = f"{CHANNEL_NOTE}\n\n" + resume_prompt(original, stopped.result or "", [])
+                original = strip_note(stopped.prompt or "")
+                prompt = f"{note}\n\n" + resume_prompt(original, stopped.result or "", [])
                 history = history or list((stopped.meta or {}).get("history") or [])
         try:
             job = await jobs.create_job(
-                db, user, agent=agent, prompt=prompt, title=shown[:120] or "WhatsApp message", role="worker", kind="chat",
+                db, user, agent=agent, prompt=prompt, title=shown[:120] or f"{_ch(channel).label} message", role="worker", kind="chat",
                 session_id=sess.id, history=history or None,
             )
         except jobs.JobError as exc:
             await reply(link, f"I couldn't start that: {exc}")
             return "job_error"
-        ack = f"👍 On it — **{speaker}** is working on that." if channel["show_name"] else "👍 On it."
+        ack = f"👍 On it — **{speaker}** is working on that." if ch_meta["show_name"] else "👍 On it."
     meta = dict(job.meta or {})
-    meta["channel"] = channel
+    meta["channel"] = ch_meta
     if triage_meta:
         meta["triage"] = triage_meta
         if triage_meta.get("brief"):
@@ -827,7 +980,7 @@ async def route_message(
             role="assistant",
             content=ack.replace("*", ""),
             meta={
-                "request_id": request_id, "route": "job", "job": info, "jobs": [info], "channel": CHANNEL,
+                "request_id": request_id, "route": "job", "job": info, "jobs": [info], "channel": channel,
                 "speaker": {"id": str(agent.id), "name": agent.name, "color": getattr(agent, "color", "") or "", "title": getattr(agent, "title", "") or ""},
                 "agent_id": str(agent.id), "agent_name": agent.name,
             },
@@ -904,7 +1057,7 @@ async def _decide(db: AsyncSession, link: ChannelLink, job: AgentJob, index: int
 async def _mark_channel(job: AgentJob, link: ChannelLink) -> None:
     meta = dict(job.meta or {})
     ch = dict(meta.get("channel") or {})
-    ch.update({"type": CHANNEL, "link_id": str(link.id), "address": link.address, "inbound_at": _now().isoformat()})
+    ch.update({"type": (getattr(link, "channel", "") or CHANNEL), "link_id": str(link.id), "address": link.address, "inbound_at": _now().isoformat()})
     meta["channel"] = ch
     job.meta = meta
 
@@ -923,6 +1076,15 @@ def outcome_parts(job: AgentJob, agent_name: str = "", attachments: list | None 
     """What a finished job turn sends: the answer, approval buttons, question options, files."""
     meta = job.meta or {}
     ch = meta.get("channel") or {}
+    channel = str(ch.get("type") or CHANNEL)
+    c = _ch(channel)
+
+    def text_parts(md: str) -> list[dict]:  # noqa: F811 - this job's channel
+        return globals()["text_parts"](md, channel)
+
+    def fmt(md: str) -> str:
+        return c.format(md)
+
     head = f"**{agent_name}**\n" if ch.get("show_name") and agent_name else ""
     parts: list[dict] = []
     if job.status == "failed":
@@ -937,7 +1099,7 @@ def outcome_parts(job: AgentJob, agent_name: str = "", attachments: list | None 
         if last and last.strip() != "Done.":
             parts += text_parts(head + last)
         for i, card in enumerate(list(meta.get("pending") or [])[:5]):
-            preview = to_whatsapp(str(card.get("preview") or ""))[:700]
+            preview = fmt(str(card.get("preview") or ""))[:700]
             body = f"*Approval needed:* {card.get('title') or 'action'}" + (f"\n\n{preview}" if preview else "")
             parts.append({"type": "buttons", "text": body, "buttons": [[button_id("ap", job.id, i), "Approve"], [button_id("dn", job.id, i), "Deny"]]})
     elif job.status == "waiting_input":
@@ -945,7 +1107,7 @@ def outcome_parts(job: AgentJob, agent_name: str = "", attachments: list | None 
         opts = list(q.get("options") or [])
         if last and last.strip() != (q.get("question") or "").strip():
             parts += text_parts(head + last)
-        question = to_whatsapp(str(q.get("question") or "Which one?"))
+        question = fmt(str(q.get("question") or "Which one?"))
         if 0 < len(opts) <= BUTTON_MAX and all(len(o) <= 20 for o in opts):
             parts.append({"type": "buttons", "text": question, "buttons": [[button_id("op", job.id, i), o] for i, o in enumerate(opts)]})
         else:
@@ -955,6 +1117,12 @@ def outcome_parts(job: AgentJob, agent_name: str = "", attachments: list | None 
         parts += text_parts(head + last)  # an answer before it picks up a queued follow-up
     else:
         return []
+    if not c.capabilities.media:
+        links = [str((a or {}).get("download_url") or (a or {}).get("url") or "") for a in (attachments or [])[:5]]
+        links = [u for u in links if u.startswith("https://")]
+        if links:
+            parts += text_parts("Files:\n" + "\n".join(links))
+        return parts
     for card in (attachments or [])[:5]:
         url = str((card or {}).get("download_url") or (card or {}).get("url") or "")
         if url.startswith("https://"):
@@ -963,15 +1131,16 @@ def outcome_parts(job: AgentJob, agent_name: str = "", attachments: list | None 
 
 
 async def after_run(db: AsyncSession, job: AgentJob, attachments: list | None = None) -> str:
-    """Called by the job runner after a turn is folded in. No-op for jobs that did not come from WhatsApp."""
+    """Called by the job runner after a turn is folded in. No-op for jobs that did not come from a channel."""
     ch = (job.meta or {}).get("channel") or {}
-    if job.parent_id is not None or ch.get("type") != CHANNEL or not enabled():
+    channel = str(ch.get("type") or "")
+    if job.parent_id is not None or registry.get(channel) is None or not enabled(channel):
         return "skip"
     try:
         link = await db.get(ChannelLink, uuid.UUID(str(ch.get("link_id"))))
     except ValueError:
         return "skip"
-    if link is None or link.user_id != job.user_id:
+    if link is None or link.user_id != job.user_id or link.channel != channel:
         return "skip"
     agent = await db.get(WorkspaceAgent, job.agent_id) if job.agent_id else None
     parts = outcome_parts(job, agent.name if agent else "", attachments)
@@ -983,9 +1152,11 @@ async def after_run(db: AsyncSession, job: AgentJob, attachments: list | None = 
 
 
 async def progress(job: AgentJob, kind: str, text: str) -> bool:
-    """Milestone updates while a WhatsApp job runs: plan updates and status changes, rate-limited per job."""
+    """Milestone updates while a channel job runs: plan updates and status changes, rate-limited per job."""
     ch = (job.meta or {}).get("channel") or {}
-    if job.parent_id is not None or ch.get("type") != CHANNEL or kind not in {"plan", "status"} or not text:
+    channel = str(ch.get("type") or "")
+    c = registry.get(channel)
+    if job.parent_id is not None or c is None or kind not in {"plan", "status"} or not text:
         return False
     if kind == "status" and (text.startswith(("Queued:", "Picking up", "Follow-up")) or " is working" in text or " is processing" in text):
         return False
@@ -993,7 +1164,8 @@ async def progress(job: AgentJob, kind: str, text: str) -> bool:
         since = _now() - datetime.fromisoformat(str(ch.get("inbound_at")))
     except (TypeError, ValueError):
         return False
-    if since > WINDOW - WINDOW_MARGIN or not enabled():
+    hours = c.capabilities.window_hours
+    if (hours > 0 and since > timedelta(hours=hours) - WINDOW_MARGIN) or not c.enabled():
         return False
     st = _progress_state.setdefault(str(job.id), {"n": 0, "at": float("-inf")})
     now = time.monotonic()
@@ -1002,8 +1174,23 @@ async def progress(job: AgentJob, kind: str, text: str) -> bool:
     st["n"] += 1
     st["at"] = now
     try:
-        await get_provider().send_text(str(ch.get("address")), "⏳ " + to_whatsapp(text)[:300])
+        await c.send(str(ch.get("address")), {"type": "text", "text": "⏳ " + c.format(text)[:300]})
     except SendError as exc:
-        log.info("whatsapp progress failed: %s", exc)
+        log.info("%s progress failed: %s", channel, exc)
         return False
     return True
+
+
+def watch_message(job: AgentJob) -> str:
+    """The proactive message for a finished watch job."""
+    title = (job.title or "Your watch").strip()
+    link = f"{get_settings().public_web_url}/chat?session={job.session_id}" if job.session_id else ""
+    if job.status == "failed":
+        body = f"Couldn't finish: {(job.error or 'unknown error')[:300]}"
+    elif job.status == "waiting_approval":
+        body = "It's waiting for your approval in Checkme."
+    elif job.status == "waiting_input":
+        body = str(((job.meta or {}).get("question") or {}).get("question") or "It has a question for you in Checkme.")
+    else:
+        body = (job.result or "Done.").strip()[:3000]
+    return f"🔔 **{title}**\n{body}" + (f"\n\n{link}" if link else "")

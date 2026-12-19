@@ -443,7 +443,7 @@ function saveOptions(o: Workflow["options"]) {
   const opts: Record<string, any> = { memory: !!o?.memory, approve_before_run: !!o?.approve_before_run, budget: o?.budget || {} };
   if (o?.deliver) {
     const d = o.deliver;
-    const out: Record<string, any> = { on: d.on || "always", email: !!d.email, webhook_url: d.webhook_url || "" };
+    const out: Record<string, any> = { on: d.on || "always", email: !!d.email, channel: !!d.channel, webhook_url: d.webhook_url || "" };
     if (d.slack_url !== undefined && d.slack_url !== "") out.slack_url = d.slack_url;
     if (d.slack_url === "" && !d.slack) out.slack_url = "";
     opts.deliver = out;
@@ -1248,6 +1248,10 @@ function DeliverForm({ deliver, onChange }: { deliver: WorkflowDeliver; onChange
         <label className="wf-check">
           <input type="checkbox" checked={!!deliver.email} onChange={(e) => onChange({ ...deliver, email: e.target.checked })} />
           Email me the result
+        </label>
+        <label className="wf-check">
+          <input type="checkbox" checked={!!deliver.channel} onChange={(e) => onChange({ ...deliver, channel: e.target.checked })} />
+          Message me on my default channel
         </label>
       </div>
       <label className="wf-field">
