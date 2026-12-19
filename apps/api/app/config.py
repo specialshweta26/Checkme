@@ -340,6 +340,10 @@ class Settings(BaseSettings):
     agent_finish_check: bool = True
     # Image generation (docs/MEDIA.md): the OpenAI Images model, and the price above which a call asks the user first.
     image_model: str = "gpt-image-1"
+    # Lumio's own key for images, and its address. Empty = OPENAI_API_KEY, and the OpenAI SDK's address (which follows
+    # OPENAI_BASE_URL). Set IMAGE_BASE_URL=https://api.openai.com/v1 when OPENAI_BASE_URL is a proxy without images.
+    image_api_key: str = ""
+    image_base_url: str = ""
     media_approval_usd: float = 0.10
     # Meeting bot (docs/MEETINGS.md "Bot"): runs in its own E2B sandbox; the longest it stays, and how long it waits to
     # be let in.

@@ -1441,6 +1441,19 @@ class Workflow(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
 
+class WorkflowSeen(Base):
+    """Items a workflow's dedup step has already let through, by key hash (app/workflows/blocks.py dedup). Written
+    when a run succeeds, so a failed run sees the same items again."""
+
+    __tablename__ = "workflow_seen"
+    __table_args__ = (UniqueConstraint("workflow_id", "step_id", "key_hash"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    workflow_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workflows.id", ondelete="CASCADE"), index=True)
+    step_id: Mapped[str] = mapped_column(String(40))
+    key_hash: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class ApiConnection(Base):
     """A saved HTTP API an agent can call with the http_request tool (docs/AGENT_BUILDER.md "API connections").
 
