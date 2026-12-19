@@ -381,6 +381,15 @@ async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
         job.status = "done"
         job.last_error = ""
         return job.status
+    if not pending and not (job.payload or {}).get("memoryx_sent"):
+        # Before Lumio's own extraction, so a failed or retried extraction never keeps the turn from Memoryx.
+        try:
+            from app.org_knowledge import agent_memory
+
+            await agent_memory.capture_turn(db, user, getattr(agent, "id", None), user_text, assistant_text, job.session_id, wait=True)
+        except Exception:  # noqa: BLE001 - Memoryx is a copy; the extract job still succeeds
+            log.warning("memoryx capture skipped", exc_info=True)
+        job.payload = {**(job.payload or {}), "memoryx_sent": True}
     known = await known_facts(db, user, agent, f"{user_text}\n{assistant_text}"[:2000])
     try:
         # What remember_for_me already saved this turn: the extractor must not store it a second time.
@@ -401,13 +410,6 @@ async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
             await record_turn(db, user, agent, user_text, assistant_text, session_id=job.session_id)
     except Exception:  # noqa: BLE001 - a failed episode write must not fail the extract job
         log.info("episode memory skipped", exc_info=True)
-    if not pending:
-        try:
-            from app.org_knowledge import agent_memory
-
-            await agent_memory.capture_turn(db, user, getattr(agent, "id", None), user_text, assistant_text, job.session_id)
-        except Exception:  # noqa: BLE001 - Memoryx is a copy; the extract job still succeeds
-            log.info("memoryx capture skipped", exc_info=True)
     job.status = "done"
     job.last_error = ""
     return job.status

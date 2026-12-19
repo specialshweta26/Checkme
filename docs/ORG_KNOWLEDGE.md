@@ -55,6 +55,8 @@ The **HR policy answers** and **Reply from knowledge base** workflow templates s
 | PATCH / DELETE | `/api/knowledge-bases/{id}` | edit (`name`, `description`, `base_url`, `project_id`, `api_key`, `enabled`) or unlink |
 | POST | `/api/knowledge-bases/{id}/test` | check the address, key and project |
 | POST | `/api/knowledge-bases/{id}/search` | try a question (`{"query": "…"}`) |
+| GET | `/api/knowledge-bases/{id}/brain?q=` | the Brain view: your memories, graph facts and wiki pages (see *Brain*) |
+| DELETE | `/api/knowledge-bases/{id}/memories/{memory id}` | delete one of your own memories in that project |
 
 ## Memory provider
 
@@ -67,9 +69,9 @@ Lumio's own memory is **always** kept as well, so nothing depends on Memoryx bei
 | When | What goes to Memoryx | Where in Lumio |
 | --- | --- | --- |
 | Before each reply | `POST /context` for the user and question; the lines Lumio's memory doesn't already have are added under *From <name> (Memoryx)*. At most 2.5 s, otherwise the reply uses Lumio's memory alone. | `agent/memory.py` `load_memory` |
-| After each finished turn | the user's message and the reply (`messages`, `infer`, `async`), so Memoryx extracts facts, preferences and commitments | `agent/memory_extract.py` |
-| "Remember …" (chat or *What I know*) | the text, stored as said (`infer: false`) | `remember_fact`, `POST /api/memory/facts` |
-| "Forget …" (chat or *What I know*) | memories containing that text are found and deleted | `forget_memory`, `DELETE /api/memory/facts/{id}` |
+| After each finished turn | the user's message and the reply (`messages`, `infer`, `async`), so Memoryx extracts facts, preferences and commitments. Sent before Lumio's own extraction and only once per turn, so a failed or retried extraction never keeps it from Memoryx. | `agent/memory_extract.py` `process_job` |
+| "Remember …" (chat or *What I know*) | the text, stored as said (`infer: false`) | `learn_for_agent` (the chat's `remember_for_me`), `remember_fact`, `POST /api/memory/facts` |
+| "Forget …" (chat or *What I know*) | memories containing that text are found and deleted, even when Lumio had no copy | `forget_memory`, `DELETE /api/memory/facts/{id}` |
 | Account deleted | `DELETE …/memories?userId=` in every Memoryx project used as a provider | `account/routes.py` |
 
 - Memories are the user's: `userId` is the Lumio user id, and agents that use the same knowledge base share them, as
@@ -80,6 +82,23 @@ Lumio's own memory is **always** kept as well, so nothing depends on Memoryx bei
 
 API: `GET /api/memory-providers` (default, per-agent choices, agents, options) and `PUT /api/memory-providers` with
 `{"default": "lumio" | <kb id>}` and/or `{"agents": {<agent id>: "" | "lumio" | <kb id>}}`.
+
+A key without *Write memory* is reported as such in the API log ("Memoryx refused to change memory with this key").
+
+## Brain
+
+**Open brain** on a knowledge base shows, like an Obsidian vault, what it holds for you (`app/org_knowledge/brain.py`,
+`apps/web/app/knowledge/Brain.tsx`):
+
+- **Graph:** your Memoryx memories (orange), the entities they mention and the knowledge-graph facts between them
+  (blue, links labelled with the relation), and wiki pages about them (green). Click a node to see its facts and
+  neighbours; *Focus on this* redraws around it. Drag to pan, scroll to zoom.
+- **Memories:** what Memoryx remembers about you (`GET …/memories?userId=`), newest first, each with *Forget*.
+- **Wiki:** the wiki pages about the topics shown.
+
+Memoryx searches its graph by topic and has no "whole graph" call, so the view starts from the five names that come
+up most in your memories (else the knowledge base's description), or from the topic you type. Up to 100 memories and
+100 facts are drawn. Each person sees only their own memories, also in a team knowledge base.
 
 ## Next
 

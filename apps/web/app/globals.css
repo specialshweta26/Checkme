@@ -5595,3 +5595,23 @@ button.wf-card:hover { border-color: var(--line-strong); background: var(--lift)
 .wf-cv-st-skipped { opacity: 0.6; }
 .wf-status-skipped, .wf-status-pending { background: var(--lift); color: var(--muted); }
 .wf-status-retrying { background: var(--accent-soft); color: var(--accent); }
+
+/* Brain view of a Memoryx project (knowledge/Brain.tsx) */
+.kb-brain { display: grid; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line, rgba(127,127,127,.25)); }
+.kb-brain-head { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; align-items: center; }
+.kb-brain-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.kb-legend { display: inline-flex; gap: 6px; align-items: center; margin-left: 10px; }
+.kb-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; }
+.kb-graph-wrap { position: relative; border-radius: 12px; overflow: hidden; background: #0f1320; color: #cfd6e6; }
+.kb-graph { display: block; width: 100%; height: auto; min-height: 320px; cursor: grab; touch-action: none; user-select: none; }
+.kb-graph:active { cursor: grabbing; }
+.kb-edge { stroke: rgba(160,175,210,.28); stroke-width: .8; }
+.kb-edge.lit { stroke: rgba(200,215,255,.9); stroke-width: 1.4; }
+.kb-edge.dim { stroke: rgba(160,175,210,.08); }
+.kb-node { cursor: pointer; }
+.kb-node text { font-size: 10px; fill: #cfd6e6; pointer-events: none; }
+.kb-node.dim { opacity: .18; }
+.kb-node-card { position: absolute; top: 10px; right: 10px; width: min(320px, calc(100% - 20px)); max-height: calc(100% - 20px); overflow: auto; display: grid; gap: 6px; padding: 12px; border-radius: 10px; background: rgba(20,25,40,.94); color: #e6ebf5; font-size: 13px; overflow-wrap: anywhere; }
+.kb-node-card p { margin: 0; }
+.kb-memory { display: flex; gap: 10px; justify-content: space-between; align-items: flex-start; }
+@media (max-width: 560px) { .kb-node-card { position: static; width: auto; max-height: none; border-radius: 0; } }
