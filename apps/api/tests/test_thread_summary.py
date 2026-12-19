@@ -16,6 +16,26 @@ URL = os.environ.get("CHECKME_TEST_DATABASE_URL", "")
 needs_db = pytest.mark.skipif(not URL, reason="CHECKME_TEST_DATABASE_URL not set")
 
 
+@pytest.fixture(autouse=True)
+async def _no_queued_leftovers(request):
+    """The worker's claim takes the oldest queued jobs of every user: cancel the ones this test left queued."""
+    from datetime import datetime, timezone
+
+    started = datetime.now(timezone.utc)
+    yield
+    if not URL or "factory" not in request.fixturenames:
+        return
+    from sqlalchemy import update
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from app.models import AgentJob
+
+    engine = create_async_engine(URL)
+    async with engine.begin() as conn:
+        await conn.execute(update(AgentJob).where(AgentJob.status == "queued", AgentJob.created_at >= started).values(status="cancelled"))
+    await engine.dispose()
+
+
 def test_with_summary_puts_the_summary_first_and_drops_old_copies():
     sess = SimpleNamespace(state={ts.KEY: {"text": "- Wants a Goa trip in March"}})
     old = [

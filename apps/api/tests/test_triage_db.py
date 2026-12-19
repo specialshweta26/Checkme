@@ -18,6 +18,26 @@ from tests.test_whatsapp_db import URL, _jobs, _linked, factory, fake, msg  # no
 pytestmark = pytest.mark.skipif(not URL, reason="CHECKME_TEST_DATABASE_URL not set")
 
 
+@pytest.fixture(autouse=True)
+async def _no_queued_leftovers(request):
+    """The worker's claim takes the oldest queued jobs of every user: cancel the ones this test left queued."""
+    from datetime import datetime, timezone
+
+    started = datetime.now(timezone.utc)
+    yield
+    if not URL or "factory" not in request.fixturenames:
+        return
+    from sqlalchemy import update
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from app.models import AgentJob
+
+    engine = create_async_engine(URL)
+    async with engine.begin() as conn:
+        await conn.execute(update(AgentJob).where(AgentJob.status == "queued", AgentJob.created_at >= started).values(status="cancelled"))
+    await engine.dispose()
+
+
 async def _settle(factory, user):
     """Leave no queued job behind: the worker's claim takes the oldest queued jobs of every user, other tests' too."""
     from app.models import AgentJob
