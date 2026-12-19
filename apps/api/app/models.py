@@ -646,6 +646,21 @@ class Goal(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
 
+class ConversationGoal(Base):
+    """The one goal of a conversation, with an optional token budget (docs/GOALS.md "Conversation goal")."""
+
+    __tablename__ = "conversation_goals"
+    session_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("chat_sessions.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    objective: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="active")  # active | paused | budget_limited | complete
+    budget_tokens: Mapped[int] = mapped_column(BigInteger, default=0)  # 0 = no budget
+    used_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+    summary: Mapped[str] = mapped_column(Text, default="")  # what was done, when complete
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
 class AdminItem(Base):
     __tablename__ = "admin_items"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)

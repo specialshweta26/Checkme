@@ -12,6 +12,7 @@ import { Markdown } from "../components/Markdown";
 import { dismissFocusCard, focusCardDismissed, FocusOnboarding } from "../components/FocusCard";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { AboutButton, RoutinesButton } from "../components/Routines";
+import { ConversationGoal } from "../components/ConversationGoal";
 import { ReplyFeedback } from "../components/ReplyFeedback";
 import { JobTimeline } from "../components/JobTimeline";
 import SkillFlow from "../components/SkillFlow";
@@ -953,6 +954,9 @@ export default function ChatPage() {
           >
             <ComputerIcon />
           </button>
+        </div>
+        <div className="chat-goal-slot">
+          {activeGroup ? null : <ConversationGoal sessionId={sessionId} refreshKey={messages.length + (busyHere ? 0.5 : 0)} />}
         </div>
         <div className="transcript">
           <div className="thread">

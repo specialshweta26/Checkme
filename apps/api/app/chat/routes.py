@@ -346,6 +346,12 @@ async def chat(
     if quick.instant(text, uploads=bool(uploads), confirms=bool(body.confirmations), group=group is not None,
                      resuming=bool(body.resume_request_id)):  # fmt: skip
         return await _instant_reply(db, user, sess, workspace_agent, text, body.progress_id)
+    from app.goals import thread as thread_goal
+
+    # A conversation goal over its token budget holds new work until the user raises it (docs/GOALS.md).
+    held = await thread_goal.held_for(db, user.id, sess.id) if body.session_id else ""
+    if held:
+        return await _instant_reply(db, user, sess, workspace_agent, text, body.progress_id, answer=held, route="goal_budget")
     resume_id = body.resume_request_id
     if not resume_id and not uploads and quick.is_continue(text):
         # "continue" typed after a stopped turn picks it up, like the Continue button.
@@ -546,6 +552,12 @@ async def chat(
         METER.reset(meter_token)
         if isinstance(result, dict):
             result["usage"] = turn_usage.summary(tally)
+            try:
+                from app.goals import thread as thread_goal
+
+                await thread_goal.add_usage(db, sess.id, thread_goal.turn_tokens(result["usage"]))
+            except Exception:  # noqa: BLE001 - the reply still goes out
+                log.warning("conversation goal usage not added", exc_info=True)
         if run.cancelled:
             raise run_cancel.TurnCancelled("stopped")
         run_cancel.unregister(request_id, run)
@@ -1009,16 +1021,20 @@ async def _wait_done(runs: list, timeout: float) -> None:
         await asyncio.wait(tasks, timeout=timeout)
 
 
-async def _instant_reply(db, user, sess, agent, text: str, progress_id: str | None) -> dict:
-    """Answer small talk at once (see app.chat.quick), aware of a stopped or running task in this chat."""
+async def _instant_reply(db, user, sess, agent, text: str, progress_id: str | None, answer: str = "", route: str = "instant") -> dict:
+    """Answer small talk at once (see app.chat.quick), aware of a stopped or running task in this chat. A fixed
+    ``answer`` (a goal over budget) is sent as is."""
     from app.chat import quick
 
     state = await quick.last_turn_state(db, sess)
     if not state.get("running") and run_cancel.find(user.id, session_id=sess.id, kind="turn"):
         state = {"running": True, "task": state.get("task") or ""}
-    answer = quick.reply(text, getattr(agent, "name", "") or "", state)
+    if answer:
+        state = {}
+    else:
+        answer = quick.reply(text, getattr(agent, "name", "") or "", state)
     request_id = random_token(12)
-    meta = {"request_id": request_id, "route": "instant", "used_tools": [], "agent_id": str(agent.id) if agent else None,
+    meta = {"request_id": request_id, "route": route, "used_tools": [], "agent_id": str(agent.id) if agent else None,
             "agent_name": getattr(agent, "name", None), "agent_avatar": getattr(agent, "avatar", "") or ""}  # fmt: skip
     if state.get("stopped"):
         meta["choices"] = {"question": "", "options": ["Continue"]}
@@ -1030,7 +1046,7 @@ async def _instant_reply(db, user, sess, agent, text: str, progress_id: str | No
             await ProgressReporter(user.id, progress_id).finish()
         except Exception:  # noqa: BLE001
             pass
-    return {"session_id": str(sess.id), "text": answer, "route": "instant", "request_id": request_id, "used_tools": [],
+    return {"session_id": str(sess.id), "text": answer, "route": route, "request_id": request_id, "used_tools": [],
             "pending_confirms": [], "uploads": [], "attachments": [], "steps": [], "choices": meta.get("choices")}  # fmt: skip
 
 
