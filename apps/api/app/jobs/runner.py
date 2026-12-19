@@ -242,21 +242,25 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
             task = asyncio.current_task()
             if task is not None and hasattr(task, "uncancel"):
                 task.uncancel()
-            return await _stopped(db, job, _limit_reason())
+            return await _stopped(db, job, _limit_reason(), progress.steps)
         except Exception as exc:  # noqa: BLE001
             job_trace.CURRENT.reset(trace_token)
             await tracer.flush()
             from app.agent import cancel as run_cancel
 
             if isinstance(exc, run_cancel.TurnCancelled) or run_cancel.is_cancelled():
-                return await _stopped(db, job, _limit_reason())
+                return await _stopped(db, job, _limit_reason(), progress.steps)
             log.exception("job %s failed", job.id)
             await db.rollback()
             await db.refresh(job)
             if job.status == "cancelled":
                 await db.commit()
                 return job.status
-            db.add(service.fail(job, str(exc)[:500]))
+            from app.agent import outcome
+
+            # Never a bare failure: what went wrong, what the run got through, and what to do next.
+            for ev in service.incomplete(job, outcome.from_exception(exc, progress.steps)):
+                db.add(ev)
             await service.after_terminal(db, job)
             await db.commit()
             await _forget_run(job)
@@ -275,6 +279,12 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
         if job.status in service.TERMINAL:
             await service.after_terminal(db, job)
             await _forget_run(job)
+        elif job.status == "waiting_input" and job.parent_id is not None:
+            # A delegated worker's question reaches the user through its root job's chat (and channel).
+            root = await service.surface_child_question(db, job)
+            if root is not None:
+                await db.commit()
+                await _notify_channel(db, root)
         elif job.status in {"waiting_input", "waiting_approval"} and job.parent_id is None:
             # The question or hand-over is a message in the chat itself, not only a line in the job's timeline.
             await service.post_to_chat(db, job)
@@ -345,11 +355,26 @@ def _limit_reason() -> str:
     return reason if reason.startswith("limit:") else ""
 
 
-async def _stopped(db, job: AgentJob, limit: str = "") -> str:
+async def _stopped(db, job: AgentJob, limit: str = "", steps: list | None = None) -> str:
     """The user stopped this job mid-run: keep it cancelled (approvals cleared), never failed.
-    Stopped by a budget or time limit (docs/BUDGETS.md): pause it with a question instead."""
+    Stopped by a budget or time limit (docs/BUDGETS.md): pause it with a question instead.
+    Stopped because it stalled: an incomplete report (app/agent/outcome.py), never a silent cancel."""
+    from app.agent import cancel as run_cancel
+
+    run = run_cancel.current.get()
+    stalled = str(getattr(run, "reason", "") or "") == run_cancel.NO_PROGRESS
     await db.rollback()
     await db.refresh(job)
+    if stalled and job.status == "running":
+        from app.agent import outcome
+
+        for ev in service.incomplete(job, outcome.stalled(steps)):
+            db.add(ev)
+        await service.after_terminal(db, job)
+        await db.commit()
+        await _forget_run(job)
+        await _notify_channel(db, job)
+        return job.status
     if limit and job.status == "running":
         from app.budgets import service as budgets
 

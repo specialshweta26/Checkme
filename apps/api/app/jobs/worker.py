@@ -67,7 +67,18 @@ async def recover_stale(session_factory: Callable) -> int:
         for job in rows:
             moved += 1
             if (job.attempts or 0) >= MAX_ATTEMPTS:
-                db.add(service.fail(job, "The worker stopped while running this job too many times."))
+                from app.agent import outcome
+
+                steps = (await db.execute(
+                    select(service.JobEvent.text).where(service.JobEvent.job_id == job.id, service.JobEvent.kind == "step")
+                    .order_by(service.JobEvent.id.desc()).limit(8)
+                )).scalars().all()  # fmt: skip
+                report = outcome.stalled(
+                    [{"text": t} for t in reversed(steps)],
+                    why=f"The run was interrupted {job.attempts} times (the server restarted or the run hung), so it was stopped.",
+                )
+                for ev in service.incomplete(job, report):
+                    db.add(ev)
                 await service.after_terminal(db, job)
             else:
                 job.status = "queued"
@@ -75,6 +86,18 @@ async def recover_stale(session_factory: Callable) -> int:
                 db.add(service.event(job, "status", "Restarting after an interruption", {"status": "queued"}))
         await db.commit()
     return moved
+
+
+async def deliver_answers(session_factory: Callable) -> int:
+    """Answers the user gave to a delegated worker's question (jobs.service.deliver_answers). Never raises."""
+    try:
+        async with session_factory() as db:
+            moved = await service.deliver_answers(db)
+            await db.commit()
+        return len(moved)
+    except Exception:  # noqa: BLE001 - the next tick tries again
+        log.exception("delivering worker answers failed")
+        return 0
 
 
 def pick_jobs(queued: Iterable, running_users: Iterable, limit: int) -> list:
@@ -259,6 +282,7 @@ async def worker_loop(session_factory: Callable | None = None) -> None:
         try:
             if tick % 20 == 0:
                 await recover_stale(session_factory)
+            await deliver_answers(session_factory)
             if tick % 1200 == 0:  # about hourly
                 from app.agent.run_store import prune_old
 

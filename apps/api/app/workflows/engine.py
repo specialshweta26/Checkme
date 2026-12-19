@@ -45,6 +45,16 @@ class StepFailed(RuntimeError):
         self.session_id = session_id
 
 
+class StepIncomplete(RuntimeError):
+    """The worker couldn't finish and reported why (app/agent/outcome.py): root cause, what it tried, next step."""
+
+    def __init__(self, report: dict, res: dict):
+        super().__init__(report.get("root_cause") or "The step couldn't finish.")
+        self.report = report
+        self.res = res
+        self.session_id = res.get("session_id")
+
+
 class SchemaMismatch(RuntimeError):
     def __init__(self, message: str, res: dict):
         super().__init__(message)
@@ -443,6 +453,8 @@ async def execute(
             try:
                 res = await run_step(spec, ask, untrusted=untrusted)
                 text = str(res.get("text") or "")
+                if res.get("incomplete"):
+                    raise StepIncomplete(res["incomplete"], res)
                 if schema and not res.get("pending"):
                     data = parse_json(text)
                     problems = ["the reply has no JSON"] if data is None else check_schema(data, schema)
@@ -456,11 +468,17 @@ async def execute(
                     rec["job_id"] = res["job"]
                 rec["status"] = "needs_approval" if res.get("pending") else "succeeded"
                 rec["error"] = ""
+                rec.pop("report", None)
                 ok = True
                 break
             except Exception as exc:  # noqa: BLE001 - one step's failure is recorded, not raised
                 rec["error"] = (str(exc) or type(exc).__name__)[:800]
                 rec["session_id"] = getattr(exc, "session_id", None) or rec.get("session_id")
+                from app.agent import outcome
+
+                rec["report"] = exc.report if isinstance(exc, StepIncomplete) else outcome.from_exception(exc)
+                if isinstance(exc, StepIncomplete):
+                    rec["output"] = _clip(outcome.report_text(exc.report), MAX_OUTPUT)
                 if isinstance(exc, SchemaMismatch):
                     rec["output"] = _clip(str(exc.res.get("text") or ""), MAX_OUTPUT)
                     ask = prompt + f"\n\nYour last reply didn't match the JSON Schema ({rec['error']}). Reply with matching JSON only."
@@ -789,7 +807,7 @@ async def _supervise(workflow, name, steps, run_input, recs, one, changed, decid
         await changed()
         await asyncio.gather(*(one(i, spec, rec, _worker_prompt(name, spec, task, run_input, workflow.get("notes")), True) for i, spec, task, rec in new))
         for i, spec, task, rec in new:
-            out = rec["output"] if rec["status"] != "failed" else f"(failed: {rec['error']})"
+            out = rec["output"] if rec["status"] != "failed" else _failed_output(rec)
             done.append({"worker": options[i]["name"], "task": task, "status": rec["status"], "output": out})
     srec["finished_at"] = _now()
     srec["duration_ms"] = int((time.monotonic() - t0) * 1000)
@@ -813,6 +831,14 @@ async def _supervise(workflow, name, steps, run_input, recs, one, changed, decid
     if not ok:
         return {"status": "failed", "output": "", "error": f"The supervisor failed: {srec['error']}", "steps": recs}
     return _finish(recs, srec["output"])
+
+
+def _failed_output(rec: dict) -> str:
+    """What the supervisor reads about a worker that didn't finish: its incomplete report, never just "failed"."""
+    from app.agent import outcome
+
+    report = rec.get("report")
+    return f"(incomplete) {outcome.report_text(report)}" if report else f"(failed: {rec.get('error') or 'no reason given'})"
 
 
 def notes_messages(workflow_name: str, notes: list, output: str) -> list[dict]:

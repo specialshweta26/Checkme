@@ -273,7 +273,10 @@ def test_coder_tools_are_registered():
     for n in ("git_inspect", "ensure_dev_toolchain", "repo_overview", "find_symbol", "find_references", "read_file_range",
               "run_checks", "review_pull_request", "ask_user", "remember_coding", "push_branch"):
         assert n in got, n
-    assert "ask_user" not in names(job=SimpleNamespace(id=uuid.uuid4(), depth=2))
+    # A delegated worker may ask too: its question reaches the user through the root job (app/agent/outcome.py).
+    child = names(job=SimpleNamespace(id=uuid.uuid4(), depth=2))
+    assert {"ask_user", "report_incomplete"} <= child
+    assert "report_incomplete" not in got  # a chat turn answers in the chat itself
     for n in ("detect_deploy_targets", "generate_deploy_config", "deploy", "deploy_status", "deploy_logs", "git_checkout"):
         assert n in got, n
     # a coding teammate reached through ask_teammate (group chats) can still start a background job
