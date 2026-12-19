@@ -162,7 +162,7 @@ async def test_expired_code_and_unknown_numbers_get_no_access(factory, fake):
     phone = _phone()
     assert await service.handle_inbound(msg(phone, f"link {out['code']}"), factory) == "link_invalid"
     assert await service.handle_inbound(msg(phone, "show me my email"), factory) == "unknown"
-    assert fake.texts(phone)[-1] == service.text_parts(service.UNKNOWN)[0]["text"]
+    assert fake.texts(phone)[-1] == service.text_parts(service.unknown_text())[0]["text"]
     assert await _jobs(factory, user) == []
 
 
@@ -208,7 +208,7 @@ async def test_job_round_trip_with_approval_buttons(factory, fake):
     user, chief, made, phone = await _linked(factory, fake)
     assert await service.handle_inbound(msg(phone, "email bob that I'm late"), factory) == "job_new"
     job_id = (await _jobs(factory, user))[0].id
-    await worker.claim(factory, 4, set())
+    await worker.claim(factory, 4)
     token = sign_confirm("tool", {"slug": "gmail", "tool": "send", "args": {"to": "bob@x.test"}}, ttl=3600)
 
     async def agent_impl(db, user_, session_id, request_id, history, query, confirmations, **kw):
@@ -232,7 +232,7 @@ async def test_job_round_trip_with_approval_buttons(factory, fake):
         assert job.status == "queued" and job.meta["confirmations"]
     assert await service.handle_inbound(msg(phone, "Approve", kind="button", button_id=f"wa:ap:{job_id}:0"), factory) == "approval_stale"
 
-    await worker.claim(factory, 4, set())
+    await worker.claim(factory, 4)
     fake.sent.clear()
     assert await run_job(job_id, factory, agent_impl) == "done"
     assert fake.texts(phone) == ["*Sent* to Bob."]
@@ -255,7 +255,7 @@ async def test_question_option_button_and_numbered_reply(factory, fake):
     user, chief, made, phone = await _linked(factory, fake)
     await service.handle_inbound(msg(phone, "book a table"), factory)
     job_id = (await _jobs(factory, user))[0].id
-    await worker.claim(factory, 4, set())
+    await worker.claim(factory, 4)
 
     async def asks(db, user_, session_id, request_id, history, query, confirmations, **kw):
         return {"text": "Which time?", "question": {"question": "Which time?", "options": ["7pm", "8pm", "9pm", "10pm"]}}
@@ -288,7 +288,7 @@ async def test_outside_window_queues_then_flushes(factory, fake):
         link = await service.find_link(db, phone)
         link.last_inbound_at = datetime.now(timezone.utc) - timedelta(hours=30)
         await db.commit()
-    await worker.claim(factory, 4, set())
+    await worker.claim(factory, 4)
 
     async def done(db, user_, session_id, request_id, history, query, confirmations, **kw):
         return {"text": "Here is the report."}

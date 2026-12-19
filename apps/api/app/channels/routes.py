@@ -136,3 +136,76 @@ async def unlink(link_id: uuid.UUID, user: User = Depends(current_user), db: Asy
         raise HTTPException(404, "Unknown link")
     await db.commit()
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- every channel (docs/CHANNELS.md)
+
+hub = APIRouter(prefix="/channels", tags=["channels"])
+
+
+def _known(channel: str):
+    from app.channels import registry
+
+    c = registry.get(channel)
+    if c is None:
+        raise HTTPException(404, "Unknown channel")
+    return c
+
+
+@hub.get("")
+async def channels_overview(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Every channel with whether it's set up on this server, its capabilities, your links and the default."""
+    return await service.overview(db, user)
+
+
+@hub.put("/default")
+async def set_default_channel(body: dict, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """{"channel": "telegram"} sends proactive messages (briefings, watches, workflow results) there; "" turns them off."""
+    channel = str((body or {}).get("channel") or "")
+    if channel:
+        _known(channel)
+    try:
+        value = await service.set_default(db, user, channel)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    await db.commit()
+    return {"default_channel": value}
+
+
+@hub.post("/default/test")
+async def test_default_channel(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Send a short test message through the default channel."""
+    if await service._limited(f"ch-test:{user.id}", 5, 600):
+        raise HTTPException(429, "Too many test messages. Wait a few minutes.")
+    result = await service.notify_user(db, user.id, "👋 This is a test message from Checkme. Proactive updates will arrive here.")
+    await db.commit()
+    if result == "off":
+        raise HTTPException(400, "Pick a default channel first.")
+    return {"result": result}
+
+
+@hub.get("/{channel}")
+async def channel_status(channel: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    _known(channel)
+    return await service.status(db, user, channel)
+
+
+@hub.post("/{channel}/link-code")
+async def channel_link_code(channel: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    c = _known(channel)
+    if not c.enabled():
+        raise HTTPException(400, f"{c.label} isn't set up on this server yet (see {c.setup_doc}).")
+    if await service._limited(f"wa-code:{user.id}" if channel == "whatsapp" else f"ch-code:{channel}:{user.id}", 10, 600):
+        raise HTTPException(429, "Too many link codes. Wait a few minutes.")
+    out = await service.create_link_code(db, user, channel)
+    await db.commit()
+    return out
+
+
+@hub.delete("/{channel}/links/{link_id}")
+async def channel_unlink(channel: str, link_id: uuid.UUID, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    _known(channel)
+    if not await service.unlink(db, user, link_id):
+        raise HTTPException(404, "Unknown link")
+    await db.commit()
+    return {"ok": True}

@@ -630,6 +630,37 @@ class Commitment(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class Goal(Base):
+    """A long-term goal of the user (docs/GOALS.md): shared by all their agents, at most 12 active."""
+
+    __tablename__ = "goals"
+    __table_args__ = (UniqueConstraint("user_id", "short_id", name="uq_goals_user_short"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    short_id: Mapped[str] = mapped_column(String(12))
+    text: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="active")  # active | proposed | done | retired
+    source: Mapped[str] = mapped_column(String(10), default="user")  # user | agent | reflect
+    note: Mapped[str] = mapped_column(Text, default="")  # why the agent proposed it, or what changed
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class ConversationGoal(Base):
+    """The one goal of a conversation, with an optional token budget (docs/GOALS.md "Conversation goal")."""
+
+    __tablename__ = "conversation_goals"
+    session_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("chat_sessions.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    objective: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="active")  # active | paused | budget_limited | complete
+    budget_tokens: Mapped[int] = mapped_column(BigInteger, default=0)  # 0 = no budget
+    used_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+    summary: Mapped[str] = mapped_column(Text, default="")  # what was done, when complete
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
 class AdminItem(Base):
     __tablename__ = "admin_items"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -1312,20 +1343,30 @@ class AgentSkillVersion(Base):
 
 
 class ChannelLink(Base):
-    """A messaging address (an E.164 WhatsApp number) linked to one user. See app/channels."""
+    """A messaging address (a WhatsApp number, a Telegram/Slack/... user id, an email) linked to one user. See app/channels."""
 
     __tablename__ = "channel_links"
     __table_args__ = (UniqueConstraint("channel", "address", name="uq_channel_links_address"),)
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     channel: Mapped[str] = mapped_column(String(20), default="whatsapp")
-    address: Mapped[str] = mapped_column(String(32))  # E.164 with a leading +
+    address: Mapped[str] = mapped_column(String(320))  # E.164 for WhatsApp; the platform's sender id elsewhere
     display_name: Mapped[str] = mapped_column(String(120), default="")
     sticky_agent_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     room_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))  # an AgentGroup set with /room
     last_inbound_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     outbox: Mapped[list] = mapped_column(JSONB, default=list)  # messages held until the 24h window reopens
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class ChannelPref(Base):
+    """Per-user channel settings: the default channel that receives proactive messages (docs/CHANNELS.md)."""
+
+    __tablename__ = "channel_prefs"
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    default_channel: Mapped[str] = mapped_column(String(20), default="")  # "" = no proactive channel messages
+    data: Mapped[dict] = mapped_column(JSONB, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 class ChannelLinkCode(Base):

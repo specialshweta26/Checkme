@@ -18,6 +18,16 @@ from tests.test_whatsapp_db import URL, _jobs, _linked, factory, fake, msg  # no
 pytestmark = pytest.mark.skipif(not URL, reason="CHECKME_TEST_DATABASE_URL not set")
 
 
+async def _settle(factory, user):
+    """Leave no queued job behind: the worker's claim takes the oldest queued jobs of every user, other tests' too."""
+    from app.models import AgentJob
+
+    async with factory() as db:
+        for job in (await db.execute(select(AgentJob).where(AgentJob.user_id == user.id, AgentJob.status == "queued"))).scalars():
+            job.status = "cancelled"
+        await db.commit()
+
+
 @pytest.fixture
 def model(monkeypatch):
     """Turn triage on and answer with whatever the test queues."""
@@ -62,6 +72,7 @@ async def test_whatsapp_reply_ignore_and_brief(factory, fake, model):
         roles = [(m.role, m.content) for m in rows]
         assert ("assistant", "Hi Shweta! Happy to help.") in roles
         assert ("user", "👍") in roles  # an ignored message is still in the thread
+    await _settle(factory, user)
 
 
 async def test_whatsapp_model_failure_runs_raw_text(factory, fake, monkeypatch):
@@ -76,6 +87,7 @@ async def test_whatsapp_model_failure_runs_raw_text(factory, fake, monkeypatch):
     (job,) = await _jobs(factory, user)
     assert "what's on my calendar?" in job.prompt and "Brief (from triage" not in job.prompt
     assert job.meta["triage"]["by"] == "fallback"
+    await _settle(factory, user)
 
 
 async def _event_job(factory, user, agent, payload, event_id):
