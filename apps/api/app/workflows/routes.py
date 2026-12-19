@@ -48,6 +48,8 @@ def _bad(exc: Exception) -> HTTPException:
         return HTTPException(404, str(exc).strip("'\"") or "Not found.")
     if isinstance(exc, runner.RunLimit):
         return HTTPException(429, str(exc))
+    if isinstance(exc, runner.NotSaved):
+        return HTTPException(409, str(exc))
     return HTTPException(400, str(exc))
 
 
@@ -209,7 +211,7 @@ async def run_workflow(wf_id: str, body: RunIn, user: User = Depends(current_use
     try:
         row = await service.get_owned(db, user, wf_id)
         run = await runner.create_run(db, user, row, trigger="manual", run_input=body.input)
-    except (LookupError, runner.RunLimit) as exc:
+    except (LookupError, runner.RunLimit, runner.NotSaved) as exc:
         raise _bad(exc) from exc
     runner.start_in_background(run.id)
     return service.serialize_run(run)
