@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from connector_core.text import clip
 
 WORKING = {"queued", "running", "waiting_children"}
-NEEDS_JOB = {"waiting_approval", "waiting_input"}
+NEEDS_JOB = {"waiting_approval", "waiting_input", "planned"}
 COMING = {"active", "running"}
 DONE_JOB = {"done"}
 
@@ -186,7 +186,9 @@ def assemble(
         pending = job.get("pending") if isinstance(job.get("pending"), list) else []
         ask = str((question or {}).get("question") or "").strip()
         card = _approval_line(pending)
-        if ask:
+        if job.get("status") == "planned":
+            detail = "Plan waiting for your OK · " + clip(job.get("title") or "", 140)
+        elif ask:
             detail = f"Has a question for you · {clip(ask, 140)}"
         elif card:
             detail = f"Needs your approval · {clip(card, 140)}"
@@ -202,7 +204,7 @@ def assemble(
                 "detail": detail,
                 "at": job.get("created_at") or job.get("finished_at"),
                 "when": "",
-                "href": _href(who["agent_id"], job.get("session_id")),
+                "href": "/approvals" if job.get("status") == "planned" and not job.get("session_id") else _href(who["agent_id"], job.get("session_id")),
             },
         )
 

@@ -687,6 +687,37 @@ class BoardCard(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
 
+class LoopState(Base):
+    """Per-user state of the background loop (docs/GOALS.md "Background loop"): the "seen up to" mark and a lease."""
+
+    __tablename__ = "loop_states"
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    mark: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # moves only when a tick succeeds
+    ticked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str] = mapped_column(Text, default="")
+    ticks: Mapped[int] = mapped_column(Integer, default=0)
+    settings: Mapped[dict] = mapped_column(JSONB, default=dict)  # briefing on/off, time, channel; last briefing date
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class LoopNote(Base):
+    """What the background loop decided about a goal (note or escalate), and the daily briefing it wrote."""
+
+    __tablename__ = "loop_notes"
+    __table_args__ = (Index("ix_loop_notes_user_created", "user_id", "created_at"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(20))  # note | escalate | briefing | reflect
+    goal_id: Mapped[str] = mapped_column(String(12), default="")
+    text: Mapped[str] = mapped_column(Text, default="")
+    data: Mapped[dict] = mapped_column(JSONB, default=dict)  # job id, briefing buckets, proposed changes
+    status: Mapped[str] = mapped_column(String(20), default="new")  # new | seen | applied | dismissed
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class AdminItem(Base):
     __tablename__ = "admin_items"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
