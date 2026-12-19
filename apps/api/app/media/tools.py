@@ -22,6 +22,7 @@ IMAGE_TOOL = "generate_image"
 # own spend and counts toward the user's daily cap.
 PLATFORM_KIND = "media:usd"
 OWN_KIND = "media:usd:own"
+OPENAI_URL = "https://api.openai.com/v1"
 
 
 async def image_key(db: Any, user_id: Any) -> tuple[str, str, str]:
@@ -39,10 +40,16 @@ async def image_key(db: Any, user_id: Any) -> tuple[str, str, str]:
                     continue
                 secret = decrypt(row.key_enc)
                 if secret:
-                    return secret, row.base_url or "", "user"
+                    # Pinned to OpenAI's own address: an OPENAI_BASE_URL meant for Lumio's key must not get the user's.
+                    return secret, row.base_url or OPENAI_URL, "user"
         except Exception as exc:  # noqa: BLE001 - fall back to Lumio's key
             log.warning("own image key not read: %s", type(exc).__name__)
-    return get_settings().openai_api_key or "", "", "platform"
+    return platform_key()
+
+
+def platform_key() -> tuple[str, str, str]:
+    s = get_settings()
+    return s.image_api_key or s.openai_api_key or "", s.image_base_url or "", "platform"
 
 
 def _file_name(prompt: str) -> str:
@@ -122,13 +129,13 @@ async def generate_image(ctx: Any, prompt: str, size: str = "1024x1024", quality
         try:
             result = await provider.generate(req)
         except providers.MediaError as exc:
-            platform_key = get_settings().openai_api_key or ""
-            if source != "user" or not exc.reasons or not platform_key:
+            lumio_key, lumio_url, _ = platform_key()
+            if source != "user" or not exc.reasons or not lumio_key:
                 raise
             # The user's own key can't make images (no image model on its project): Lumio's key pays instead.
             fell_back = "; ".join(exc.reasons)[:300]
             source = "platform"
-            result = await providers.image_provider(platform_key, get_settings().image_model).generate(req)
+            result = await providers.image_provider(lumio_key, get_settings().image_model, lumio_url).generate(req)
     except providers.MediaError as exc:
         out = {"error": f"Image generation failed: {exc}"}
         if exc.reasons:
