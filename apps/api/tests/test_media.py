@@ -183,7 +183,20 @@ async def test_openai_provider_names_every_refusal_when_nothing_works():
     p = providers.OpenAIImages("sk-test", client=SimpleNamespace(images=images))
     with pytest.raises(providers.MediaError) as err:
         await p.generate(providers.ImageRequest("fox"))
-    assert "gpt-image-1:" in str(err.value) and "dall-e-3:" in str(err.value)
+    reasons = " ".join(err.value.reasons)
+    assert "gpt-image-1:" in reasons and "dall-e-3:" in reasons
+    assert "verified OpenAI organization" in err.value.hint
+
+
+async def test_tool_returns_each_refusal_and_the_fix():
+    out = await tools.generate_image(_ctx(), "a cat", provider=_Refusing())
+    assert out["reasons"] == ["gpt-image-1: Your organization must be verified"] and "platform.openai.com" in out["fix"]
+
+
+class _Refusing(FakeProvider):
+    async def generate(self, req):
+        reasons = ["gpt-image-1: Your organization must be verified"]
+        raise providers.MediaError("No image model is available to this OpenAI key.", reasons, providers.refusal_hint(reasons))
 
 
 async def test_openai_provider_hides_keys_in_errors():

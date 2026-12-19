@@ -120,7 +120,13 @@ async def generate_image(ctx: Any, prompt: str, size: str = "1024x1024", quality
     try:
         result = await provider.generate(req)
     except providers.MediaError as exc:
-        return {"error": f"Image generation failed: {exc}"}
+        out = {"error": f"Image generation failed: {exc}"}
+        if exc.reasons:
+            out["reasons"] = exc.reasons  # each model's refusal, word for word: show these to the user
+        if exc.hint:
+            out["fix"] = exc.hint
+            out["note"] = "Tell the user the fix in plain words."
+        return out
     meter(result.cost_usd, source)
     from app.agent.attachments import store_blob
     from connector_core import BinaryResult
