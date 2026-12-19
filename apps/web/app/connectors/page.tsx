@@ -3,7 +3,7 @@
 import { DeployPlatforms } from "../components/DeployPlatforms";
 import { FormEvent, memo, useCallback, useEffect, useMemo, useState } from "react";
 import { AppShell } from "../components/AppShell";
-import { WhatsAppConnect } from "../components/WhatsAppConnect";
+import { ChannelsPanel } from "../components/ChannelsPanel";
 import { AgentAvatar } from "../components/AgentAvatar";
 import {
   assignConnectorAgents,
@@ -13,9 +13,9 @@ import {
   getMe,
   loadWorkspace,
   nextAssignedAgents,
-  whatsappStatus,
+  channelsOverview,
   type Me,
-  type WhatsAppStatus,
+  type ChannelsOverview,
   type WorkspaceAgent,
 } from "../lib";
 import { Select } from "../components/Select";
@@ -90,10 +90,10 @@ export default function ConnectorsPage() {
   const [assigning, setAssigning] = useState("");
   const [github, setGithub] = useState<GithubStatus | null>(null);
   const [selected, setSelected] = useState("");
-  const [whatsapp, setWhatsapp] = useState<WhatsAppStatus | null>(null);
+  const [channels, setChannels] = useState<ChannelsOverview | null>(null);
 
   const loadWhatsapp = useCallback(() => {
-    void whatsappStatus().then(setWhatsapp);
+    void channelsOverview().then(setChannels);
   }, []);
 
   useEffect(() => {
@@ -298,7 +298,12 @@ export default function ConnectorsPage() {
       connector: c,
     }));
     items.push({ key: "github", kind: "github", title: "GitHub", connected: Boolean(github?.connected) });
-    items.push({ key: "whatsapp", kind: "whatsapp", title: "WhatsApp", connected: Boolean(whatsapp?.links?.length) });
+    items.push({
+      key: "channels",
+      kind: "whatsapp",
+      title: "Messaging channels",
+      connected: Boolean(channels?.channels?.some((c) => c.links.length)),
+    });
     items.push({ key: "deploy", kind: "deploy", title: "Deploy", connected: false });
     items.push({ key: "mcp", kind: "mcp", title: "Add MCP", connected: false });
     const taken = new Set(
@@ -319,7 +324,7 @@ export default function ConnectorsPage() {
       });
     }
     return items;
-  }, [rows, apps, github, whatsapp]);
+  }, [rows, apps, github, channels]);
 
   const filteredRail = useMemo(() => {
     const q = marketQuery.trim().toLowerCase();
@@ -380,7 +385,7 @@ export default function ConnectorsPage() {
             {current?.kind === "github" ? (
               <GithubDetail github={github} connecting={connecting === "github"} onConnect={connectGithub} />
             ) : current?.kind === "whatsapp" ? (
-              <WhatsAppConnect status={whatsapp} onChange={loadWhatsapp} />
+              <ChannelsPanel onChange={loadWhatsapp} />
             ) : current?.kind === "deploy" ? (
               <DeployPlatforms />
             ) : current?.kind === "mcp" ? (

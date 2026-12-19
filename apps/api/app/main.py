@@ -13,6 +13,7 @@ from app.automations.routes import router as automations_router, webhook_router
 from app.auth.email import router as email_auth_router
 from app.auth.routes import me_router, router as auth_router
 from app.auth.sso import router as sso_router
+from app.channels.routes import hub as channels_hub
 from app.channels.routes import router as channels_router
 from app.chat.routes import router as chat_router
 from app.config import get_settings
@@ -246,6 +247,7 @@ app.include_router(meetings_router, prefix="/api")
 app.include_router(automations_router, prefix="/api")
 app.include_router(webhook_router, prefix="/api")
 app.include_router(channels_router, prefix="/api")
+app.include_router(channels_hub, prefix="/api")
 app.include_router(jobs_router, prefix="/api")
 app.include_router(skills_router, prefix="/api")
 app.include_router(browser_runs_router, prefix="/api")

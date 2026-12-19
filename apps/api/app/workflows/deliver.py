@@ -1,6 +1,9 @@
 """Delivering a finished run's result (docs/AGENT_BUILDER.md phase 5).
 
-options["deliver"] = {"on": always | success | failure, "email": bool, "slack": {enc, hint}, "webhook": {url, secret_enc}}
+options["deliver"] = {"on": always | success | failure, "email": bool, "channel": bool, "slack": {enc, hint},
+                      "webhook": {url, secret_enc}}
+
+- channel: to the user's default messaging channel (WhatsApp, Telegram, ...; docs/CHANNELS.md).
 
 - email: to the user's own sign-in address only, through the mail Lumio itself sends (app/auth/mailer.py).
 - slack: a Slack incoming-webhook URL (stored encrypted), as one message.
@@ -92,6 +95,8 @@ async def deliver(deliver_opts: dict, user: Any, wf: dict, run: dict, *, transpo
             text, page = mailer.render(f"{wf['name']}: run {word}", lines, "Open the run", data["url"])
             ok = await mailer.send(to, f"Workflow {word}: {wf['name']}"[:150], text, page)
             out.append({"to": "email", "ok": bool(ok), "detail": "Sent to your email." if ok else "The email couldn't be sent.", "at": now})
+    if deliver_opts.get("channel"):
+        out.append(await _to_channel(user, wf, run, word, data["url"], now))
     slack = deliver_opts.get("slack") or {}
     if slack.get("enc"):
         url = decrypt(slack["enc"]) or ""
@@ -117,3 +122,23 @@ async def deliver(deliver_opts: dict, user: Any, wf: dict, run: dict, *, transpo
             ok, detail = False, type(exc).__name__
         out.append({"to": "webhook", "ok": ok, "detail": detail, "at": now})
     return out
+
+
+CHANNEL_DETAIL = {
+    "sent": "Sent to your default channel.",
+    "queued": "Held until you next message the channel (its reply window is closed).",
+    "off": "No default channel is set (Connectors → Messaging channels).",
+    "unlinked": "Your default channel isn't connected any more.",
+    "failed": "The channel message couldn't be sent.",
+}
+
+
+async def _to_channel(user: Any, wf: dict, run: dict, word: str, url: str, now: str) -> dict:
+    from app.channels.service import notify_user
+    from app.db import SessionLocal
+
+    text = f"**{wf['name']}** {word}.\n" + ((run.get("output") or run.get("error") or "")[:2800]) + f"\n\n{url}"
+    async with SessionLocal() as db:
+        result = await notify_user(db, user.id, text)
+        await db.commit()
+    return {"to": "channel", "ok": result in {"sent", "queued"}, "detail": CHANNEL_DETAIL.get(result, result), "at": now}

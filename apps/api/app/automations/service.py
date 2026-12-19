@@ -207,6 +207,8 @@ async def queue_event(db: AsyncSession, row: Automation, event_id: str, event_na
     job.meta["automation_id"] = row.id
     job.meta["event_id"] = event_id
     job.meta["requires_approval"] = bool(row.requires_approval)
+    if (row.trigger_type or "") in ("page", "inbox"):
+        job.meta["notify_default"] = True  # a watch tells the user through their default channel (docs/CHANNELS.md)
     db.add(job)
     db.add(jobs.event(job, "status", f"Queued event: {row.name}", {"status": "queued", "kind": "event"}))
     db.add(WebhookDelivery(automation_id=row.id, event_id=event_id, job_id=job.id))

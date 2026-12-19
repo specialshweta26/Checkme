@@ -376,7 +376,11 @@ async def _forget_run(job: AgentJob) -> None:
 
 
 async def _notify_channel(db, job: AgentJob, attachments: list | None = None) -> None:
-    """Jobs that came from WhatsApp send their answer, approval buttons or question back there."""
+    """Jobs that came from a messaging channel send their answer, approval buttons or question back there; watch
+    jobs (meta notify_default) send their result to the user's default channel (docs/CHANNELS.md)."""
+    if (job.meta or {}).get("notify_default") and not (job.meta or {}).get("channel"):
+        await _notify_default(db, job)
+        return
     if not (job.meta or {}).get("channel"):
         return
     try:
@@ -386,4 +390,21 @@ async def _notify_channel(db, job: AgentJob, attachments: list | None = None) ->
         await db.commit()  # the outbox, when the 24h window is closed
     except Exception as exc:  # noqa: BLE001 - the job itself already finished
         log.warning("channel notify for job %s failed: %s", job.id, type(exc).__name__)
+        await db.rollback()
+
+
+async def _notify_default(db, job: AgentJob) -> None:
+    if job.parent_id is not None or job.status not in {"done", "failed", "waiting_approval", "waiting_input"}:
+        return
+    try:
+        from app.channels.service import notify_user, watch_message
+
+        result = await notify_user(db, job.user_id, watch_message(job))
+        if result != "off":
+            meta = dict(job.meta or {})
+            meta["notified"] = result
+            job.meta = meta
+        await db.commit()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("default-channel notify for job %s failed: %s", job.id, type(exc).__name__)
         await db.rollback()

@@ -476,7 +476,8 @@ def decline(job: AgentJob, token: str) -> list[JobEvent]:
 
 
 def _is_handoff(card: dict) -> bool:
-    return card.get("kind") == "handoff" or (card.get("preview") or {}).get("kind") == "handoff"
+    preview = card.get("preview")
+    return card.get("kind") == "handoff" or (isinstance(preview, dict) and preview.get("kind") == "handoff")
 
 
 def resume_after_handoff(job: AgentJob, text: str) -> list[JobEvent]:
