@@ -582,7 +582,7 @@ async def test_whatsapp_stop_cancels_routed_agents_job(monkeypatch):
     async def routed(db, u, link):
         return agent, None
 
-    async def thread(db, u, a, g, fresh):
+    async def thread(db, u, a, g, fresh, channel="whatsapp"):
         return sess
 
     async def stop_chat_jobs(db, user_id, session_id, agent_id=None, since=None):

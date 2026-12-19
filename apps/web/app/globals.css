@@ -590,7 +590,7 @@ input[type="search"]::-webkit-search-cancel-button { cursor: pointer; }
   min-height: 0;
   position: relative;
 }
-.chat { height: 100%; min-height: 0; display: grid; grid-template-rows: auto 1fr auto; }
+.chat { height: 100%; min-height: 0; display: grid; grid-template-rows: auto auto 1fr auto; }
 .chat-head {
   display: flex;
   align-items: center;
@@ -3723,6 +3723,99 @@ body.app-dark .att-preview-scroll {
 .today-card time { white-space: nowrap; }
 .today-empty { margin: 28px 8px; }
 .agent-avatar.today-face { width: 34px; height: 34px; flex: none; }
+/* Chat: the conversation's goal bar under the header (docs/GOALS.md). */
+.chat-goal-slot { min-width: 0; }
+.cgoal {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 6px 20px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--text);
+}
+.cgoal-icon { flex: none; color: #fbbf24; }
+.cgoal-empty { padding: 2px 14px; border-bottom: 0; }
+.cgoal-set { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-size: 12.5px; }
+.cgoal-set:hover { background: var(--lift); color: var(--text); }
+.cgoal-set .cgoal-icon { color: var(--faint); }
+.cgoal-copy { flex: 1 1 220px; min-width: 0; display: grid; gap: 2px; }
+.cgoal-objective { border: 0; background: none; padding: 0; text-align: left; font: inherit; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: text; }
+.cgoal-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; color: var(--muted); font-size: 12px; }
+.cgoal-status { font-weight: 650; }
+.cgoal-active .cgoal-status { color: #4ade80; }
+.cgoal-budget_limited { background: var(--warn-soft, rgba(245, 193, 108, 0.12)); }
+.cgoal-budget_limited .cgoal-status { color: var(--warn-text, #f5c16c); }
+.cgoal-complete .cgoal-status { color: #93c5fd; }
+.cgoal-meter { display: inline-flex; align-items: center; gap: 6px; }
+.cgoal-track { width: 64px; height: 4px; border-radius: 99px; background: var(--lift); overflow: hidden; display: inline-block; }
+.cgoal-track span { display: block; height: 100%; background: #3b82f6; border-radius: 99px; }
+.cgoal-budget_limited .cgoal-track span { background: #f5c16c; }
+.cgoal-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40ch; }
+.cgoal-actions { display: flex; flex-wrap: wrap; gap: 4px; flex: none; }
+.cgoal-actions button { min-height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--text); font-size: 12.5px; font-weight: 600; }
+.cgoal-actions button:hover { background: var(--lift); }
+.cgoal-actions .cgoal-primary { background: #3b82f6; border-color: #3b82f6; color: #fff; }
+.cgoal-actions .cgoal-quiet { border-color: transparent; color: var(--muted); }
+.cgoal-form { align-items: flex-end; padding: 10px 20px; }
+.cgoal-field { display: grid; gap: 4px; flex: 1 1 260px; min-width: 0; font-size: 12px; color: var(--muted); }
+.cgoal-field input { padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: transparent; color: var(--text); font-size: 14px; }
+.cgoal-budget { flex: 0 1 140px; }
+.cgoal-hint { flex-basis: 100%; margin: 0; color: var(--faint); font-size: 12px; }
+.cgoal-error { flex-basis: 100%; margin: 0; color: #f0a8b0; font-size: 12px; }
+@media (max-width: 860px) {
+  .cgoal { padding: 6px 12px; }
+  .cgoal-form { padding: 10px 12px; }
+  .cgoal-budget { flex: 1 1 120px; }
+}
+/* Today: the wide row under the four columns (goals, briefing). */
+.today-wide { display: grid; gap: 14px; margin-top: 14px; }
+.today-wide .today-card { min-height: 0; max-height: none; }
+.today-mark.goal { color: #fbbf24; }
+.goals-hint { margin-left: auto; color: var(--faint); font-size: 12px; text-align: right; }
+.goals-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.goals-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 4px 4px 4px 8px;
+  border-radius: 12px;
+}
+.goals-list li:hover { background: var(--lift); }
+.goals-text { flex: 1; min-width: 0; font-size: 14px; color: var(--text); overflow-wrap: anywhere; }
+.goals-text small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.goals-text-btn { border: 0; background: none; padding: 6px 0; text-align: left; cursor: text; font: inherit; }
+.goals-edit { flex: 1; min-width: 0; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg, transparent); color: var(--text); }
+.goals-actions { display: flex; gap: 4px; flex: none; }
+.goals-actions button {
+  min-width: 36px;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.goals-actions button:hover { background: var(--lift); color: var(--text); }
+.goals-actions .goals-accept { background: #3b82f6; color: #fff; }
+.goals-actions .goals-accept:hover { background: #2563eb; color: #fff; }
+.goals-proposed { margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.goals-tag { flex: none; padding: 2px 8px; border-radius: 99px; background: var(--accent-soft, var(--lift)); color: var(--text); font-size: 11px; font-weight: 650; }
+.goals-add { display: flex; gap: 8px; margin: 8px 0; }
+.goals-add input { flex: 1; min-width: 0; padding: 9px 12px; border-radius: 12px; border: 1px solid var(--line); background: transparent; color: var(--text); }
+.goals-add button { padding: 0 16px; min-height: 40px; border: 0; border-radius: 12px; background: #3b82f6; color: #fff; font-weight: 600; }
+.goals-add button:disabled { opacity: 0.45; }
+.goals-full, .goals-empty { color: var(--muted); font-size: 12.5px; margin: 10px 8px; }
+@media (max-width: 860px) {
+  .goals-hint { display: none; }
+  .goals-list li { flex-wrap: wrap; }
+}
 .sr {
   position: absolute;
   width: 1px;
