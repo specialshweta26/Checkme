@@ -117,3 +117,21 @@ Once a day at the user's local morning (07:30 by default, in the user's timezone
 - **API:** `GET /api/goals/briefing` (latest briefing and settings), `PATCH /api/goals/briefing/settings
   {on?, time?, channel?}`, and `POST /api/goals/briefing/run` ("Brief me now": shown on Today, never sent).
 - **Today:** a Morning briefing card at the top of the row under the four columns, with Brief me now and settings.
+
+## 6. Goal reflect
+
+Once a week, or when the user clicks "Suggest changes" on Today, a small model proposes changes to the goal list
+(`app/goals/reflect.py`). **Nothing is applied until the user accepts it.**
+
+- **Evidence:** only the user's own chat messages and the titles of work they asked for over the last 14 days. No
+  mail or web content goes in, so outside text can't steer the proposals.
+- **Proposals:** at most four, minimal: `add` (a goal the user has clearly started), `done` (clearly achieved),
+  `retire` (clearly dropped) and `reword`. Each needs a reason pointing at the evidence. Malformed proposals, or ones
+  about unknown goals, are dropped.
+- **One click:** an `add` becomes a `proposed` goal (Accept or Dismiss, as for an agent's suggestion). `done`,
+  `retire` and `reword` are `reflect` notes in `loop_notes`, shown under Goals with Accept (applies the change) or
+  Dismiss. A new reflect replaces the open suggestions from the last one.
+- **Weekly:** it runs in the background loop's pass for users with active goals, once every 7 days
+  (`settings.reflected_at`, under a row lock), and counts against the daily background budget. "Suggest changes"
+  runs it at most every 10 minutes.
+- **API:** `GET /api/goals/proposals`, `POST /api/goals/proposals/{id}/accept | dismiss`, `POST /api/goals/reflect`.
