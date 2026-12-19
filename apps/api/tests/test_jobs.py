@@ -122,6 +122,7 @@ def test_job_query_adds_role_brief_on_first_run_only():
     job = _job(role="reviewer", prompt="Review a/b#4")
     q = job_query(job)
     assert "reviewer" in q and "never merge" in q and "review_pull_request" in q and "Review a/b#4" in q
+    assert "ask_user" in q and "report_incomplete" in q  # how a worker ends (app/agent/outcome.py)
     job.meta["history"] = [{"role": "user", "content": q}]
     job.meta["next_query"] = "continue"
     assert job_query(job) == "continue"

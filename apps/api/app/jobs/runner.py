@@ -70,6 +70,15 @@ ROLE_BRIEF = {
 }
 
 
+# How every background job ends (app/agent/outcome.py). Without it, a worker asked its question in plain text and
+# finished "done", so nothing waited for the answer.
+WORKER_CONTRACT = (
+    "How to end this job: finish with the result; or, if only the user can unblock it, call ask_user (the job pauses "
+    "and continues with their answer; never ask in plain text and end); or, if it can't be finished, call "
+    "report_incomplete with the root cause, what you tried and the next step."
+)
+
+
 def client_args(meta: dict) -> dict:
     """A job started from the desktop app runs as a desktop turn, so files, shell and the browser stay on that computer
     and never fall back to the cloud one. Older jobs and website jobs pass nothing (the website default)."""
@@ -92,7 +101,7 @@ def job_query(job: AgentJob) -> str:
     head = f"[Background job · {job.role} · depth {job.depth}] "
     if job.kind == "scheduled":
         head += "This is a scheduled run. "
-    return f"{head}{brief}\n\nTask:\n{query}"
+    return f"{head}{brief} {WORKER_CONTRACT}\n\nTask:\n{query}"
 
 
 class JobProgress:
