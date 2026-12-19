@@ -75,6 +75,33 @@ WhatsApp's older routes (`/api/channels/whatsapp/...`, webhooks included) are un
 | Channel | Status | Inbound | Setup |
 |---|---|---|---|
 | WhatsApp | Live | Twilio or Meta webhook | [WHATSAPP.md](WHATSAPP.md) |
+| Telegram | Code shipped; on when its settings are set | Bot API webhook | [Telegram](#telegram) |
+
+## Telegram
+
+One shared Checkme bot serves every user (`app/channels/telegram.py`).
+
+- **Setup.**
+  1. Create a bot with [@BotFather](https://t.me/BotFather) (`/newbot`) and copy its token.
+  2. On the API service, set:
+     - `TELEGRAM_BOT_TOKEN`: the token;
+     - `TELEGRAM_WEBHOOK_SECRET`: any random string of 1-256 characters (`A-Z a-z 0-9 _ -`);
+     - `TELEGRAM_BOT_USERNAME` (optional): looked up with `getMe` when it's empty.
+  3. Deploy. On startup the API calls `setWebhook` with `PUBLIC_WEB_URL/api/channels/telegram/webhook`, the secret
+     token, and only `message` and `callback_query` updates. It also sets the bot's command menu.
+- **Linking.** **Connect Telegram** gives a `t.me/<bot>?start=<CODE>` link. Pressing Start sends `/start CODE`,
+  which links the account. Typing `link CODE` also works.
+- **Security.**
+  - Every webhook call must carry `X-Telegram-Bot-Api-Secret-Token`, which is compared in constant time.
+  - Only private chats are accepted: groups, channels, edits and other bots are ignored.
+  - The address is the Telegram user id.
+- **Capabilities.**
+  - Inline-keyboard buttons for approvals and options. Pressing one also answers the callback, so the spinner
+    stops.
+  - Photos, documents and voice notes in both directions. Voice notes are transcribed. Bots can't download files
+    over 20 MB.
+  - "Typing…" shows while a message is being handled.
+  - Replies use Telegram's HTML mode. A part Telegram can't parse is re-sent as plain text.
 
 ## Adding a channel
 

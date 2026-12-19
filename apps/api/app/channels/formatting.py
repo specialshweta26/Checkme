@@ -87,3 +87,40 @@ def chunk(text: str, limit: int = LIMIT) -> list[str]:
         parts.append(piece)
     n = len(parts)
     return [f"{p}\n({i}/{n})" for i, p in enumerate(parts, 1)] if n > 1 else parts
+
+
+_HTML_ESC = {"&": "&amp;", "<": "&lt;", ">": "&gt;"}
+
+
+def _esc(text: str) -> str:
+    return "".join(_HTML_ESC.get(ch, ch) for ch in text)
+
+
+def to_telegram_html(md: str) -> str:
+    """Markdown -> the HTML subset Telegram renders (<b>, <i>, <s>, <code>, <pre>, <a>). Everything else is escaped,
+    so a stray "<" in the agent's text can never break the message."""
+    text = (md or "").replace("\r\n", "\n")
+    keep: list[str] = []
+
+    def stash(value: str) -> str:
+        keep.append(value)
+        return f"\x00{len(keep) - 1}\x00"
+
+    text = _FENCE.sub(lambda m: stash("<pre>" + _esc(m.group(1).strip("\n")) + "</pre>"), text)
+    text = _INLINE.sub(lambda m: stash("<code>" + _esc(m.group(1)) + "</code>"), text)
+
+    def link(m: re.Match) -> str:
+        label, url = m.group(1).strip(), m.group(2)
+        return f'<a href="{_esc(url)}">{_esc(label or url)}</a>'
+
+    text = _LINK.sub(lambda m: stash(link(m)), text)
+    text = _esc(text)
+    text = _RULE.sub("", text)
+    text = _HEADING.sub(lambda m: f"<b>{m.group(1).strip().strip('*_')}</b>", text)
+    text = _BOLD.sub(lambda m: f"<b>{m.group(2)}</b>", text)
+    text = _BULLET.sub(lambda m: f"{m.group(1)}• ", text)
+    text = _ITALIC_STAR.sub(lambda m: f"<i>{m.group(1)}</i>", text)
+    text = _STRIKE.sub(lambda m: f"<s>{m.group(1)}</s>", text)
+    text = re.sub(r"\x00(\d+)\x00", lambda m: keep[int(m.group(1))], text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
