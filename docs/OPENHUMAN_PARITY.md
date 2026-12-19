@@ -223,6 +223,17 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
      an `incomplete` report.
 3. **History compression** for long channel threads: a rolling summary every K turns.
 
+### Built (4.1 triage)
+- `app/agent/triage.py` holds all of it; channels and the job runner only call `triage()` and `brief_task()`.
+- WhatsApp: a new message (not an answer or follow-up to a running job, not "continue", no files) is triaged before a
+  job starts. `reply` is sent at once and no job starts; `ignore` (emoji-only, or a model "ignore") stores the message
+  and says nothing; `brief` starts the job with the brief first and the original words below it.
+- Automation events (webhook, mail, meeting): triaged on the job's first run, so webhook responses stay fast and
+  duplicate deliveries never cost a model call. `ignore` finishes the job as "Skipped: reason"; `reply` finishes it with
+  the note; `brief` replaces the task, with the untrusted payload kept below it. The run keeps its approval rules.
+- Any failure (no model, timeout, unreadable output) runs the deep agent on the raw text as before. `INBOUND_TRIAGE=false`
+  turns it off.
+
 ## 5. Messaging channels
 
 ### What OpenHuman does
@@ -288,7 +299,9 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 | 2a Compression | Live (tested 19 Dec on 5885fd2) | [#335](https://github.com/specialshweta26/Checkme/pull/335) |
 | 2b First-turn scout | Live (tested 19 Dec on 5885fd2) | [#338](https://github.com/specialshweta26/Checkme/pull/338) |
 | 3 Workflows | Planned | |
-| 1, 4, 5 | Planned | |
+| 4.1 Triage (channels, webhooks, mail and meeting triggers) | Built | [#342](https://github.com/specialshweta26/Checkme/pull/342) |
+| 4.2 Worker contract, 4.3 thread summary | Planned | |
+| 1, 5 | Planned | |
 | 6 Images (OpenAI, BYOK + platform) | Deployed. Live test, 19 Dec (retested): still "model does not exist" for every image model on the keys Lumio uses; account-side, not code | PRs 336, 349, 356, 360 |
 | 6 Video | No provider chosen | |
 | 7 Meeting bot (self-hosted, E2B) | Deployed. Live test, 19 Dec (after the E2B top-up): the sandbox starts, the bot installs, opens the link and reports back (starting → joining → failed on a fake Meet code). Capturing captions in a real call is not yet verified | PRs 343, 349 |
