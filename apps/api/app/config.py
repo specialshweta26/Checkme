@@ -365,6 +365,11 @@ class Settings(BaseSettings):
     teams_app_password: str = ""
     teams_tenant_id: str = ""
 
+    # Signal: only through a signal-cli-rest-api the operator hosts and registers (normal or native mode).
+    signal_api_url: str = ""
+    signal_number: str = ""  # the registered number, E.164
+    signal_api_token: str = ""  # optional bearer token for an API behind an authenticating proxy
+
     # Routing knobs, tuned by the routing eval.
     route_margin: float = 0.08
     max_tool_schemas: int = 12

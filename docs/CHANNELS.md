@@ -80,6 +80,10 @@ WhatsApp's older routes (`/api/channels/whatsapp/...`, webhooks included) are un
 | Discord | Code shipped; on when its settings are set | HTTP interactions (slash commands, buttons) | [Discord](#discord) |
 | Email | Code shipped; on when its settings are set | IMAP IDLE worker + SMTP | [Email](#email) |
 | Microsoft Teams | Code shipped; on when its settings are set | Bot Framework messaging endpoint | [Microsoft Teams](#microsoft-teams) |
+| Signal | Code shipped; only where you host signal-cli-rest-api | Receive-polling worker | [Signal](#signal) |
+
+"Code shipped" means the adapter and its tests are in place. A channel turns on only after its bot or app is
+created and its settings are added on Render. Until then, its card on the Connectors page says "not set up".
 
 ## Telegram
 
@@ -222,6 +226,27 @@ The Checkme bot works in a personal (1:1) Teams chat, over the Bot Framework (`a
 - **Linking.** **Connect Microsoft Teams** opens a chat with the bot. Send it `link CODE`.
 - **Capabilities.** Markdown replies, "typing…", and Adaptive Card buttons for approvals (positive or destructive)
   and options. Files the agent attaches are sent as links.
+
+## Signal
+
+Signal has no official bot API, so Checkme talks to a
+[signal-cli-rest-api](https://github.com/bbernhard/signal-cli-rest-api) that you host and register to a number
+yourself (`app/channels/signal.py`). Checkme never registers or runs Signal itself.
+
+- **Setup.**
+  1. Run signal-cli-rest-api in `normal` or `native` mode. `json-rpc` mode has no receive endpoint.
+  2. Register or link a number in it.
+  3. Set `SIGNAL_API_URL`, for example `http://signal-api:8080` on a private network, and `SIGNAL_NUMBER`.
+     `SIGNAL_API_TOKEN` is optional: it's sent as a bearer token for an API behind an authenticating proxy. Don't
+     expose the API to the internet without one.
+- **Worker.** In the worker process it polls `GET /v1/receive/<number>` and handles direct messages only. Group
+  messages, receipts, typing events and sync messages are ignored. Errors back off exponentially.
+- **Address.** The sender's E.164 number, or their Signal UUID when they hide their number.
+- **Linking.** Send `link CODE` to the Checkme number. The card links to `signal.me`.
+- **Messages.**
+  - Replies use Signal's styled text (bold, italic, strikethrough, monospace).
+  - Approvals are "Reply YES or NO".
+  - Voice notes and files you send are read. Files the agent attaches are sent as links.
 
 ## Adding a channel
 
