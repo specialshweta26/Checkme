@@ -5,6 +5,7 @@ import { AppShell } from "../components/AppShell";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { chatHref, getMe, relativeTime, rememberScope, type Me } from "../lib";
 import { AgentSelect } from "../components/Select";
+import { GoalsPanel } from "./GoalsPanel";
 
 type AgentOption = { id: string; name: string; title?: string; color?: string; avatar?: string };
 
@@ -164,6 +165,9 @@ export default function TodayPage() {
             empty="No routines are set."
             items={board.coming_up}
           />
+        </div>
+        <div className="today-wide">
+          <GoalsPanel />
         </div>
       </div>
     </AppShell>

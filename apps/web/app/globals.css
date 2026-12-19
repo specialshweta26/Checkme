@@ -3723,6 +3723,53 @@ body.app-dark .att-preview-scroll {
 .today-card time { white-space: nowrap; }
 .today-empty { margin: 28px 8px; }
 .agent-avatar.today-face { width: 34px; height: 34px; flex: none; }
+/* Today: the wide row under the four columns (goals, briefing). */
+.today-wide { display: grid; gap: 14px; margin-top: 14px; }
+.today-wide .today-card { min-height: 0; max-height: none; }
+.today-mark.goal { color: #fbbf24; }
+.goals-hint { margin-left: auto; color: var(--faint); font-size: 12px; text-align: right; }
+.goals-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.goals-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 4px 4px 4px 8px;
+  border-radius: 12px;
+}
+.goals-list li:hover { background: var(--lift); }
+.goals-text { flex: 1; min-width: 0; font-size: 14px; color: var(--text); overflow-wrap: anywhere; }
+.goals-text small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.goals-text-btn { border: 0; background: none; padding: 6px 0; text-align: left; cursor: text; font: inherit; }
+.goals-edit { flex: 1; min-width: 0; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg, transparent); color: var(--text); }
+.goals-actions { display: flex; gap: 4px; flex: none; }
+.goals-actions button {
+  min-width: 36px;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.goals-actions button:hover { background: var(--lift); color: var(--text); }
+.goals-actions .goals-accept { background: #3b82f6; color: #fff; }
+.goals-actions .goals-accept:hover { background: #2563eb; color: #fff; }
+.goals-proposed { margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.goals-tag { flex: none; padding: 2px 8px; border-radius: 99px; background: var(--accent-soft, var(--lift)); color: var(--text); font-size: 11px; font-weight: 650; }
+.goals-add { display: flex; gap: 8px; margin: 8px 0; }
+.goals-add input { flex: 1; min-width: 0; padding: 9px 12px; border-radius: 12px; border: 1px solid var(--line); background: transparent; color: var(--text); }
+.goals-add button { padding: 0 16px; min-height: 40px; border: 0; border-radius: 12px; background: #3b82f6; color: #fff; font-weight: 600; }
+.goals-add button:disabled { opacity: 0.45; }
+.goals-full, .goals-empty { color: var(--muted); font-size: 12.5px; margin: 10px 8px; }
+@media (max-width: 860px) {
+  .goals-hint { display: none; }
+  .goals-list li { flex-wrap: wrap; }
+}
 .sr {
   position: absolute;
   width: 1px;

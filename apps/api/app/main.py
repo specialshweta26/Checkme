@@ -283,6 +283,9 @@ from app.org_knowledge.routes import router as knowledge_router  # noqa: E402
 
 app.include_router(knowledge_router, prefix="/api")
 app.include_router(memory_providers_router, prefix="/api")
+from app.goals.routes import router as goals_router  # noqa: E402
+
+app.include_router(goals_router, prefix="/api")
 
 
 @app.get("/health")

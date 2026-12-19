@@ -3735,6 +3735,9 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
     from app.org_knowledge import tool as knowledge_tool
 
     tools.extend(knowledge_tool.tools(ctx))
+    from app.goals import tools as goal_tools  # long-term goals (docs/GOALS.md)
+
+    tools.extend(goal_tools.tools(ctx))
     tools.extend(
         [
         StructuredTool.from_function(
@@ -5621,6 +5624,11 @@ async def _run_deep_agent(
     # Fixed rules stay in the system prompt (cached by the provider across turns); time, memory, skills, connectors
     # and hints for this turn go in a context message beside the user's message (app/agent/turn_context.py).
     prompt, ctx.turn_context = split_prompt(prompt)
+    from app.goals import tools as goal_tools
+
+    goals_note = await goal_tools.turn_block(ctx)
+    if goals_note:
+        ctx.turn_context = (ctx.turn_context + "\n\n" + goals_note).strip()
     from app.agent import action_memory
 
     remembered = await action_memory.recall(ctx, query) if not teammate_depth else []
