@@ -3723,6 +3723,30 @@ body.app-dark .att-preview-scroll {
 .today-card time { white-space: nowrap; }
 .today-empty { margin: 28px 8px; }
 .agent-avatar.today-face { width: 34px; height: 34px; flex: none; }
+/* Today: the morning briefing (docs/GOALS.md "Morning briefing"). */
+.today-mark.brief { color: #fbbf24; }
+.brief-when { color: var(--muted); font-size: 12px; }
+.brief-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.brief-actions button { min-height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: var(--text); font-size: 12.5px; font-weight: 600; }
+.brief-actions button:hover { background: var(--lift); }
+.brief-actions .brief-gear { width: 36px; padding: 0; display: grid; place-items: center; color: var(--muted); }
+.brief-settings { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin: 0 4px 10px; padding: 10px 12px; border-radius: 12px; background: var(--lift); font-size: 13px; color: var(--text); }
+.brief-check, .brief-time { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; flex-wrap: wrap; }
+.brief-check input { width: 18px; height: 18px; }
+.brief-time input { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); }
+.brief-settings small { color: var(--muted); font-size: 12px; }
+.brief-empty { margin: 12px 8px; }
+.brief-quiet { margin: 8px; font-size: 15px; color: var(--text); }
+.brief-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px 18px; padding: 0 4px 8px; }
+.brief-bucket h3 { margin: 4px 0 6px; font-size: 12px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.brief-bucket ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.brief-bucket li a, .brief-bucket li span { display: block; padding: 6px 8px; border-radius: 8px; color: var(--text); font-size: 13.5px; overflow-wrap: anywhere; }
+.brief-bucket li a:hover { background: var(--lift); }
+.brief-bucket.actions h3 { color: var(--warn-text, #f5c16c); }
+@media (max-width: 860px) {
+  .brief-card header { flex-wrap: wrap; }
+  .brief-actions { margin-left: 0; width: 100%; justify-content: space-between; }
+}
 /* Today: the background check panel (docs/GOALS.md "Background loop"). */
 .today-mark.loop { color: #93c5fd; }
 .loop-when { color: var(--muted); font-size: 12px; }

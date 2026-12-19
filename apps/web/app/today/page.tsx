@@ -7,6 +7,7 @@ import { chatHref, getMe, relativeTime, rememberScope, type Me } from "../lib";
 import { AgentSelect } from "../components/Select";
 import { GoalsPanel } from "./GoalsPanel";
 import { LoopPanel } from "./LoopPanel";
+import { BriefingPanel } from "./BriefingPanel";
 
 type AgentOption = { id: string; name: string; title?: string; color?: string; avatar?: string };
 
@@ -169,6 +170,7 @@ export default function TodayPage() {
           />
         </div>
         <div className="today-wide">
+          <BriefingPanel />
           <GoalsPanel onActive={setGoalCount} />
           <LoopPanel hasGoals={goalCount > 0} />
         </div>
