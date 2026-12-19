@@ -378,10 +378,10 @@ All six phases are done and live-tested (PRs 321-330). OpenHuman parity (`docs/O
 
 | Parity phase | Status |
 | --- | --- |
-| 1. Resumable runs (restart recovery, park on approval, schedule lock) | In progress |
-| 2. Code, transform, dedup, sub-workflow and merge steps | In progress |
-| 3. Proposal card from chat | In progress |
-| 4. Canvas in the editor | In progress |
+| 1. Resumable runs (restart recovery, park on approval, schedule lock) | Live (tested 19 Dec) |
+| 2. Code, transform, dedup, sub-workflow and merge steps | Live (tested 19 Dec) |
+| 3. Proposal card from chat | Live (tested 19 Dec) |
+| 4. Canvas in the editor | Live (tested 19 Dec) |
 | 5. Composio app-event triggers | Not planned for now |
 
 1. **Done (PR 321), live-tested: workflows, phase 1.**

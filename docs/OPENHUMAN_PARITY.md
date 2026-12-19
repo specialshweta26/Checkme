@@ -324,7 +324,7 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 | Parity doc | Merged | [#334](https://github.com/specialshweta26/Checkme/pull/334) |
 | 2a Compression | Live (tested 19 Dec on 5885fd2) | [#335](https://github.com/specialshweta26/Checkme/pull/335) |
 | 2b First-turn scout | Live (tested 19 Dec on 5885fd2) | [#338](https://github.com/specialshweta26/Checkme/pull/338) |
-| 3 Workflows | Planned | |
+| 3 Workflows (resume, blocks, proposal card, canvas) | Live (tested 19 Dec on bdf1663). Composio triggers dropped | [#339](https://github.com/specialshweta26/Checkme/pull/339), [#344](https://github.com/specialshweta26/Checkme/pull/344), [#350](https://github.com/specialshweta26/Checkme/pull/350), [#355](https://github.com/specialshweta26/Checkme/pull/355) |
 | 4.1 Triage (channels, webhooks, mail and meeting triggers) | Built | [#342](https://github.com/specialshweta26/Checkme/pull/342) |
 | 4.2 Worker contract and no-progress breaker | Built | [#352](https://github.com/specialshweta26/Checkme/pull/352) |
 | 4.3 Rolling summary for long channel threads | Built | [#353](https://github.com/specialshweta26/Checkme/pull/353) |
@@ -351,3 +351,18 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 **Not covered:**
 - A condensed (over 5,000 characters) bundle on production.
 - Reading a lossy original back with `inspect_result`. Both are covered by the unit tests.
+
+## Live test: group 3 (19 December 2026, production `bdf1663`)
+
+- **Proposal card:** asking Chief in a new chat to set up a workflow saved a draft that was off, with a "Save & enable"
+  card. The editor showed the "proposed in chat" banner. **Save & enable** called `workflow_enable` and turned it on.
+  Chief then offered to undo my hand edits to the draft; I didn't confirm that.
+- **Steps without an agent:** a Code step (Python in the sandbox, 65-137 ms) followed by Skip seen items keyed by
+  `name`: the first run had "3 new, 0 seen before" and the second "0 new, 3 seen before".
+- **Resumable runs:** an agent step that sends an email (to a reserved example.com address) paused the run as
+  "Paused for approval". Declining it on the Approvals page woke the run, which finished as Done; nothing was sent.
+  The step's summary said "Gmail needs reconnecting" rather than "declined"; that wording comes from the agent, not
+  the workflow engine.
+- **Canvas:** nodes showed Done in green after a run. A dragged node kept its place after Save and a reload. Checked at
+  1366, 768 and 375 px with no page-level horizontal scroll. Phones start on List, and the canvas scrolls inside its
+  box.
