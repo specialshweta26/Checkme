@@ -209,3 +209,27 @@ async def discord_interactions(request: Request, background: BackgroundTasks, db
     answer = dc.acknowledge(interaction)
     await _accept(db, background, dc.parse_inbound(interaction), "discord")
     return answer
+
+
+# ---------------------------------------------------------------- Microsoft Teams
+
+
+@router.post("/teams/messages")
+async def teams_messages(request: Request, background: BackgroundTasks, db: AsyncSession = Depends(get_db)):
+    import asyncio
+
+    from app.channels.teams import CHANNEL as tm
+
+    if not tm.enabled():
+        raise HTTPException(404, "Teams is not configured")
+    _, activity = await _json_body(request)
+    ok = await asyncio.to_thread(tm.verify, request.headers.get("authorization"), str(activity.get("serviceUrl") or ""))
+    if not ok:
+        raise HTTPException(401, "Unauthorized")
+
+    async def before(msg):
+        if msg.kind == "text":
+            await tm.typing(msg.address)
+
+    accepted = await _accept(db, background, tm.parse_inbound(activity), "teams", before)
+    return {"ok": True, "accepted": accepted}

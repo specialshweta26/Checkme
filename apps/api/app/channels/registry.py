@@ -121,6 +121,7 @@ def _load() -> None:
     from app.channels import slack  # noqa: F401
     from app.channels import discord  # noqa: F401
     from app.channels import mail  # noqa: F401
+    from app.channels import teams  # noqa: F401
 
 
 async def startup() -> None:

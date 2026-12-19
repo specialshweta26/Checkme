@@ -359,6 +359,12 @@ class Settings(BaseSettings):
     channel_email_require_auth: bool = True
     channel_email_poll_s: int = 60  # only when the server has no IMAP IDLE
 
+    # Microsoft Teams: an Azure Bot registration (Bot Framework). Messaging endpoint:
+    # PUBLIC_WEB_URL/api/channels/teams/messages. TEAMS_TENANT_ID: single-tenant bots, and only that tenant may write.
+    teams_app_id: str = ""
+    teams_app_password: str = ""
+    teams_tenant_id: str = ""
+
     # Routing knobs, tuned by the routing eval.
     route_margin: float = 0.08
     max_tool_schemas: int = 12

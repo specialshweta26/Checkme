@@ -79,6 +79,7 @@ WhatsApp's older routes (`/api/channels/whatsapp/...`, webhooks included) are un
 | Slack | Code shipped; on when its settings are set | Events API + interactivity | [Slack](#slack) |
 | Discord | Code shipped; on when its settings are set | HTTP interactions (slash commands, buttons) | [Discord](#discord) |
 | Email | Code shipped; on when its settings are set | IMAP IDLE worker + SMTP | [Email](#email) |
+| Microsoft Teams | Code shipped; on when its settings are set | Bot Framework messaging endpoint | [Microsoft Teams](#microsoft-teams) |
 
 ## Telegram
 
@@ -199,6 +200,28 @@ People email a dedicated Checkme mailbox from their own address (`app/channels/m
   - Quoted text and signatures are cut off before the agent reads a message.
   - The first attachment is read. Files the agent attaches are sent as links.
   - Approvals are "Reply YES or NO".
+
+## Microsoft Teams
+
+The Checkme bot works in a personal (1:1) Teams chat, over the Bot Framework (`app/channels/teams.py`).
+
+- **Setup.**
+  1. In Azure, create an **Azure Bot** (the F0 tier is free) and choose single- or multi-tenant.
+  2. Set its messaging endpoint to `PUBLIC_WEB_URL/api/channels/teams/messages`, and turn on the Microsoft Teams
+     channel.
+  3. Set `TEAMS_APP_ID` and `TEAMS_APP_PASSWORD` (a client secret). For a single-tenant bot, also set
+     `TEAMS_TENANT_ID`: then only that tenant can write.
+  4. Package a Teams app manifest with the bot id, then upload it to Teams or publish it to your organization.
+- **Security.**
+  - Every request's bearer JWT is verified (RS256) against Microsoft's published keys. The issuer must be
+    `https://api.botframework.com`, the audience must be `TEAMS_APP_ID`, and the token's `serviceUrl` claim must
+    match the activity's.
+  - Only personal chats are accepted: no team channels, group chats or other bots.
+  - Before a bot token is sent anywhere, the `serviceUrl` must be an https Microsoft host from an allowlist.
+- **Address.** `<serviceUrl>|<conversation id>` of the user's 1:1 chat with the bot.
+- **Linking.** **Connect Microsoft Teams** opens a chat with the bot. Send it `link CODE`.
+- **Capabilities.** Markdown replies, "typing…", and Adaptive Card buttons for approvals (positive or destructive)
+  and options. Files the agent attaches are sent as links.
 
 ## Adding a channel
 
