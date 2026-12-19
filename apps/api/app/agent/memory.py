@@ -776,6 +776,16 @@ async def load_memory(db: AsyncSession, user: User, query: str, agent=None, task
             assembled = (assembled + "\n\n" + extra_memory).strip()
     except Exception:  # noqa: BLE001 - the new stores must not blank the memory already loaded
         log.info("memory engine recall failed", exc_info=True)
+    try:
+        from app.org_knowledge import agent_memory
+
+        # An agent whose memory provider is Memoryx also reads it (docs/ORG_KNOWLEDGE.md "Memory provider"); slow or
+        # down means Lumio's memory alone.
+        kb = await agent_memory.provider_for(db, user, owner.id)
+        if kb is not None:
+            assembled = agent_memory.merge(assembled, await agent_memory.recall(db, user, owner.id, query, kb=kb), kb.name)
+    except Exception:  # noqa: BLE001
+        log.info("memoryx recall failed", exc_info=True)
     return assembled
 
 
@@ -1058,6 +1068,12 @@ async def remember_fact(ctx, text: str, label: str = "", shared: bool = False) -
     # Memory belongs to the user: every one of their agents reads what any of them saves. `shared` is kept for old
     # callers; only the per-agent "coding" notes stay with this agent.
     owner = ctx.agent
+    try:
+        from app.org_knowledge import agent_memory
+
+        await agent_memory.save(ctx.db, ctx.user, getattr(owner, "id", None), body)
+    except Exception:  # noqa: BLE001 - Lumio's own copy below is what counts
+        log.info("memoryx save skipped", exc_info=True)
     if tag in CORE_LABELS:
         existing = await read_core(ctx.db, ctx.user, tag, agent=owner)
         merged, changed = await merge_block(tag, existing, body)
@@ -1231,6 +1247,13 @@ async def forget_memory(ctx, memory_id: str = "", label: str = "", text: str = "
     if not removed:
         return {"error": "Nothing matched to forget. Pass memory_id, label, or text."}
     await ctx.db.commit()
+    if snippet:
+        try:
+            from app.org_knowledge import agent_memory
+
+            await agent_memory.forget(ctx.db, ctx.user, getattr(owner, "id", None), snippet)
+        except Exception:  # noqa: BLE001
+            log.info("memoryx forget skipped", exc_info=True)
     return {"ok": True, "removed": removed}
 
 

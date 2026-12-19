@@ -150,6 +150,12 @@ async def add_fact(body: NoteIn, user: User = Depends(current_user), db: AsyncSe
     row = await remember(db, user.id, "archival", " ".join(body.text.split()), trust="user_said")
     if row is None:
         raise HTTPException(400, "Could not save")
+    try:
+        from app.org_knowledge import agent_memory
+
+        await agent_memory.save(db, user, None, row.text)
+    except Exception:  # noqa: BLE001 - saved in Lumio; the Memoryx copy is best effort
+        pass
     return {"ok": True, "fact": _fact(row)}
 
 
@@ -229,6 +235,12 @@ async def delete_fact(fact_id: int, user: User = Depends(current_user), db: Asyn
     await db.execute(MemoryChange.__table__.delete().where(MemoryChange.user_id == user.id, MemoryChange.target == f"fact:{row.id}"))
     await record(db, user.id, "forget", f"fact:{row.id}", "", "", "you deleted a fact")
     await db.commit()
+    try:
+        from app.org_knowledge import agent_memory
+
+        await agent_memory.forget(db, user, None, row.text or "")
+    except Exception:  # noqa: BLE001 - deleted in Lumio; the Memoryx copy is best effort
+        pass
     return {"ok": True}
 
 

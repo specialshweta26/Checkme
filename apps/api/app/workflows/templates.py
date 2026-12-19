@@ -141,7 +141,7 @@ TEMPLATES: list[dict] = [
         "needs": ["your handbook in memory or a connected drive"],
         "sample_input": "How many days of parental leave do I get, and do I need to tell my manager in advance?",
         "steps": [
-            {"name": "Answer", "role": "HR policy assistant.", "instruction": "Answer the question in the input from the company's own policies (memory, connected drive or files). Quote the section you relied on. If the policies don't cover it or it's a personal case (pay, health, a complaint), say so and point to HR. Never guess."},
+            {"name": "Answer", "role": "HR policy assistant.", "instruction": "Answer the question in the input from the company's own policies: search them with org_knowledge first when a knowledge base is linked, otherwise use memory, a connected drive or files. Quote the section you relied on and cite its file path and page. If the policies don't cover it or it's a personal case (pay, health, a complaint), say so and point to HR. Never guess."},
         ],
     },
     # ------------------------------------------------------------------ Operations
@@ -245,7 +245,7 @@ TEMPLATES: list[dict] = [
         "needs": ["your help center (public URL, connected drive or memory)"],
         "sample_input": '{"subject": "How do I export my data?", "body": "I need a CSV of all orders from last year.", "help_center": "https://support.example.com"}',
         "steps": [
-            {"name": "Find articles", "role": "Support knowledge specialist.", "instruction": "Find the help-center articles or saved knowledge that answer the ticket in the input. List each with its link and the exact passage that applies. Say if nothing covers it."},
+            {"name": "Find articles", "role": "Support knowledge specialist.", "instruction": "Find the help-center articles or saved knowledge that answer the ticket in the input: search org_knowledge first when a knowledge base is linked. List each with its link or file path and the exact passage that applies. Say if nothing covers it."},
             {"name": "Draft reply", "role": "Friendly support agent.", "instruction": "Draft a reply to the customer using only the passages found: clear steps, links to the articles, under 150 words. If the knowledge base doesn't cover it, draft a holding reply and say a specialist will follow up."},
             {"name": "Check", "role": "Support QA reviewer.", "instruction": "Check the draft against the passages: is every claim supported, is the tone right, is anything promised that we can't do? Return the final reply, then a one-line QA note. " + _NO_SEND},
         ],

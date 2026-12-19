@@ -29,6 +29,42 @@ export type CalendarEvent = {
   end_iso?: string | null;
 };
 export type CalendarSource = { name: string; ok: boolean; count?: number; error?: string };
+export type Bot = {
+  state: "scheduled" | "starting" | "joining" | "waiting_admission" | "in_call" | "ended" | "failed" | "stopped" | string;
+  platform: string;
+  platform_name: string;
+  join_url: string;
+  at: string | null;
+  note: string;
+  started_at: string | null;
+  ended_at: string | null;
+  minutes?: number;
+};
+export const BOT_LIVE = ["starting", "joining", "waiting_admission", "in_call"];
+export function botLabel(b: Bot | null | undefined): string {
+  if (!b) return "";
+  const where = b.platform_name || "the call";
+  switch (b.state) {
+    case "scheduled":
+      return `Bot will join ${where} when it starts`;
+    case "starting":
+      return "Bot is starting (about a minute)";
+    case "joining":
+      return `Bot is joining ${where}`;
+    case "waiting_admission":
+      return `Bot is waiting to be let in: admit “Lumio notetaker” in ${where}`;
+    case "in_call":
+      return `Bot is in ${where}, taking notes`;
+    case "ended":
+      return "Bot left the call";
+    case "stopped":
+      return "Bot stopped";
+    case "failed":
+      return "Bot couldn't join";
+    default:
+      return "";
+  }
+}
 export type MeetingRow = {
   id: string;
   title: string;
@@ -41,6 +77,7 @@ export type MeetingRow = {
   created_at: string | null;
   has_notes: boolean;
   summary: string;
+  bot?: Bot | null;
 };
 export type Meeting = MeetingRow & { brief: string; transcript: Segment[]; questions: Asked[]; notes: Notes; notes_error?: string };
 
@@ -57,7 +94,10 @@ async function call<T>(path: string, method = "GET", body?: unknown, fallback = 
   return data as T;
 }
 
-export const meetingsStatus = () => call<{ enabled: boolean }>("/status").catch(() => ({ enabled: false }));
+export const meetingsStatus = () => call<{ enabled: boolean; bot?: boolean }>("/status").catch(() => ({ enabled: false, bot: false }));
+export const sendBot = (body: { join_url: string; consent: boolean; title?: string; meeting_id?: string; at?: string }) =>
+  call<Meeting>("/bot", "POST", body, "Couldn't send the bot");
+export const stopBot = (id: string) => call<Meeting>(`/${encodeURIComponent(id)}/bot/stop`, "POST", undefined, "Couldn't stop the bot");
 export const listMeetings = () => call<{ meetings: MeetingRow[] }>("");
 export const getMeeting = (id: string) => call<Meeting>(`/${encodeURIComponent(id)}`, "GET", undefined, "Couldn't load the meeting");
 export const upcomingMeetings = () => call<{ events: CalendarEvent[]; calendar_connected: boolean; sources?: CalendarSource[] }>("/upcoming");

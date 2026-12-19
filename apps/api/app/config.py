@@ -261,6 +261,7 @@ class Settings(BaseSettings):
     role_gate: bool = True  # specialists point out-of-role requests to the right agent (agents/role_gate.py)
     fact_check: bool = True  # figures in a reply from connector data must match it (agent/fact_check.py)
     mcp_tool_timeout_s: int = 600  # how long a connected MCP tool may take (slow dashboards and reports)
+    first_turn_scout: bool = True  # gather account context before a new chat's first reply (app/agent/scout.py)
     tool_compression: bool = True  # compress tool output by content type before the model reads it (app/agent/compress)
     trim_old_pages: bool = True  # send only the latest page result in full to the model (long browser runs stay fast)
     # Operator-style browsing by sight (app/agent/vision_browser.py): on by default; the model defaults to OPENAI_MODEL.
@@ -339,7 +340,11 @@ class Settings(BaseSettings):
     agent_finish_check: bool = True
     # Image generation (docs/MEDIA.md): the OpenAI Images model, and the price above which a call asks the user first.
     image_model: str = "gpt-image-1"
-    media_approval_usd: float = 0.10  # compare a finished turn with the request (one small-model call, two if work is left)
+    media_approval_usd: float = 0.10
+    # Meeting bot (docs/MEETINGS.md "Bot"): runs in its own E2B sandbox; the longest it stays, and how long it waits to
+    # be let in.
+    meeting_bot_max_minutes: int = 120
+    meeting_bot_admit_wait_s: int = 600  # compare a finished turn with the request (one small-model call, two if work is left)
 
     @model_validator(mode="after")
     def fill_oauth_from_environ(self):
