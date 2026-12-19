@@ -35,6 +35,8 @@ A conversation can hold one goal: an objective, a status, and an optional token 
 - **Budget hold:** when an active goal's use reaches its budget, it becomes `budget_limited`. The next message gets a
   short fixed reply (no model call, route `goal_budget`) asking the user to raise the budget, pause or finish the goal.
   Raising the budget above what's used makes it active again.
+  Use counts every input token, cached ones included, so one chat turn with tools is often 50,000 to 100,000
+  tokens (seen on production, 19 Dec 2026).
 - **API:** `GET | PUT | PATCH | DELETE /api/goals/thread/{session_id}`. PUT sets or replaces the objective (and,
   optionally, the budget). PATCH changes the status (`active | paused | complete`) or the budget. Only the
   conversation's owner can see or change it.

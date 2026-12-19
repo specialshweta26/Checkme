@@ -25,6 +25,7 @@ import { AgentRoutinesPanel, PanelContext, type PanelKind } from "./Routines";
 import { AgentAboutPanel } from "./AgentAbout";
 import { IconArtifact, IconData, IconGauge, IconKnow, IconQuality, IconRoutines, IconRuns, IconWorkflows, IconApi, IconModel, IconSkills, IconVault } from "./ProfileIcons";
 import { BrandMark } from "./BrandMark";
+import { BoardIcon } from "./TaskBoard";
 import { AgentAvatar } from "./AgentAvatar";
 
 type Nav = "meetings" | "teams" | "billing" | "admin" | "today" | "chat" | "inbox" | "tasks" | "connectors" | "runs" | "memory" | "usage" | "account" | "profile" | "artifacts" | "vault" | "models" | "skills" | "routines" | "workflows" | "apis" | "knowledge" | "quality" | "approvals";
@@ -250,6 +251,7 @@ export function AppShell({
   onToggleComputer,
   computerOpen,
   computerLive,
+  board,
   children,
 }: {
   me?: Me | null;
@@ -274,6 +276,8 @@ export function AppShell({
   onToggleComputer?: () => void;
   computerOpen?: boolean;
   computerLive?: boolean;
+  /** The chat's task board button, shown in the phone top bar (the chat header with its own button is hidden there). */
+  board?: { open: boolean; label: string; alert: boolean; onToggle: () => void } | null;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -734,6 +738,12 @@ export function AppShell({
                 onClick={onToggleComputer}
               >
                 <IconComputer />
+              </button>
+            ) : null}
+            {board ? (
+              <button type="button" className={`topbar-icon${board.open ? " on" : ""}`} aria-label={board.label} aria-pressed={board.open} title="Task board" onClick={board.onToggle}>
+                <BoardIcon />
+                {board.alert ? <span className="chat-board-dot" aria-hidden /> : null}
               </button>
             ) : null}
             {activeAgentId && !activeGroupId ? (
