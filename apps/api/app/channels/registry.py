@@ -114,7 +114,21 @@ def _load() -> None:
     if _loaded:
         return
     _loaded = True
-    from app.channels import whatsapp  # noqa: F401
+    from app.channels import telegram, whatsapp  # noqa: F401
+
+
+async def startup() -> None:
+    """Run each enabled adapter's optional ``startup()`` once (webhook registration and the like). Never raises."""
+    import logging
+
+    for c in all_channels():
+        fn = getattr(c, "startup", None)
+        if fn is None or not c.enabled():
+            continue
+        try:
+            await fn()
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger(__name__).warning("channel %s startup failed: %s", c.id, type(exc).__name__)
 
 
 __all__ = ["Capabilities", "Channel", "Inbound", "SendError", "register", "unregister", "get", "all_channels", "ids"]

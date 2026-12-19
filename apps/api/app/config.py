@@ -322,6 +322,14 @@ class Settings(BaseSettings):
     twilio_content_sid_notify: str = ""  # optional approved Content template (HX...) for outside the 24h window
     twilio_status_callback: bool = False  # ask Twilio to post delivery status to /api/channels/whatsapp/twilio/status
 
+    # Messaging channels (docs/CHANNELS.md). Each is off until its settings are set. One shared bot per platform
+    # serves every user; accounts are linked with a one-time code.
+    # Telegram: a bot from @BotFather. The webhook is registered on startup at PUBLIC_WEB_URL/api/channels/telegram/
+    # webhook with TELEGRAM_WEBHOOK_SECRET as its secret token.
+    telegram_bot_token: str = ""
+    telegram_webhook_secret: str = ""
+    telegram_bot_username: str = ""  # for the t.me deep link; looked up with getMe when empty
+
     # Routing knobs, tuned by the routing eval.
     route_margin: float = 0.08
     max_tool_schemas: int = 12
