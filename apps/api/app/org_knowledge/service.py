@@ -202,6 +202,8 @@ async def call(row: KnowledgeBase, method: str, path: str, body: dict | None = N
             raise KnowledgeError("Memoryx didn't answer in time.") from exc
         except httpx.HTTPError as exc:
             raise KnowledgeError(f"Couldn't reach Memoryx ({type(exc).__name__}).") from exc
+    if resp.status_code == 403 and method != "GET" and "/memories" in path:
+        raise KnowledgeError(f"Memoryx refused to change memory with this key ({_reason(resp)}). Give the key Write memory access.")
     if resp.status_code in (401, 403):
         raise KnowledgeError("Memoryx refused the key. Check it hasn't expired and has Read knowledge access to this project.")
     if resp.status_code == 404:
@@ -217,6 +219,15 @@ async def call(row: KnowledgeBase, method: str, path: str, body: dict | None = N
     except ValueError as exc:
         raise KnowledgeError("Memoryx sent back something that isn't JSON. Is the address right?") from exc
     return data if isinstance(data, dict) else {}
+
+
+def _reason(resp) -> str:
+    try:
+        data = resp.json()
+    except ValueError:
+        return f"HTTP {resp.status_code}"
+    reason = data.get("error") or data.get("message") if isinstance(data, dict) else ""
+    return _text(reason, 160) or f"HTTP {resp.status_code}"
 
 
 async def _mark(db: AsyncSession | None, row: KnowledgeBase, error: str) -> None:
