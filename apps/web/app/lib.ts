@@ -1113,7 +1113,7 @@ export type WorkflowTrigger = {
   every_minutes?: number;
   phrase?: string;
 };
-export type WorkflowDeliver = { on?: "always" | "success" | "failure"; email?: boolean; slack?: string; webhook_url?: string; slack_url?: string };
+export type WorkflowDeliver = { on?: "always" | "success" | "failure"; email?: boolean; channel?: boolean; slack?: string; webhook_url?: string; slack_url?: string };
 export type StepRecord = {
   id: string;
   name: string;
@@ -1249,4 +1249,80 @@ export type ConnectorSummary = { id: string; name: string; slug: string; kind: s
 export async function listConnectorSummaries(): Promise<ConnectorSummary[]> {
   const d = await wfJson<{ connectors: ConnectorSummary[] }>("/api/connectors").catch(() => ({ connectors: [] as ConnectorSummary[] }));
   return (d.connectors || []).filter((c) => c.slug !== "computer");
+}
+
+// ---- messaging channels (docs/CHANNELS.md) ----
+
+export type ChannelCapabilities = {
+  buttons: boolean;
+  media: boolean;
+  voice: boolean;
+  typing: boolean;
+  threads: boolean;
+  reactions: boolean;
+  window_hours: number;
+  text_max: number;
+  markup: string;
+};
+
+export type ChannelInfo = {
+  id: string;
+  label: string;
+  enabled: boolean;
+  default: boolean;
+  capabilities: ChannelCapabilities;
+  links: WhatsAppLink[];
+};
+
+export type ChannelsOverview = { default_channel: string; channels: ChannelInfo[] };
+
+export type ChannelCode = {
+  code: string;
+  channel: string;
+  message: string;
+  expires_at: string;
+  deep_link: string;
+  instructions: string;
+};
+
+export async function channelsOverview(): Promise<ChannelsOverview | null> {
+  const res = await fetch("/api/channels", { credentials: "include", cache: "no-store" });
+  if (!res.ok) return null;
+  return res.json() as Promise<ChannelsOverview>;
+}
+
+export async function setDefaultChannel(channel: string): Promise<string> {
+  const res = await fetch("/api/channels/default", {
+    method: "PUT",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ channel }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(apiError(data, "Could not change the default channel"));
+  return String(data.default_channel || "");
+}
+
+export async function testDefaultChannel(): Promise<string> {
+  const res = await fetch("/api/channels/default/test", { method: "POST", credentials: "include" });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(apiError(data, "Could not send a test message"));
+  return String(data.result || "");
+}
+
+export async function channelLinkCode(channel: string): Promise<ChannelCode> {
+  const res = await fetch(`/api/channels/${encodeURIComponent(channel)}/link-code`, { method: "POST", credentials: "include" });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(apiError(data, "Could not create a link code"));
+  return data as ChannelCode;
+}
+
+export async function channelUnlink(channel: string, id: string) {
+  const res = await fetch(`/api/channels/${encodeURIComponent(channel)}/links/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(apiError(data, "Could not disconnect"));
+  return true;
 }

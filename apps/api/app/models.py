@@ -1312,20 +1312,30 @@ class AgentSkillVersion(Base):
 
 
 class ChannelLink(Base):
-    """A messaging address (an E.164 WhatsApp number) linked to one user. See app/channels."""
+    """A messaging address (a WhatsApp number, a Telegram/Slack/... user id, an email) linked to one user. See app/channels."""
 
     __tablename__ = "channel_links"
     __table_args__ = (UniqueConstraint("channel", "address", name="uq_channel_links_address"),)
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     channel: Mapped[str] = mapped_column(String(20), default="whatsapp")
-    address: Mapped[str] = mapped_column(String(32))  # E.164 with a leading +
+    address: Mapped[str] = mapped_column(String(320))  # E.164 for WhatsApp; the platform's sender id elsewhere
     display_name: Mapped[str] = mapped_column(String(120), default="")
     sticky_agent_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     room_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))  # an AgentGroup set with /room
     last_inbound_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     outbox: Mapped[list] = mapped_column(JSONB, default=list)  # messages held until the 24h window reopens
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class ChannelPref(Base):
+    """Per-user channel settings: the default channel that receives proactive messages (docs/CHANNELS.md)."""
+
+    __tablename__ = "channel_prefs"
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    default_channel: Mapped[str] = mapped_column(String(20), default="")  # "" = no proactive channel messages
+    data: Mapped[dict] = mapped_column(JSONB, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 class ChannelLinkCode(Base):

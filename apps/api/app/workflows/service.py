@@ -139,6 +139,8 @@ def clean_deliver(raw, current: dict) -> dict:
     out.setdefault("on", "always")
     if "email" in raw:
         out["email"] = bool(raw["email"])
+    if "channel" in raw:
+        out["channel"] = bool(raw["channel"])
     if "slack_url" in raw:
         url = str(raw.get("slack_url") or "").strip()
         if not url:
@@ -167,6 +169,7 @@ def public_options(options: dict | None) -> dict:
         opts["deliver"] = {
             "on": d.get("on") or "always",
             "email": bool(d.get("email")),
+            "channel": bool(d.get("channel")),
             "slack": (d.get("slack") or {}).get("hint") or "",
             "webhook_url": (d.get("webhook") or {}).get("url") or "",
         }
