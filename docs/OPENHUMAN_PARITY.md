@@ -285,10 +285,29 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 | Phase | State | PR |
 |---|---|---|
 | Parity doc | Merged | [#334](https://github.com/specialshweta26/Checkme/pull/334) |
-| 2a Compression | Built: middleware, 7 compressors, recoverable originals, savings in run traces and `/me/usage` | |
-| 2b First-turn scout | Built: chats, inbox, jobs, documents, named apps; condensed when long | |
+| 2a Compression | Live (tested 19 Dec on 5885fd2) | [#335](https://github.com/specialshweta26/Checkme/pull/335) |
+| 2b First-turn scout | Live (tested 19 Dec on 5885fd2) | [#338](https://github.com/specialshweta26/Checkme/pull/338) |
 | 3 Workflows | Planned | |
 | 1, 4, 5 | Planned | |
 | 6 Images (OpenAI, BYOK + platform) | Built, deployed | PR 336 |
 | 6 Video | No provider chosen | |
 | 7 Meeting bot (self-hosted, E2B) | Built | (this PR) |
+
+## Live test: group 2 (19 December 2026, production `5885fd2`)
+
+**Compression:**
+- A new chat about the vendor follow-ups workflow plus a web search compressed 3 tool results from 25,245 to 16,479
+  characters, about 2,190 tokens saved, all JSON tables.
+- A second chat saved another 345 tokens.
+- `GET /api/me/usage` returned `compression: {tokens_saved: 2535, events: 5}`, from the `compress:gpt-6-luna` row.
+- `usd_saved` is 0 because `gpt-6-luna` has no entry in `MODEL_PRICES`. Add its price there to see dollars.
+
+**First-turn scout:**
+- A fresh chat ("Summarise where things stand with the vendor follow-ups workflow…") recorded
+  `scout: {sources: {chats: 5, inbox: 5}, chars: 1950, condensed: false}` in its turn timing. The reply used it
+  together with `workflow_list` / `workflow_runs`.
+- The first test message included a web search, went down the quick-web path, and skipped the scout, as designed.
+
+**Not covered:**
+- A condensed (over 5,000 characters) bundle on production.
+- Reading a lossy original back with `inspect_result`. Both are covered by the unit tests.
