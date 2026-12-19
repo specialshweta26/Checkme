@@ -223,6 +223,43 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
      an `incomplete` report.
 3. **History compression** for long channel threads: a rolling summary every K turns.
 
+### Built (4.1 triage)
+- `app/agent/triage.py` holds all of it; channels and the job runner only call `triage()` and `brief_task()`.
+- WhatsApp: a new message (not an answer or follow-up to a running job, not "continue", no files) is triaged before a
+  job starts. `reply` is sent at once and no job starts; `ignore` (emoji-only, or a model "ignore") stores the message
+  and says nothing; `brief` starts the job with the brief first and the original words below it.
+- Automation events (webhook, mail, meeting): triaged on the job's first run, so webhook responses stay fast and
+  duplicate deliveries never cost a model call. `ignore` finishes the job as "Skipped: reason"; `reply` finishes it with
+  the note; `brief` replaces the task, with the untrusted payload kept below it. The run keeps its approval rules.
+- Any failure (no model, timeout, unreadable output) runs the deep agent on the raw text as before. `INBOUND_TRIAGE=false`
+  turns it off.
+
+### Built (4.2 worker contract)
+- `app/agent/outcome.py`: every worker ends `done`, `question` or `incomplete` (root cause, tried, next step).
+- Workers (background jobs at any depth, teammates) get `ask_user` and `report_incomplete`. Chat turns don't: they
+  answer in the chat.
+- A delegated worker's question parks it as `waiting_input`; its root job asks the user in the chat (and on WhatsApp)
+  as "<agent> asks: …". The answer is handed to the worker by the job worker's tick (`deliver_answers`) and it resumes;
+  further questions from sibling workers queue and are asked one at a time. A question with no root waiting on its
+  workers ends the worker `incomplete` instead of hanging.
+- `incomplete` jobs end `failed` with the report as result and error, and `meta.outcome` holds the fields; the parent's
+  resume prompt reads the report. Crashes, the stall watchdog and repeated restarts write a report from the error and
+  the timeline steps.
+- Teammates: a crash or an incomplete report comes back to the asking agent as its reply instead of failing the turn.
+- Workflow and supervisor steps: an incomplete step is recorded with `report`; the supervisor reads "(incomplete)
+  Couldn't finish: …"; a question in an unattended run becomes the reason it couldn't finish.
+- `app/agent/no_progress.py`: a middleware on every run. After `NO_PROGRESS_LIMIT` (8) tool calls in a row return only
+  results already seen, it warns once; after 1.5x it stops running tools and the run ends `incomplete`. Waiting and
+  bookkeeping tools aren't counted. `NO_PROGRESS_LIMIT=0` turns it off.
+
+### Built (4.3 rolling thread summary)
+- `app/agent/thread_summary.py`: once 12 messages have piled up beyond the newest 8 of a channel thread, the older ones
+  are folded with the previous summary into a short bullet summary (small model) on `ChatSession.state.thread_summary`
+  (text, last folded message id, count). The newest 8 messages are never summarized.
+- A new WhatsApp job starts with the summary in front of its history (an older copy carried in a job's history is
+  dropped), and triage sees it too. Up to 60 messages fold at a time, so an old thread catches up over a few messages.
+- No model or a timeout leaves the thread unchanged; it retries with the next message. `THREAD_SUMMARY=false` turns it off.
+
 ## 5. Messaging channels
 
 ### What OpenHuman does
@@ -288,11 +325,14 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 | 2a Compression | Live (tested 19 Dec on 5885fd2) | [#335](https://github.com/specialshweta26/Checkme/pull/335) |
 | 2b First-turn scout | Live (tested 19 Dec on 5885fd2) | [#338](https://github.com/specialshweta26/Checkme/pull/338) |
 | 3 Workflows | Planned | |
-| 1, 4 | Planned | |
-| 5 Messaging channels | Built, all 7 phases: registry and default channel (merged), Telegram, Slack, Discord, email, Teams, Signal (docs/CHANNELS.md). Each channel stays off until its bot credentials are set | [#346](https://github.com/specialshweta26/Checkme/pull/346) [#351](https://github.com/specialshweta26/Checkme/pull/351) [#354](https://github.com/specialshweta26/Checkme/pull/354) [#357](https://github.com/specialshweta26/Checkme/pull/357) [#358](https://github.com/specialshweta26/Checkme/pull/358) [#359](https://github.com/specialshweta26/Checkme/pull/359) [#361](https://github.com/specialshweta26/Checkme/pull/361) |
-| 6 Images (OpenAI, BYOK + platform) | Deployed. Live test, 19 Dec: the tool runs and reports clearly, but both OpenAI keys answer "model does not exist" for every image model; that is an account setting, not code | PRs 336, 349, 356, 360 |
+| 4.1 Triage (channels, webhooks, mail and meeting triggers) | Built | [#342](https://github.com/specialshweta26/Checkme/pull/342) |
+| 4.2 Worker contract and no-progress breaker | Built | [#352](https://github.com/specialshweta26/Checkme/pull/352) |
+| 4.3 Rolling summary for long channel threads | Built | [#353](https://github.com/specialshweta26/Checkme/pull/353) |
+| 1 | Planned | |
+| 5 Messaging channels | Built, all 7 phases: registry, default channel and Telegram (merged); Slack, Discord, email, Teams, Signal (docs/CHANNELS.md). Each channel stays off until its bot credentials are set | [#346](https://github.com/specialshweta26/Checkme/pull/346) [#351](https://github.com/specialshweta26/Checkme/pull/351) [#354](https://github.com/specialshweta26/Checkme/pull/354) [#357](https://github.com/specialshweta26/Checkme/pull/357) [#358](https://github.com/specialshweta26/Checkme/pull/358) [#359](https://github.com/specialshweta26/Checkme/pull/359) [#361](https://github.com/specialshweta26/Checkme/pull/361) |
+| 6 Images (OpenAI, BYOK + platform) | Deployed. Live test, 19 Dec (retested): still "model does not exist" for every image model on the keys Lumio uses; account-side, not code | PRs 336, 349, 356, 360 |
 | 6 Video | No provider chosen | |
-| 7 Meeting bot (self-hosted, E2B) | Deployed. Live test, 19 Dec: UI, scheduling, cancel and ingest work; sandbox start refused by E2B "credit_exhausted", so in-call capture is not yet verified | PRs 343, 349 |
+| 7 Meeting bot (self-hosted, E2B) | Deployed. Live test, 19 Dec (after the E2B top-up): the sandbox starts, the bot installs, opens the link and reports back (starting → joining → failed on a fake Meet code). Capturing captions in a real call is not yet verified | PRs 343, 349 |
 
 ## Live test: group 2 (19 December 2026, production `5885fd2`)
 

@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.deps import current_user
-from app.goals import service, thread
+from app.goals import board, briefing, loop, service, thread
 from app.models import User
 
 router = APIRouter(prefix="/goals", tags=["goals"])
@@ -101,3 +101,184 @@ async def change_thread_goal(session_id: uuid.UUID, body: ThreadGoalPatch, user:
 async def clear_thread_goal(session_id: uuid.UUID, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     await _own_session(db, user, session_id)
     return {"cleared": await thread.clear(db, user.id, session_id)}
+
+
+# ---------------------------------------------------------------- task board per conversation (docs/GOALS.md)
+
+
+class CardIn(BaseModel):
+    title: str
+    status: str = "todo"
+    plan: str | None = None
+    acceptance: str | None = None
+    assignee: str | None = None
+    notes: str | None = None
+
+
+class CardPatch(BaseModel):
+    title: str | None = None
+    status: str | None = None
+    position: int | None = None
+    plan: str | None = None
+    acceptance: str | None = None
+    assignee: str | None = None
+    notes: str | None = None
+    evidence: str | None = None
+
+
+@router.get("/board/{session_id}")
+async def list_cards(session_id: uuid.UUID, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    await _own_session(db, user, session_id)
+    cards = await board.list_cards(db, user.id, session_id)
+    return {"cards": [board.serialize(c) for c in cards], "statuses": list(board.STATUSES)}
+
+
+@router.post("/board/{session_id}")
+async def add_card(session_id: uuid.UUID, body: CardIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    await _own_session(db, user, session_id)
+    try:
+        card = await board.add_card(db, user.id, session_id, body.title, status=body.status, created_by="user",
+                                    **body.model_dump(exclude={"title", "status"}))  # fmt: skip
+    except board.BoardError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return board.serialize(card)
+
+
+@router.patch("/board/{session_id}/{card_id}")
+async def update_card(session_id: uuid.UUID, card_id: str, body: CardPatch, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    await _own_session(db, user, session_id)
+    try:
+        card = await board.update_card(db, user.id, session_id, card_id, by="user", **body.model_dump())
+    except board.BoardError as exc:
+        raise HTTPException(404 if "No card" in str(exc) else 400, str(exc)) from exc
+    return board.serialize(card)
+
+
+@router.delete("/board/{session_id}/{card_id}")
+async def delete_card(session_id: uuid.UUID, card_id: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    await _own_session(db, user, session_id)
+    if not await board.delete_card(db, user.id, session_id, card_id):
+        raise HTTPException(404, "No such card")
+    return {"deleted": True}
+
+
+# ---------------------------------------------------------------- the background loop (docs/GOALS.md)
+
+
+class LoopPatch(BaseModel):
+    enabled: bool | None = None
+
+
+class NotePatch(BaseModel):
+    status: str
+
+
+@router.get("/loop")
+async def loop_status(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    from sqlalchemy import select
+
+    from app.models import LoopNote, LoopState
+
+    state = await db.get(LoopState, user.id)
+    notes = (
+        await db.execute(
+            select(LoopNote).where(LoopNote.user_id == user.id, LoopNote.kind.in_(("note", "escalate")),
+                                   LoopNote.status != "dismissed").order_by(LoopNote.created_at.desc()).limit(20)
+        )
+    ).scalars().all()  # fmt: skip
+    return {"state": loop.serialize_state(state), "notes": [loop.serialize_note(n) for n in notes]}
+
+
+@router.patch("/loop/settings")
+async def loop_settings(body: LoopPatch, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    from app.models import LoopState
+
+    if body.enabled is not None:
+        await db.execute(
+            pg_insert(LoopState).values(user_id=user.id, enabled=body.enabled, settings={}, ticks=0, error="")
+            .on_conflict_do_update(index_elements=["user_id"], set_={"enabled": body.enabled})
+        )  # fmt: skip
+        await db.commit()
+    return {"state": loop.serialize_state(await db.get(LoopState, user.id, populate_existing=True))}
+
+
+@router.post("/loop/run")
+async def loop_run_now(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Check now (at most once a minute). Same rules as the timed tick: notes and plan cards only."""
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    from app.db import SessionLocal
+    from app.models import LoopState
+
+    await db.execute(pg_insert(LoopState).values(user_id=user.id, enabled=True, settings={}, ticks=0, error="")
+                     .on_conflict_do_nothing(index_elements=["user_id"]))  # fmt: skip
+    await db.commit()
+    out = await loop.tick_user(SessionLocal, user.id, force=True)
+    if not out.get("ran"):
+        raise HTTPException(429, "A check just ran, or the loop is off. Try again in a minute.")
+    return out
+
+
+@router.patch("/loop/notes/{note_id}")
+async def loop_note(note_id: int, body: NotePatch, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    from app.models import LoopNote
+
+    if body.status not in ("seen", "dismissed"):
+        raise HTTPException(400, "Status is seen or dismissed.")
+    note = await db.get(LoopNote, note_id)
+    if note is None or note.user_id != user.id:
+        raise HTTPException(404, "No such note")
+    note.status = body.status
+    await db.commit()
+    return loop.serialize_note(note)
+
+
+# ---------------------------------------------------------------- the morning briefing (docs/GOALS.md)
+
+
+class BriefingSettings(BaseModel):
+    on: bool | None = None
+    time: str | None = None
+    channel: bool | None = None
+
+
+@router.get("/briefing")
+async def get_briefing(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Today's briefing (or the latest), and the settings. Opening it turns the briefing on for this user."""
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    from app.models import LoopState
+
+    await db.execute(pg_insert(LoopState).values(user_id=user.id, enabled=True, settings={}, ticks=0, error="")
+                     .on_conflict_do_nothing(index_elements=["user_id"]))  # fmt: skip
+    await db.commit()
+    state = await db.get(LoopState, user.id)
+    return {
+        "briefing": briefing.serialize(await briefing.latest(db, user.id)),
+        "settings": briefing.settings_of(state),
+        "has_channel": await briefing.has_channel(db, user.id),
+        "timezone": user.timezone or "Asia/Kolkata",
+    }
+
+
+@router.patch("/briefing/settings")
+async def briefing_settings(body: BriefingSettings, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        return {"settings": await briefing.save_settings(db, user.id, on=body.on, time=body.time, channel=body.channel)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/briefing/run")
+async def briefing_now(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Write a briefing now and show it (it isn't sent to WhatsApp; only the morning one is). Once a minute at most."""
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    prev = await briefing.latest(db, user.id)
+    if prev is not None and prev.created_at and now - prev.created_at < timedelta(minutes=1):
+        return {"briefing": briefing.serialize(prev)}
+    note = await briefing.make(db, user, now, calendar=loop.calendar_next_day)
+    return {"briefing": briefing.serialize(note)}

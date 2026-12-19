@@ -45,6 +45,16 @@ class StepFailed(RuntimeError):
         self.session_id = session_id
 
 
+class StepIncomplete(RuntimeError):
+    """The worker couldn't finish and reported why (app/agent/outcome.py): root cause, what it tried, next step."""
+
+    def __init__(self, report: dict, res: dict):
+        super().__init__(report.get("root_cause") or "The step couldn't finish.")
+        self.report = report
+        self.res = res
+        self.session_id = res.get("session_id")
+
+
 class SchemaMismatch(RuntimeError):
     def __init__(self, message: str, res: dict):
         super().__init__(message)
@@ -326,6 +336,9 @@ def new_records(workflow: dict) -> list[dict]:
         _record(s.get("id") or f"s{i + 1}", s.get("name") or f"Step {i + 1}", s.get("agent_id"), "step")
         for i, s in enumerate(workflow.get("steps") or [])
     ]
+    for rec, s in zip(steps, workflow.get("steps") or []):
+        if (s.get("type") or "agent") != "agent":
+            rec["type"] = s["type"]  # code, transform, dedup, sub_workflow or merge: no agent
     if mode == "parallel":
         return steps + [_record("merge", lead.get("name") or "Merge", lead.get("agent_id"), "merge")]
     if mode == "router":
@@ -405,8 +418,12 @@ async def execute(
     untrusted_input: bool = False,
     records: list[dict] | None = None,
     decide: Decider | None = None,
+    seen=None,
+    run_sub=None,
 ) -> dict:
-    """Run every step. Returns {"status", "output", "error", "steps"}; status is succeeded, failed or needs_approval."""
+    """Run every step. Returns {"status", "output", "error", "steps"}; status is succeeded, failed, waiting_approval or
+    needs_approval. Steps with a `type` other than agent run through app/workflows/blocks.py; `seen` and `run_sub` are
+    their database hooks (dedup and sub_workflow)."""
     mode = workflow.get("mode") or "sequential"
     steps = list(workflow.get("steps") or [])
     notes = list(workflow.get("notes") or [])
@@ -436,6 +453,8 @@ async def execute(
             try:
                 res = await run_step(spec, ask, untrusted=untrusted)
                 text = str(res.get("text") or "")
+                if res.get("incomplete"):
+                    raise StepIncomplete(res["incomplete"], res)
                 if schema and not res.get("pending"):
                     data = parse_json(text)
                     problems = ["the reply has no JSON"] if data is None else check_schema(data, schema)
@@ -449,11 +468,17 @@ async def execute(
                     rec["job_id"] = res["job"]
                 rec["status"] = "needs_approval" if res.get("pending") else "succeeded"
                 rec["error"] = ""
+                rec.pop("report", None)
                 ok = True
                 break
             except Exception as exc:  # noqa: BLE001 - one step's failure is recorded, not raised
                 rec["error"] = (str(exc) or type(exc).__name__)[:800]
                 rec["session_id"] = getattr(exc, "session_id", None) or rec.get("session_id")
+                from app.agent import outcome
+
+                rec["report"] = exc.report if isinstance(exc, StepIncomplete) else outcome.from_exception(exc)
+                if isinstance(exc, StepIncomplete):
+                    rec["output"] = _clip(outcome.report_text(exc.report), MAX_OUTPUT)
                 if isinstance(exc, SchemaMismatch):
                     rec["output"] = _clip(str(exc.res.get("text") or ""), MAX_OUTPUT)
                     ask = prompt + f"\n\nYour last reply didn't match the JSON Schema ({rec['error']}). Reply with matching JSON only."
@@ -516,7 +541,40 @@ async def execute(
         await changed()
         return failed < len(items)
 
+    async def block(spec: dict, rec: dict, prev: dict | None, by_id: dict, order: list) -> bool:
+        """A step that isn't an agent turn (code, transform, dedup, sub_workflow, merge)."""
+        from app.workflows import blocks
+
+        rec["status"] = "running"
+        rec["started_at"] = _now()
+        rec["kind_detail"] = spec.get("type")
+        await changed()
+        t0 = time.monotonic()
+        try:
+            res = await blocks.run_block(spec, run_input=run_input, prev=prev, by_id=by_id, order=order,
+                                         seen=seen, run_sub=run_sub, rec=rec)  # fmt: skip
+            rec["output"] = _clip(res.get("text") or "", MAX_OUTPUT)
+            if res.get("data") is not None:
+                rec["data"] = res["data"]
+            for key in ("dedup_keys", "child_run", "note"):
+                if res.get(key) is not None:
+                    rec[key] = res[key]
+            rec["status"] = "needs_approval" if res.get("pending") else "succeeded"
+            rec["error"] = ""
+            ok = True
+        except Exception as exc:  # noqa: BLE001 - recorded on the step
+            rec["status"] = "failed"
+            rec["error"] = (str(exc) or type(exc).__name__)[:800]
+            ok = False
+        rec["finished_at"] = _now()
+        rec["duration_ms"] = int((time.monotonic() - t0) * 1000)
+        await changed()
+        return ok
+
     async def run_one(i: int, spec: dict, rec: dict, where: str, prev: dict | None, untrusted: bool) -> bool:
+        if (spec.get("type") or "agent") != "agent":
+            ran = {r["id"]: r for r in recs[:i] if r["status"] == "succeeded"} if mode in ("single", "sequential") else {}
+            return await block(spec, rec, prev, ran, [r["id"] for r in recs[:i]])
         earlier = [(prev["name"], passed_on(prev))] if prev else []
         if spec.get("for_each"):
             return await loop(spec, rec, prev, where, earlier, untrusted)
@@ -749,7 +807,7 @@ async def _supervise(workflow, name, steps, run_input, recs, one, changed, decid
         await changed()
         await asyncio.gather(*(one(i, spec, rec, _worker_prompt(name, spec, task, run_input, workflow.get("notes")), True) for i, spec, task, rec in new))
         for i, spec, task, rec in new:
-            out = rec["output"] if rec["status"] != "failed" else f"(failed: {rec['error']})"
+            out = rec["output"] if rec["status"] != "failed" else _failed_output(rec)
             done.append({"worker": options[i]["name"], "task": task, "status": rec["status"], "output": out})
     srec["finished_at"] = _now()
     srec["duration_ms"] = int((time.monotonic() - t0) * 1000)
@@ -773,6 +831,14 @@ async def _supervise(workflow, name, steps, run_input, recs, one, changed, decid
     if not ok:
         return {"status": "failed", "output": "", "error": f"The supervisor failed: {srec['error']}", "steps": recs}
     return _finish(recs, srec["output"])
+
+
+def _failed_output(rec: dict) -> str:
+    """What the supervisor reads about a worker that didn't finish: its incomplete report, never just "failed"."""
+    from app.agent import outcome
+
+    report = rec.get("report")
+    return f"(incomplete) {outcome.report_text(report)}" if report else f"(failed: {rec.get('error') or 'no reason given'})"
 
 
 def notes_messages(workflow_name: str, notes: list, output: str) -> list[dict]:

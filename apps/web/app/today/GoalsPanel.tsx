@@ -12,7 +12,7 @@ export type Goal = {
 
 /** Long-term goals on Today (docs/GOALS.md): what the user is working toward. Every agent reads the active ones.
  * Goals an agent suggested wait here for Accept; nothing an agent proposes goes live on its own. */
-export function GoalsPanel() {
+export function GoalsPanel({ onActive }: { onActive?: (count: number) => void } = {}) {
   const [goals, setGoals] = useState<Goal[]>([]);
   const [max, setMax] = useState(12);
   const [text, setText] = useState("");
@@ -26,7 +26,9 @@ export function GoalsPanel() {
     const res = await fetch("/api/goals", { credentials: "include" });
     const data = await res.json().catch(() => ({}));
     if (res.ok) {
-      setGoals(Array.isArray(data.goals) ? data.goals : []);
+      const rows: Goal[] = Array.isArray(data.goals) ? data.goals : [];
+      setGoals(rows);
+      onActive?.(rows.filter((g) => g.status === "active").length);
       if (data.max_active) setMax(data.max_active);
       setLoaded(true);
     }

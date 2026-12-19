@@ -260,3 +260,42 @@ async def test_own_key_refusal_without_a_platform_key_reports_it(monkeypatch):
     monkeypatch.setattr(tools.get_settings(), "openai_api_key", "")
     out = await tools.generate_image(_ctx(), "a cat")
     assert out["reasons"] and "fix" in out
+
+
+class _Rows:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def scalars(self):
+        return self._rows
+
+
+class _Db:
+    def __init__(self, rows):
+        self.rows = rows
+
+    async def execute(self, q):
+        return _Rows(self.rows)
+
+
+async def test_own_key_goes_to_openai_not_lumios_proxy(monkeypatch):
+    from types import SimpleNamespace
+
+    import app.security as security
+
+    monkeypatch.setattr(security, "decrypt", lambda enc: "sk-own")
+    row = SimpleNamespace(status="ok", key_enc="x", base_url="")
+    assert await tools.image_key(_Db([row]), "u1") == ("sk-own", "https://api.openai.com/v1", "user")
+    row.base_url = "https://my.gateway/v1"
+    assert (await tools.image_key(_Db([row]), "u1"))[1] == "https://my.gateway/v1"
+
+
+def test_lumio_image_key_and_address_can_be_set_apart(monkeypatch):
+    s = tools.get_settings()
+    monkeypatch.setattr(s, "openai_api_key", "sk-chat")
+    monkeypatch.setattr(s, "image_api_key", "")
+    monkeypatch.setattr(s, "image_base_url", "")
+    assert tools.platform_key() == ("sk-chat", "", "platform")
+    monkeypatch.setattr(s, "image_api_key", "sk-img")
+    monkeypatch.setattr(s, "image_base_url", "https://api.openai.com/v1")
+    assert tools.platform_key() == ("sk-img", "https://api.openai.com/v1", "platform")

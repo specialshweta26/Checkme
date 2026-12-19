@@ -31,7 +31,9 @@ of the chat and shown inline, open, under the reply. Code: `apps/api/app/media/`
 
 - If the user saved an OpenAI key on the Models page (`app/model_keys`), that key pays. The newest key that hasn't
   failed its check is used.
-- Otherwise Lumio's `OPENAI_API_KEY` pays.
+- The user's key always goes to OpenAI's own address (or the address saved with it), never to an `OPENAI_BASE_URL`
+  proxy set for Lumio's key.
+- Otherwise Lumio's `OPENAI_API_KEY` pays (or `IMAGE_API_KEY`, sent to `IMAGE_BASE_URL` when set).
 - If the user's key can't use any image model (its project has no image access), Lumio's key pays instead, and the
   reply says so.
 - The approval card says which one is paying.
@@ -63,4 +65,6 @@ of the chat and shown inline, open, under the reply. Code: `apps/api/app/media/`
 | Variable | Default | Meaning |
 |---|---|---|
 | `IMAGE_MODEL` | `gpt-image-1` | OpenAI Images model (`gpt-image-1-mini` is cheaper) |
+| `IMAGE_API_KEY` | (empty: `OPENAI_API_KEY`) | Lumio's key for images |
+| `IMAGE_BASE_URL` | (empty: the SDK's address, which follows `OPENAI_BASE_URL`) | Set `https://api.openai.com/v1` when `OPENAI_BASE_URL` is a proxy without image models |
 | `MEDIA_APPROVAL_USD` | `0.10` | Requests priced above this ask the user first |

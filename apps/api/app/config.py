@@ -255,6 +255,7 @@ class Settings(BaseSettings):
     browser_replay: bool = True  # save successful browser_task runs and replay them without model calls
     big_table_rows: int = 20000  # a paged table bigger than this comes back as a sample first (docs/LLD.md "Big tables")
     table_file_rows: int = 3000  # a fetched table with more rows than this goes to a file on the computer
+    background_loop: bool = True  # per-user goal check every 15 min (docs/GOALS.md "Background loop")
     lean_context: bool = True  # scope tool schemas to the turn, shorten old long history (docs/LLD.md "Lean context")
     mcp_session_reuse: bool = True  # keep one MCP session per connector for a whole turn (docs/LLD.md "MCP sessions per turn")
     data_integrity: bool = True  # refuse scaled, hidden or invented figures (agent/integrity.py)
@@ -305,6 +306,13 @@ class Settings(BaseSettings):
     whatsapp_template_lang: str = "en"
     whatsapp_graph_version: str = "v21.0"
     whatsapp_rate_limit_per_minute: int = 20
+    # Inbound triage (docs/OPENHUMAN_PARITY.md group 4): a small model answers, briefs or skips channel messages and
+    # automation events before the deep agent runs. Off = every message goes to the deep agent as raw text.
+    inbound_triage: bool = True
+    # No-progress breaker (group 4): warn after this many tool calls in a row bring nothing new, stop after 1.5x. 0 = off.
+    no_progress_limit: int = 8
+    # Rolling summary of long channel threads (group 4.3): older messages folded into a short summary on the thread.
+    thread_summary: bool = True
     # Which WhatsApp provider runs the channel: "twilio" or "meta". Empty picks twilio when TWILIO_ACCOUNT_SID is
     # set, else meta. One shared business number serves every user; numbers are linked to accounts by code.
     whatsapp_provider: str = ""
@@ -383,6 +391,10 @@ class Settings(BaseSettings):
     agent_finish_check: bool = True
     # Image generation (docs/MEDIA.md): the OpenAI Images model, and the price above which a call asks the user first.
     image_model: str = "gpt-image-1"
+    # Lumio's own key for images, and its address. Empty = OPENAI_API_KEY, and the OpenAI SDK's address (which follows
+    # OPENAI_BASE_URL). Set IMAGE_BASE_URL=https://api.openai.com/v1 when OPENAI_BASE_URL is a proxy without images.
+    image_api_key: str = ""
+    image_base_url: str = ""
     media_approval_usd: float = 0.10
     # Meeting bot (docs/MEETINGS.md "Bot"): runs in its own E2B sandbox; the longest it stays, and how long it waits to
     # be let in.

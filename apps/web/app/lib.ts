@@ -1101,6 +1101,21 @@ export type WorkflowStep = {
   output_schema?: Record<string, any> | null;
   for_each?: StepForEach | null;
   retry?: { attempts: number; backoff_s?: number } | null;
+  /** agent (default) or a step that doesn't call an agent (docs/AGENT_BUILDER.md "Steps without an agent"). */
+  type?: WorkflowStepType;
+  config?: WorkflowBlockConfig;
+};
+export type WorkflowStepType = "agent" | "code" | "transform" | "dedup" | "sub_workflow" | "merge";
+export type WorkflowBlockConfig = {
+  code?: string;
+  from?: string | string[];
+  pick?: string;
+  rename?: Record<string, string>;
+  template?: string;
+  path?: string;
+  key?: string;
+  how?: "concat" | "object" | "zip";
+  workflow_id?: string;
 };
 export type WorkflowNote = { text: string; at?: string; run_id?: string | null };
 export type WorkflowSchedule = { kind: "interval" | "daily" | "weekdays" | "weekly"; at?: string; weekday?: number; every_minutes?: number };
@@ -1134,6 +1149,9 @@ export type StepRecord = {
   used_tools?: string[];
   session_id?: string | null;
   job_id?: string;
+  type?: WorkflowStepType;
+  note?: string;
+  child_run?: string;
   started_at?: string | null;
   finished_at?: string | null;
   duration_ms?: number | null;
@@ -1141,7 +1159,7 @@ export type StepRecord = {
 export type WorkflowRun = {
   id: string;
   workflow_id: string;
-  trigger: "manual" | "schedule" | "webhook" | "mail" | "meeting" | "page";
+  trigger: "manual" | "schedule" | "webhook" | "mail" | "meeting" | "page" | "workflow";
   status: "queued" | "running" | "succeeded" | "failed" | "needs_approval" | "awaiting_approval" | "waiting_approval" | "declined" | "expired";
   deliveries?: { to: string; ok: boolean; detail: string; at?: string }[];
   input: string;
@@ -1167,10 +1185,19 @@ export type Workflow = {
   webhook_secret?: string;
   template_key: string;
   enabled: boolean;
+  /** A draft proposed in chat: off and unable to run until Save & enable on its chat card. */
+  proposed?: boolean;
   next_run_at: string | null;
   last_run_at: string | null;
   last_run?: WorkflowRun | null;
-  options?: { memory?: boolean; approve_before_run?: boolean; deliver?: WorkflowDeliver; budget?: { runs_per_day?: number; turns_per_run?: number } };
+  options?: {
+    memory?: boolean;
+    approve_before_run?: boolean;
+    deliver?: WorkflowDeliver;
+    budget?: { runs_per_day?: number; turns_per_run?: number };
+    /** Canvas positions by node id (trigger, result, step ids, merge/router/supervisor). */
+    layout?: Record<string, { x: number; y: number }>;
+  };
   notes?: WorkflowNote[];
 };
 export type WorkflowTemplate = {

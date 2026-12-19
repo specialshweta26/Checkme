@@ -43,3 +43,77 @@ A conversation can hold one goal: an objective, a status, and an optional token 
   told to wrap up.
 - **Chat:** a slim bar under the chat header shows the objective, status, a usage meter, and Raise budget, Pause,
   Resume or Done buttons. "Set a goal for this chat" opens a small form. Group chats don't show it.
+
+## 3. Task board per conversation
+
+A board of cards beside the chat that the user and the agent both edit. It is not LangChain's `write_todos` (the
+model's private scratch list): it is stored, shown, and kept between turns.
+
+- **Store:** the `board_cards` table, keyed by chat session. Each card has a short id per conversation (`c1`, `c2`),
+  a title, a status, and optional plan, acceptance criteria, assignee, notes and evidence. At most 60 cards.
+- **Statuses:** `todo | in_progress | awaiting_approval | ready | blocked | done | rejected`.
+- **Agent:** `todo_list`, `todo_add`, `todo_update`. There is **no delete tool**; a dropped card is marked
+  `rejected`. A card in `awaiting_approval` is the user's to decide: the agent can't move it on. The open cards
+  (finished ones only counted) go into the turn's context, about 300 tokens at most.
+- **API:** `GET | POST /api/goals/board/{session_id}`, `PATCH | DELETE /api/goals/board/{session_id}/{card}`.
+  Only the conversation's owner. The user can delete.
+- **Chat:** a board button in the chat header (with a dot when a card needs the user's OK) opens a drawer on the
+  right, or full width on phones. It has add, a status picker, Approve or Reject for cards waiting on the user, notes,
+  and delete. The board refreshes after each turn.
+- **Lean context:** goal and board tools form the `planning` tool group (`app/agent/tool_scope.py`). They are sent
+  only when the message or recent replies point at goals, budgets, boards, tasks or plans, or when the model loads
+  them with `use_tools`.
+
+## 4. Background loop
+
+Every 15 minutes or more, for each user with an active goal, the worker checks what changed and weighs it against
+their goals (`app/goals/loop.py`). It runs in the worker process next to the other background loops.
+`BACKGROUND_LOOP=false` turns it off everywhere; each user can switch it off on Today.
+
+- **No stacking:** a user's tick takes a lease (`loop_states.lease_until`) in one atomic `UPDATE`, only when it is due
+  (15 minutes since the last). Two worker processes can't both run it, and a slow tick can't overlap the next one.
+- **Collect** since the user's mark (at most 24 hours back): new inbox cards, background jobs that finished or failed,
+  watches that fired, and the next 24 hours of calendar from connected Gmail or Outlook accounts (each call limited
+  to 8 s). Each list is short and clipped, and all of it goes to the model as data inside `<changes>`, never as
+  instructions.
+- **Decide:** with no new mail, jobs or watch hits, no model is called. The calendar alone isn't news. Otherwise the
+  small model returns `skip | note | escalate` for each active goal. Only well-formed decisions about known goals are
+  kept.
+- **Act, safely:** a `note` is one line shown on Today. An `escalate` opens a **plan card**: a background job parked
+  as `planned`, which shows under "Needs you" on Today and on Approvals and runs only when the user starts it (then
+  it still asks before sending or changing anything). It is capped at two per tick, with one open plan per goal. The
+  loop itself never sends anything.
+- **Mark:** it moves to the end of the window only when the tick succeeds. A model error or a used-up daily
+  background budget (`app/agent/meter.py`) leaves it, so the next tick covers the same window. The loop's model calls
+  count as background use.
+- **API:** `GET /api/goals/loop` (state and recent notes), `PATCH /api/goals/loop/settings {enabled}`,
+  `POST /api/goals/loop/run` (Check now, at most once a minute), `PATCH /api/goals/loop/notes/{id} {status}`.
+- **Today:** a "Background check" panel under Goals: last check time, Check now, an on/off switch, notes (with
+  dismiss) and proposed plans (with Review).
+
+## 5. Morning briefing
+
+Once a day at the user's local morning (07:30 by default, in the user's timezone), the worker writes a briefing
+(`app/goals/briefing.py`). It runs in the same pass as the background loop.
+
+- **Never invented:** every line is built straight from one stored record (a job, an inbox card, a loop note, a
+  board card, a calendar event). No model writes the text.
+- **Four buckets:**
+  - **Highlights:** finished background work, what the loop noticed, watches that fired.
+  - **Action items:** plans waiting to be started, jobs waiting for an answer or an approval, mail that needs a
+    reply, board cards waiting for the user's OK.
+  - **Mentions:** mail from key contacts, urgent mail, mail about something the user promised.
+  - **FYI:** the next 24 hours of calendar, work that didn't finish, and a count of other mail.
+
+  At most five lines per bucket, then "…and N more". A day with nothing gets one line: "Quiet morning: nothing new
+  since yesterday."
+- **Once a day:** a row lock on the user's `loop_states` row and `settings.briefed_on` (the local date) make sure two
+  workers can't both write it. A briefing missed by more than 4 hours (the worker was down) waits for tomorrow. It
+  covers the time since the last briefing, at most 24 hours.
+- **Settings** (`loop_states.settings`): on by default once the user has opened Today, the local time, and "Also send
+  it to WhatsApp" (off by default, needs a linked number). The send uses the channel's normal delivery: inside
+  WhatsApp's 24-hour window it goes now; outside it, it is held until the user writes and a notification template
+  is sent.
+- **API:** `GET /api/goals/briefing` (latest briefing and settings), `PATCH /api/goals/briefing/settings
+  {on?, time?, channel?}`, and `POST /api/goals/briefing/run` ("Brief me now": shown on Today, never sent).
+- **Today:** a Morning briefing card at the top of the row under the four columns, with Brief me now and settings.

@@ -661,6 +661,63 @@ class ConversationGoal(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
 
+class BoardCard(Base):
+    """A card on a conversation's shared task board (docs/GOALS.md "Task board"): the user and the agent edit it."""
+
+    __tablename__ = "board_cards"
+    __table_args__ = (
+        UniqueConstraint("session_id", "short_id", name="uq_board_cards_session_short"),
+        Index("ix_board_cards_session", "session_id", "position"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    session_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("chat_sessions.id", ondelete="CASCADE"))
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    short_id: Mapped[str] = mapped_column(String(12))  # c1, c2, ... per conversation
+    title: Mapped[str] = mapped_column(String(300))
+    # todo | in_progress | awaiting_approval | ready | blocked | done | rejected
+    status: Mapped[str] = mapped_column(String(20), default="todo")
+    plan: Mapped[str] = mapped_column(Text, default="")
+    acceptance: Mapped[str] = mapped_column(Text, default="")
+    assignee: Mapped[str] = mapped_column(String(100), default="")
+    notes: Mapped[str] = mapped_column(Text, default="")
+    evidence: Mapped[str] = mapped_column(Text, default="")
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    created_by: Mapped[str] = mapped_column(String(10), default="user")  # user | agent
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class LoopState(Base):
+    """Per-user state of the background loop (docs/GOALS.md "Background loop"): the "seen up to" mark and a lease."""
+
+    __tablename__ = "loop_states"
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    mark: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # moves only when a tick succeeds
+    ticked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str] = mapped_column(Text, default="")
+    ticks: Mapped[int] = mapped_column(Integer, default=0)
+    settings: Mapped[dict] = mapped_column(JSONB, default=dict)  # briefing on/off, time, channel; last briefing date
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class LoopNote(Base):
+    """What the background loop decided about a goal (note or escalate), and the daily briefing it wrote."""
+
+    __tablename__ = "loop_notes"
+    __table_args__ = (Index("ix_loop_notes_user_created", "user_id", "created_at"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(20))  # note | escalate | briefing | reflect
+    goal_id: Mapped[str] = mapped_column(String(12), default="")
+    text: Mapped[str] = mapped_column(Text, default="")
+    data: Mapped[dict] = mapped_column(JSONB, default=dict)  # job id, briefing buckets, proposed changes
+    status: Mapped[str] = mapped_column(String(20), default="new")  # new | seen | applied | dismissed
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class AdminItem(Base):
     __tablename__ = "admin_items"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -1453,6 +1510,19 @@ class Workflow(Base):
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class WorkflowSeen(Base):
+    """Items a workflow's dedup step has already let through, by key hash (app/workflows/blocks.py dedup). Written
+    when a run succeeds, so a failed run sees the same items again."""
+
+    __tablename__ = "workflow_seen"
+    __table_args__ = (UniqueConstraint("workflow_id", "step_id", "key_hash"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    workflow_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workflows.id", ondelete="CASCADE"), index=True)
+    step_id: Mapped[str] = mapped_column(String(40))
+    key_hash: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 class ApiConnection(Base):

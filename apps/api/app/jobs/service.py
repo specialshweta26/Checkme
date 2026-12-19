@@ -25,6 +25,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent import outcome
 from app.agent.confirm import read_confirm
 from app.models import AgentJob, ChatMessage, JobEvent, User, WorkspaceAgent
 from connector_core.text import clip
@@ -303,21 +304,43 @@ def apply_outcome(job: AgentJob, query: str, result: dict) -> list[JobEvent]:
             return events + more
         if question is None and job.parent_id is None and job.kind == "chat":
             question = merge_question(meta)
+        report = None if question is not None else outcome.incomplete_of(result)
         if question is not None:
             if question.get("pr"):
                 meta["merge_asked"] = True
             meta["question"] = question
+            meta["outcome"] = {"state": outcome.QUESTION}
             job.status = "waiting_input"
             job.result = text
             events.append(event(job, "result", text, {"status": "waiting_input"}))
             events.append(event(job, "question", question["question"], question))
+        elif report is not None:
+            # The worker couldn't finish and said why (app/agent/outcome.py): failed, with the report as the reason.
+            events.extend(incomplete(job, report, text if (result.get("text") or "").strip() else "", meta=meta))
         else:
+            meta["outcome"] = {"state": outcome.DONE}
             job.status = "done"
             job.result = text
             job.finished_at = _now()
             events.append(event(job, "result", text, {"status": "done"}))
     job.meta = meta
     return events
+
+
+def incomplete(job: AgentJob, report: dict, text: str = "", *, meta: dict | None = None) -> list[JobEvent]:
+    """End a job as incomplete: failed, with the root cause, what was tried and the next step as its result and error.
+    ``meta`` is the dict the caller will store (apply_outcome); otherwise the job's own meta is updated here."""
+    own = meta if meta is not None else dict(job.meta or {})
+    body = outcome.report_text(report)
+    own["outcome"] = {"state": outcome.INCOMPLETE, **report}
+    own.pop("question", None)
+    if meta is None:
+        job.meta = own
+    job.status = "failed"
+    job.result = f"{text}\n\n{body}" if text else body
+    job.error = clip(body, 2000)
+    job.finished_at = _now()
+    return [event(job, "result", job.result, {"status": "failed", "outcome": own["outcome"]})]
 
 
 def is_code_answer(job: AgentJob, text: str) -> bool:
@@ -342,6 +365,13 @@ def answer(job: AgentJob, text: str) -> list[JobEvent]:
     limited = limit_answer(job, q, text)  # a budget / time-limit pause (docs/BUDGETS.md)
     if limited is not None:
         return limited
+    if q.get("from_job"):
+        # The question came from a delegated worker (surface_child_question): the answer goes to that worker, and this
+        # job waits for its workers again. deliver_answers hands it over.
+        meta["forward_answer"] = {"job_id": q["from_job"], "text": text}
+        job.meta = meta
+        job.status = "waiting_children"
+        return [event(job, "status", f"You answered: {clip(text, 120)}", {"status": "waiting_children", "answer": text})]
     extra = ""
     wf = str(q.get("waiting_for") or "")
     if wf.startswith("login_") and q.get("needs_code") and text not in (q.get("options") or []):
@@ -559,6 +589,84 @@ def resume_parent(parent: AgentJob, children: list[AgentJob]) -> list[JobEvent]:
     parent.meta = meta
     parent.status = "queued"
     return [event(parent, "status", "Delegated work finished; continuing", {"status": "queued"})]
+
+
+# ---- worker questions (app/agent/outcome.py) ----
+
+
+def _asks(job: AgentJob, q: dict) -> dict:
+    name = (job.meta or {}).get("agent_name") or job.role
+    return {**q, "question": clip(f"{name} asks: {q.get('question') or ''}", 400), "from_job": str(job.id)}
+
+
+async def _root(db: AsyncSession, job: AgentJob) -> AgentJob | None:
+    root, hops = job, 0
+    while root.parent_id is not None and hops < MAX_DEPTH + 2:
+        parent = await db.get(AgentJob, root.parent_id)
+        if parent is None:
+            return None
+        root, hops = parent, hops + 1
+    return root if root.id != job.id else None
+
+
+async def surface_child_question(db: AsyncSession, job: AgentJob) -> AgentJob | None:
+    """A delegated worker parked on a question (waiting_input). Its root job asks the user in the chat, so the answer
+    reaches the worker and it resumes. Returns the root when it now asks. A root that isn't waiting on its workers can't
+    carry the question, so the worker ends incomplete instead of hanging silently."""
+    q = (job.meta or {}).get("question") or {}
+    root = await _root(db, job)
+    if root is None or not q:
+        return None
+    rmeta = dict(root.meta or {})
+    asking = (rmeta.get("question") or {}).get("from_job") if root.status == "waiting_input" else None
+    if root.status == "waiting_children":
+        rmeta["question"] = _asks(job, q)
+        root.meta = rmeta
+        root.status = "waiting_input"
+        db.add(event(root, "question", rmeta["question"]["question"], rmeta["question"]))
+        await post_to_chat(db, root, text=rmeta["question"]["question"])
+        return root
+    if asking:
+        rmeta["child_questions"] = [*(rmeta.get("child_questions") or []), str(job.id)]
+        root.meta = rmeta
+        return None
+    for ev in incomplete(job, {
+        "root_cause": f"Needed an answer nobody could give: {q.get('question')}",
+        "tried": [], "next_step": "Answer the question and run the task again.",
+    }):  # fmt: skip
+        db.add(ev)
+    await after_terminal(db, job)
+    return None
+
+
+async def deliver_answers(db: AsyncSession, user_id=None) -> list[AgentJob]:
+    """Hand the user's answers to the workers that asked, then let the root ask the next queued question.
+    Returns the worker jobs requeued."""
+    stmt = select(AgentJob).where(AgentJob.status == "waiting_children", AgentJob.meta.has_key("forward_answer"))  # noqa: W601
+    if user_id is not None:
+        stmt = stmt.where(AgentJob.user_id == user_id)
+    moved = []
+    for root in (await db.execute(stmt.limit(50))).scalars().all():
+        meta = dict(root.meta or {})
+        fwd = meta.pop("forward_answer", None) or {}
+        root.meta = meta
+        try:
+            child = await db.get(AgentJob, uuid.UUID(str(fwd.get("job_id"))))
+        except (TypeError, ValueError):
+            child = None
+        if child is not None and child.user_id == root.user_id and child.status == "waiting_input":
+            for ev in answer(child, str(fwd.get("text") or "")):
+                db.add(ev)
+            moved.append(child)
+        queued = list(meta.get("child_questions") or [])
+        while queued:
+            nxt = await db.get(AgentJob, uuid.UUID(queued.pop(0)))
+            meta["child_questions"] = queued
+            root.meta = meta
+            if nxt is not None and nxt.status == "waiting_input":
+                await surface_child_question(db, nxt)
+                break
+    return moved
 
 
 # ---- db helpers ----

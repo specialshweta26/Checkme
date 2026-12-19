@@ -6,6 +6,8 @@ import { AgentAvatar } from "../components/AgentAvatar";
 import { chatHref, getMe, relativeTime, rememberScope, type Me } from "../lib";
 import { AgentSelect } from "../components/Select";
 import { GoalsPanel } from "./GoalsPanel";
+import { LoopPanel } from "./LoopPanel";
+import { BriefingPanel } from "./BriefingPanel";
 
 type AgentOption = { id: string; name: string; title?: string; color?: string; avatar?: string };
 
@@ -55,6 +57,7 @@ export default function TodayPage() {
   const [text, setText] = useState("");
   const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
+  const [goalCount, setGoalCount] = useState(0);
 
   useEffect(() => {
     getMe().then((user) => {
@@ -167,7 +170,9 @@ export default function TodayPage() {
           />
         </div>
         <div className="today-wide">
-          <GoalsPanel />
+          <BriefingPanel />
+          <GoalsPanel onActive={setGoalCount} />
+          <LoopPanel hasGoals={goalCount > 0} />
         </div>
       </div>
     </AppShell>

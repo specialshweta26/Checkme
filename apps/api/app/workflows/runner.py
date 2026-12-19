@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import event, func, or_, and_, select, update
 
 from app.db import SessionLocal
-from app.models import AgentJob, ChatMessage, ChatSession, User, Workflow, WorkflowRun, WorkspaceAgent
+from app.models import AgentJob, ChatMessage, ChatSession, User, Workflow, WorkflowRun, WorkflowSeen, WorkspaceAgent
 from app.security import random_token
 from app.workflows import engine, service
 
@@ -30,6 +30,10 @@ _tasks: set[asyncio.Task] = set()
 
 class RunLimit(RuntimeError):
     pass
+
+
+class NotSaved(RuntimeError):
+    """A proposal from chat can't run until the user saves and enables it on its card."""
 
 
 def _meter(kind: str, user_id) -> None:
@@ -152,7 +156,16 @@ def make_step_runner(user_id, wf_name: str, run_id=None):
                 )
             )  # fmt: skip
             await db.commit()
+            from app.agent import outcome
+
+            report = outcome.incomplete_of(result)
+            if report is None and result.get("question") and not pending:
+                # Nobody is in a workflow run to answer mid-way: the question becomes the reason it couldn't finish.
+                q = result["question"]
+                report = {"root_cause": f"Needs an answer: {q.get('question') if isinstance(q, dict) else q}",
+                          "tried": [], "next_step": "Put the answer in the workflow's instruction or input and run it again."}  # fmt: skip
             return {
+                "incomplete": report,
                 "text": text,
                 "used_tools": [str(t) for t in (result.get("used_tools") or [])],
                 "pending": bool(job_id),
@@ -205,8 +218,11 @@ async def active_runs(db, user_id) -> int:
 
 
 async def create_run(db, user: User, wf: Workflow, *, trigger: str, run_input: str, meta: dict | None = None) -> WorkflowRun:
+    if service.is_proposed(wf):
+        raise NotSaved(f'"{wf.name}" is a proposal. Save & enable it on its card in chat first.')
     # A run that something other than the user started waits for their OK when the workflow asks for that.
-    hold = trigger != "manual" and bool((wf.options or {}).get("approve_before_run"))
+    # A sub-workflow run (trigger "workflow") is part of its parent's run: it never waits for its own OK or the limit.
+    hold = trigger not in ("manual", "workflow") and bool((wf.options or {}).get("approve_before_run"))
     cap = int(((wf.options or {}).get("budget") or {}).get("runs_per_day") or 0)
     if cap:
         day = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -230,7 +246,7 @@ async def create_run(db, user: User, wf: Workflow, *, trigger: str, run_input: s
         ).scalar()
         if busy is not None:
             raise RunLimit(f'"{wf.name}" is still busy with its last run, so this scheduled run was skipped.')
-    if not hold and await active_runs(db, user.id) >= MAX_ACTIVE_PER_USER:
+    if trigger != "workflow" and not hold and await active_runs(db, user.id) >= MAX_ACTIVE_PER_USER:
         raise RunLimit(f"{MAX_ACTIVE_PER_USER} workflow runs are already going. Try again when one finishes.")
     spec = {"name": wf.name, "mode": wf.mode, "steps": wf.steps, "merge": wf.merge}
     turns = int(((wf.options or {}).get("budget") or {}).get("turns_per_run") or 0)
@@ -292,6 +308,7 @@ async def execute_run(run_id, *, run_step=None, decide=None) -> None:
         if spec.get("turns_per_run"):
             step_runner = capped(step_runner, int(spec["turns_per_run"]))
         beat = asyncio.create_task(_heartbeat(run_id), name=f"workflow-heartbeat-{run_id}")
+        chain = [str(x) for x in (run.meta or {}).get("chain") or []] + [str(wf_id)]
         try:
             result = await engine.execute(
                 spec,
@@ -299,9 +316,12 @@ async def execute_run(run_id, *, run_step=None, decide=None) -> None:
                 run_step=step_runner,
                 on_change=on_change,
                 # Webhook payloads are third-party; notes are summaries of earlier outputs, which may quote the web.
-                untrusted_input=trigger in service.UNTRUSTED_TRIGGERS or bool(spec.get("notes")),
+                # A sub-workflow's input is another workflow's data.
+                untrusted_input=trigger in service.UNTRUSTED_TRIGGERS or trigger == "workflow" or bool(spec.get("notes")),
                 records=[dict(s) for s in (run.steps or [])],
                 decide=decide or make_decider(user_id),
+                seen=make_seen(wf_id),
+                run_sub=make_sub_runner(user_id, run_id, chain, run_step=run_step, decide=decide),
             )
         except Exception as exc:  # noqa: BLE001
             log.exception("workflow run %s failed", run_id)
@@ -327,6 +347,13 @@ async def execute_run(run_id, *, run_step=None, decide=None) -> None:
                 else:
                     await check.rollback()
             return
+        if result["status"] == "succeeded" and result.get("steps"):
+            await _keep_seen(wf_id, result["steps"])
+        parent = (run.meta or {}).get("parent_run")
+        if parent:
+            # A sub-workflow that parked its parent: now that it ended, the parent carries on. (When the parent is
+            # still running, waiting for it inline, this changes nothing.)
+            await _wake_parent(parent)
         if result["status"] == "succeeded" and result.get("output"):
             await remember(wf_id, run_id, spec.get("name") or "Workflow", result["output"], decide=decide or make_decider(user_id))
         await send_results(run_id)
@@ -376,6 +403,104 @@ async def decide_start(db, user: User, run: WorkflowRun, approve: bool) -> Workf
     await db.commit()
     await db.refresh(run)
     return run
+
+
+def make_seen(workflow_id):
+    """seen() for dedup steps: which of these keys this workflow's step already let through in a successful run."""
+
+    async def seen(step_id: str, keys: list[str]) -> set:
+        async with SessionLocal() as db:
+            rows = (
+                await db.execute(
+                    select(WorkflowSeen.key_hash).where(
+                        WorkflowSeen.workflow_id == workflow_id, WorkflowSeen.step_id == step_id, WorkflowSeen.key_hash.in_(keys)
+                    )
+                )
+            ).scalars().all()
+        return set(rows)
+
+    return seen
+
+
+async def _keep_seen(workflow_id, steps: list[dict]) -> None:
+    """Store the keys dedup steps let through, once the run succeeded. Never fails the run."""
+    from sqlalchemy.dialects.postgresql import insert
+
+    rows = [
+        {"workflow_id": workflow_id, "step_id": rec["id"][:40], "key_hash": k}
+        for rec in steps
+        if rec.get("status") == "succeeded"
+        for k in rec.get("dedup_keys") or []
+    ]
+    if not rows:
+        return
+    try:
+        async with SessionLocal() as db:
+            await db.execute(insert(WorkflowSeen).values(rows).on_conflict_do_nothing())
+            await db.commit()
+    except Exception:  # noqa: BLE001
+        log.warning("workflow %s: dedup keys not kept", workflow_id, exc_info=True)
+
+
+SUB_WAIT_S = 30 * 60  # a resumed parent waits this long for a sub-workflow run that is still going
+
+
+def make_sub_runner(user_id, parent_run_id, chain: list[str], *, run_step=None, decide=None):
+    """run_sub() for sub_workflow steps: run another of the user's workflows as a child run (its own run history,
+    trigger "workflow") and wait for it. At most blocks.MAX_DEPTH deep, and never a workflow already in the chain."""
+    from app.workflows.blocks import MAX_DEPTH
+
+    async def run_sub(workflow_id: str, text: str, *, existing=None, rec=None) -> dict:
+        if existing:
+            child_id = uuid.UUID(str(existing))
+        else:
+            if len(chain) >= MAX_DEPTH:
+                raise RuntimeError(f"Sub-workflows go at most {MAX_DEPTH} deep.")
+            if workflow_id in chain:
+                raise RuntimeError("This sub-workflow would run a workflow that is already running in this chain.")
+            async with SessionLocal() as db:
+                user = await db.get(User, user_id)
+                try:
+                    wf = await service.get_owned(db, user, workflow_id)
+                except LookupError as exc:
+                    raise RuntimeError("The sub-workflow is gone or isn't yours.") from exc
+                child = await create_run(db, user, wf, trigger="workflow", run_input=text,
+                                         meta={"parent_run": str(parent_run_id), "chain": chain})  # fmt: skip
+                child_id = child.id
+            if rec is not None:
+                rec["child_run"] = str(child_id)
+            await execute_run(child_id, run_step=run_step, decide=decide)
+        waited = 0.0
+        while True:
+            async with SessionLocal() as db:
+                child = await db.get(WorkflowRun, child_id)
+                name = ""
+                if child is not None:
+                    wf = await db.get(Workflow, child.workflow_id)
+                    name = wf.name if wf is not None else ""
+            if child is None:
+                return {"status": "failed", "error": "The sub-workflow's run is gone.", "run_id": str(child_id)}
+            if child.status not in ("queued", "running") or waited >= SUB_WAIT_S:
+                break
+            await asyncio.sleep(2)  # a resumed parent whose child is still going (or was resumed elsewhere)
+            waited += 2
+        # A child parked for an approval parks the parent too; the parent wakes when the child ends (_wake_parent).
+        return {"status": child.status, "output": child.output or "", "error": child.error or "", "run_id": str(child_id), "name": name}
+
+    return run_sub
+
+
+async def _wake_parent(parent_id) -> None:
+    try:
+        rid = uuid.UUID(str(parent_id))
+        async with SessionLocal() as db:
+            if await resume_if_answered(db, rid):
+                await db.commit()
+                start_in_background(rid)
+            else:
+                await db.commit()
+    except Exception:  # noqa: BLE001
+        log.exception("workflow run %s: couldn't wake it after its sub-workflow", parent_id)
 
 
 async def _heartbeat(run_id) -> None:
@@ -450,6 +575,23 @@ async def resume_if_answered(db, run_id) -> bool:
         if s.get("items"):
             s["items"] = [dict(i) for i in s["items"]]
     changed = False
+    for rec in steps:
+        if rec.get("status") == "needs_approval" and rec.get("child_run"):
+            try:
+                child = await db.get(WorkflowRun, uuid.UUID(str(rec["child_run"])))
+            except (TypeError, ValueError):
+                child = None
+            if child is not None and child.status in ("succeeded", "failed", "declined", "expired", "needs_approval"):
+                if child.status in ("succeeded", "needs_approval"):
+                    rec["status"] = "succeeded"
+                    rec["output"] = engine._clip(child.output or "", engine.MAX_OUTPUT)
+                    data = engine.parse_json(rec["output"]) if rec["output"].lstrip()[:1] in ("{", "[") else None
+                    if data is not None:
+                        rec["data"] = data
+                else:
+                    rec["status"] = "failed"
+                    rec["error"] = (child.error or f"The sub-workflow run was {child.status}.")[:800]
+                changed = True
     for rec, parent in list(_job_records(steps)):
         try:
             job = await db.get(AgentJob, uuid.UUID(str(rec["job_id"])))
@@ -656,6 +798,8 @@ async def scheduler_loop() -> None:
         try:
             await fail_interrupted()
             await recover_runs()
+            async with SessionLocal() as db:
+                await service.delete_stale_proposals(db)
             await tick()
         except Exception:  # noqa: BLE001
             log.exception("workflow scheduler tick failed")
