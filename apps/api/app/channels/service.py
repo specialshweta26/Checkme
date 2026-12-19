@@ -87,7 +87,7 @@ def _ch(channel: str) -> registry.Channel:
 
 
 def _thing(channel: str) -> str:
-    return "number" if channel in {"whatsapp", "signal"} else "account"
+    return "number" if channel in {"whatsapp", "signal"} else "address" if channel == "email" else "account"
 
 
 def help_text(channel: str = CHANNEL) -> str:

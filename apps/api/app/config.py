@@ -345,6 +345,20 @@ class Settings(BaseSettings):
     discord_public_key: str = ""
     discord_bot_token: str = ""
 
+    # Native email channel: a dedicated Checkme mailbox (IMAP IDLE in, SMTP out). CHANNEL_EMAIL_ALLOWED_SENDERS is
+    # required: addresses, "@domain" or "*"; empty drops every message. Senders must pass DKIM/DMARC unless
+    # CHANNEL_EMAIL_REQUIRE_AUTH is false. Separate from SMTP_* (the mail Checkme itself sends).
+    channel_email_address: str = ""
+    channel_email_username: str = ""  # empty = the address
+    channel_email_password: str = ""  # an app password for the mailbox
+    channel_email_imap_host: str = ""
+    channel_email_imap_port: int = 993
+    channel_email_smtp_host: str = ""
+    channel_email_smtp_port: int = 587  # 465 = implicit TLS, else STARTTLS
+    channel_email_allowed_senders: str = ""
+    channel_email_require_auth: bool = True
+    channel_email_poll_s: int = 60  # only when the server has no IMAP IDLE
+
     # Routing knobs, tuned by the routing eval.
     route_margin: float = 0.08
     max_tool_schemas: int = 12

@@ -78,6 +78,7 @@ WhatsApp's older routes (`/api/channels/whatsapp/...`, webhooks included) are un
 | Telegram | Code shipped; on when its settings are set | Bot API webhook | [Telegram](#telegram) |
 | Slack | Code shipped; on when its settings are set | Events API + interactivity | [Slack](#slack) |
 | Discord | Code shipped; on when its settings are set | HTTP interactions (slash commands, buttons) | [Discord](#discord) |
+| Email | Code shipped; on when its settings are set | IMAP IDLE worker + SMTP | [Email](#email) |
 
 ## Telegram
 
@@ -162,6 +163,42 @@ open. People use slash commands in a DM with the app.
   - Bots are ignored, and `allowed_mentions` is empty, so replies can't ping anyone.
 - **Capabilities.** Buttons for approvals (Approve green, Deny red) and options. Replies use Discord markdown.
   Files are read from Discord's CDN only, and files the agent attaches are sent as links.
+
+## Email
+
+People email a dedicated Checkme mailbox from their own address (`app/channels/mail.py`).
+
+- **Setup.**
+  1. Create a mailbox just for this, with IMAP and SMTP access, for example a Google Workspace or Gmail account
+     with an app password.
+  2. Set:
+     - `CHANNEL_EMAIL_ADDRESS`, `CHANNEL_EMAIL_PASSWORD` and optionally `CHANNEL_EMAIL_USERNAME`;
+     - `CHANNEL_EMAIL_IMAP_HOST` (port 993);
+     - `CHANNEL_EMAIL_SMTP_HOST` (port 587 uses STARTTLS, 465 implicit TLS);
+     - `CHANNEL_EMAIL_ALLOWED_SENDERS`.
+
+     These are separate from `SMTP_*`, which is the mail Checkme itself sends.
+- **Allowlist (required).** `CHANNEL_EMAIL_ALLOWED_SENDERS` takes addresses, `@domain` entries, or `*` for anyone.
+  **Empty means nobody**: every message is dropped without a reply.
+- **Sender authentication.** The receiving server's `Authentication-Results` must show `dmarc=pass`, or a
+  `dkim=pass` whose signing domain is the From domain. Otherwise the message is dropped, so a forged From can't
+  link an address or reach anyone's agents. `CHANNEL_EMAIL_REQUIRE_AUTH=false` turns this off, for test mailboxes
+  only.
+- **Mail loops.** Auto-replies (`Auto-Submitted`), mailing lists (`List-Id`, `Precedence: bulk`) and the
+  mailbox's own address are never answered. Checkme's replies carry `Auto-Submitted: auto-replied`.
+- **Worker.** It runs in the worker process.
+  - It holds an IMAP IDLE connection on INBOX, refreshed every 29 minutes. Servers without IDLE are polled every
+    `CHANNEL_EMAIL_POLL_S` seconds (default 60).
+  - Unseen messages are fetched and marked seen, at most 25 per pass.
+  - Messages are deduplicated on `Message-ID`, so several worker processes are safe.
+  - IMAP errors back off exponentially, up to 10 minutes.
+- **Linking.** **Connect Email** opens a `mailto:` link with the subject `link CODE`. Send it from the address you
+  want to use.
+- **Messages.**
+  - Replies stay in the thread (`Re:` subject, `In-Reply-To`, `References`), as plain text with an HTML part.
+  - Quoted text and signatures are cut off before the agent reads a message.
+  - The first attachment is read. Files the agent attaches are sent as links.
+  - Approvals are "Reply YES or NO".
 
 ## Adding a channel
 
