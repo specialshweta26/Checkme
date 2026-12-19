@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.deps import current_user
-from app.goals import board, briefing, loop, service, thread
+from app.goals import board, briefing, loop, reflect, service, thread
 from app.models import User
 
 router = APIRouter(prefix="/goals", tags=["goals"])
@@ -282,3 +282,73 @@ async def briefing_now(user: User = Depends(current_user), db: AsyncSession = De
         return {"briefing": briefing.serialize(prev)}
     note = await briefing.make(db, user, now, calendar=loop.calendar_next_day)
     return {"briefing": briefing.serialize(note)}
+
+
+# ---------------------------------------------------------------- goal reflect (docs/GOALS.md)
+
+
+@router.get("/proposals")
+async def list_proposals(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Open reflect suggestions to finish, retire or reword a goal (suggested new goals are proposed goals)."""
+    from sqlalchemy import select
+
+    from app.models import LoopNote
+
+    notes = (
+        await db.execute(
+            select(LoopNote).where(LoopNote.user_id == user.id, LoopNote.kind == "reflect", LoopNote.status == "new")
+            .order_by(LoopNote.created_at.desc()).limit(10)
+        )
+    ).scalars().all()  # fmt: skip
+    texts = {g.short_id: g.text for g in await service.list_goals(db, user.id)}
+    return {"proposals": [reflect.serialize(n, texts.get((n.data or {}).get("goal", ""), "")) for n in notes
+                          if (n.data or {}).get("goal") in texts]}  # fmt: skip
+
+
+@router.post("/proposals/{note_id}/accept")
+async def accept_proposal(note_id: int, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        return {"goal": await reflect.accept(db, user.id, note_id)}
+    except service.GoalError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/proposals/{note_id}/dismiss")
+async def dismiss_proposal(note_id: int, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    from app.models import LoopNote
+
+    note = await db.get(LoopNote, note_id)
+    if note is None or note.user_id != user.id or note.kind != "reflect":
+        raise HTTPException(404, "No such suggestion")
+    note.status = "dismissed"
+    await db.commit()
+    return {"dismissed": True}
+
+
+@router.post("/reflect")
+async def reflect_now(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Suggest goal changes now (at most every 10 minutes). Nothing changes until the user accepts a suggestion."""
+    from datetime import datetime, timezone
+
+    from sqlalchemy import select
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    from app.models import LoopState
+
+    now = datetime.now(timezone.utc)
+    await db.execute(pg_insert(LoopState).values(user_id=user.id, enabled=True, settings={}, ticks=0, error="")
+                     .on_conflict_do_nothing(index_elements=["user_id"]))  # fmt: skip
+    state = (await db.execute(select(LoopState).where(LoopState.user_id == user.id).with_for_update())).scalar_one()
+    last = (state.settings or {}).get("reflect_now_at")
+    try:
+        if last and now - datetime.fromisoformat(last) < reflect.ON_DEMAND_GAP:
+            await db.rollback()
+            raise HTTPException(429, "Suggestions were made a few minutes ago. Try again later.")
+    except ValueError:
+        pass
+    state.settings = {**(state.settings or {}), "reflect_now_at": now.isoformat()}
+    await db.commit()
+    try:
+        return await reflect.run(db, user, now)
+    except ValueError as exc:
+        raise HTTPException(502, f"Couldn't make suggestions now: {exc}") from exc
