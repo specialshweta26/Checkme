@@ -10,6 +10,10 @@ export type Goal = {
   note?: string;
 };
 
+type Proposal = { id: number; op: "done" | "retire" | "reword"; goal_id: string; goal_text: string; text: string; why: string };
+
+const OP_LABEL: Record<Proposal["op"], string> = { done: "Mark done", retire: "Retire", reword: "Reword" };
+
 /** Long-term goals on Today (docs/GOALS.md): what the user is working toward. Every agent reads the active ones.
  * Goals an agent suggested wait here for Accept; nothing an agent proposes goes live on its own. */
 export function GoalsPanel({ onActive }: { onActive?: (count: number) => void } = {}) {
@@ -21,6 +25,8 @@ export function GoalsPanel({ onActive }: { onActive?: (count: number) => void } 
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [proposals, setProposals] = useState<Proposal[]>([]);
+  const [reflectNote, setReflectNote] = useState("");
 
   async function load() {
     const res = await fetch("/api/goals", { credentials: "include" });
@@ -31,6 +37,39 @@ export function GoalsPanel({ onActive }: { onActive?: (count: number) => void } 
       onActive?.(rows.filter((g) => g.status === "active").length);
       if (data.max_active) setMax(data.max_active);
       setLoaded(true);
+    }
+    const more = await fetch("/api/goals/proposals", { credentials: "include" }).catch(() => null);
+    if (more && more.ok) {
+      const d = await more.json().catch(() => ({}));
+      setProposals(Array.isArray(d.proposals) ? d.proposals : []);
+    }
+  }
+
+  async function decide(id: number, verb: "accept" | "dismiss") {
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch(`/api/goals/proposals/${id}/${verb}`, { method: "POST", credentials: "include" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) setError(typeof data.detail === "string" ? data.detail : "That didn't save.");
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function suggest() {
+    setBusy(true);
+    setError("");
+    setReflectNote("");
+    try {
+      const res = await fetch("/api/goals/reflect", { method: "POST", credentials: "include" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) setError(typeof data.detail === "string" ? data.detail : "Couldn't suggest changes now.");
+      else setReflectNote(data.reason || (data.proposed ? "Suggestions are above. Nothing changes until you accept." : "No changes to suggest. Your goals look current."));
+      await load();
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -90,7 +129,44 @@ export function GoalsPanel({ onActive }: { onActive?: (count: number) => void } 
         <h2 id="goals-title">Goals</h2>
         {active.length > 0 ? <span className="today-count">{active.length}</span> : null}
         <span className="goals-hint">Your bots weigh their work against these.</span>
+        {active.length > 0 ? (
+          <button type="button" className="goals-suggest" disabled={busy} onClick={suggest}>
+            Suggest changes
+          </button>
+        ) : null}
       </header>
+      {reflectNote ? (
+        <p className="goals-full" role="status">
+          {reflectNote}
+        </p>
+      ) : null}
+      {proposals.length > 0 ? (
+        <ul className="goals-list goals-proposed" aria-label="Suggested changes">
+          {proposals.map((p) => (
+            <li key={p.id}>
+              <span className="goals-tag">{OP_LABEL[p.op] || "Change"}</span>
+              <span className="goals-text">
+                {p.op === "reword" ? (
+                  <>
+                    {p.goal_text} → {p.text}
+                  </>
+                ) : (
+                  p.goal_text
+                )}
+                <small>{p.why}</small>
+              </span>
+              <span className="goals-actions">
+                <button type="button" className="goals-accept" disabled={busy} onClick={() => decide(p.id, "accept")}>
+                  Accept
+                </button>
+                <button type="button" disabled={busy} onClick={() => decide(p.id, "dismiss")}>
+                  Dismiss
+                </button>
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {proposed.length > 0 ? (
         <ul className="goals-list goals-proposed" aria-label="Suggested goals">
           {proposed.map((goal) => (
