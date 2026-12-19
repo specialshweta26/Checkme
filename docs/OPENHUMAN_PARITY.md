@@ -234,6 +234,24 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 - Any failure (no model, timeout, unreadable output) runs the deep agent on the raw text as before. `INBOUND_TRIAGE=false`
   turns it off.
 
+### Built (4.2 worker contract)
+- `app/agent/outcome.py`: every worker ends `done`, `question` or `incomplete` (root cause, tried, next step).
+- Workers (background jobs at any depth, teammates) get `ask_user` and `report_incomplete`. Chat turns don't: they
+  answer in the chat.
+- A delegated worker's question parks it as `waiting_input`; its root job asks the user in the chat (and on WhatsApp)
+  as "<agent> asks: …". The answer is handed to the worker by the job worker's tick (`deliver_answers`) and it resumes;
+  further questions from sibling workers queue and are asked one at a time. A question with no root waiting on its
+  workers ends the worker `incomplete` instead of hanging.
+- `incomplete` jobs end `failed` with the report as result and error, and `meta.outcome` holds the fields; the parent's
+  resume prompt reads the report. Crashes, the stall watchdog and repeated restarts write a report from the error and
+  the timeline steps.
+- Teammates: a crash or an incomplete report comes back to the asking agent as its reply instead of failing the turn.
+- Workflow and supervisor steps: an incomplete step is recorded with `report`; the supervisor reads "(incomplete)
+  Couldn't finish: …"; a question in an unattended run becomes the reason it couldn't finish.
+- `app/agent/no_progress.py`: a middleware on every run. After `NO_PROGRESS_LIMIT` (8) tool calls in a row return only
+  results already seen, it warns once; after 1.5x it stops running tools and the run ends `incomplete`. Waiting and
+  bookkeeping tools aren't counted. `NO_PROGRESS_LIMIT=0` turns it off.
+
 ## 5. Messaging channels
 
 ### What OpenHuman does
@@ -294,7 +312,8 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 | 2b First-turn scout | Planned | |
 | 3 Workflows | Planned | |
 | 4.1 Triage (channels, webhooks, mail and meeting triggers) | Built | (this PR) |
-| 4.2 Worker contract, 4.3 thread summary | Planned | |
+| 4.2 Worker contract and no-progress breaker | Built | (stacked PR) |
+| 4.3 Thread summary | Planned | |
 | 1, 5 | Planned | |
 | 6 Images (OpenAI, BYOK + platform) | Built | (this PR) |
 | 6 Video | No provider chosen | |

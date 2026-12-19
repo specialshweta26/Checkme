@@ -147,7 +147,16 @@ def make_step_runner(user_id, wf_name: str):
                 )
             )  # fmt: skip
             await db.commit()
+            from app.agent import outcome
+
+            report = outcome.incomplete_of(result)
+            if report is None and result.get("question") and not pending:
+                # Nobody is in a workflow run to answer mid-way: the question becomes the reason it couldn't finish.
+                q = result["question"]
+                report = {"root_cause": f"Needs an answer: {q.get('question') if isinstance(q, dict) else q}",
+                          "tried": [], "next_step": "Put the answer in the workflow's instruction or input and run it again."}  # fmt: skip
             return {
+                "incomplete": report,
                 "text": text,
                 "used_tools": [str(t) for t in (result.get("used_tools") or [])],
                 "pending": bool(job_id),

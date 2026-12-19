@@ -143,6 +143,8 @@ class RunContext:
     job: Any = None  # AgentJob when running in the background worker
     jobs_started: list = field(default_factory=list)  # jobs this turn queued (start_coding_job / delegate)
     question: dict | None = None  # ask_user: {question, options, waiting_for?} -> job waits / chat buttons
+    incomplete: dict | None = None  # report_incomplete / the no-progress breaker: {root_cause, tried, next_step}
+    breaker: Any = None  # app/agent/no_progress.Breaker for this run
     prs: list = field(default_factory=list)  # PRs opened or updated this turn
     merged: list = field(default_factory=list)  # PRs merged this turn
     repo: str = ""  # repo this turn worked on
@@ -3371,6 +3373,49 @@ async def sandbox_shell(ctx: RunContext, command: str, cwd: str | None = None, t
     return await computer_harness.cloud_exec(ctx, command, cwd, coding.clamp_timeout(timeout))
 
 
+class ReportIncompleteInput(BaseModel):
+    root_cause: str = Field(description="Why the task can't be finished, in one or two sentences: the real blocker, not a symptom.")
+    tried: list[str] = Field(default_factory=list, description="What you tried, briefly, one item per attempt.")
+    next_step: str = Field(default="", description="The one next step that would unblock it (for the user or whoever asked you).")
+
+
+def _outcome_tools(ctx: RunContext, have: set[str]) -> list[StructuredTool]:
+    """How a worker ends (app/agent/outcome.py): ask_user parks it on a question, report_incomplete says why it couldn't
+    finish. Only for workers: background jobs at any depth and teammates; a chat turn answers in the chat itself."""
+    if ctx.job is None and ctx.teammate_depth == 0:
+        return []
+    out: list[StructuredTool] = []
+
+    async def ask(question: str, options: list[str], waiting_for: str = "") -> str:
+        """Ask the user one short question with 2-5 options when only they can unblock the task (a choice between real alternatives, a missing detail, a destructive step). The job pauses and continues with their answer. Never ask them to configure, connect or install something. Otherwise decide and proceed. End your turn after asking."""
+        ctx.used_tools.append("ask_user")
+        opts = [str(o).strip() for o in options or [] if str(o).strip()][:5]
+        if not question.strip() or len(opts) < 2:
+            return dumps({"error": "Give a question and 2-5 options."}, 500)
+        ctx.question = {"question": question.strip()[:400], "options": opts}
+        if waiting_for.strip():
+            ctx.question["waiting_for"] = waiting_for.strip()[:40]
+        return dumps({"asked": True, "note": "End your turn now with the question in one line."}, 500)
+
+    async def report_incomplete(root_cause: str, tried: list[str] | None = None, next_step: str = "") -> str:
+        """Use when you can't finish the task and the user can't unblock it with one answer: say the root cause, what you tried and the next step. Never end without a result, a question (ask_user) or this report. End your turn after it with a one-line summary."""
+        from app.agent import outcome
+
+        ctx.used_tools.append("report_incomplete")
+        report = outcome.clean({"root_cause": root_cause, "tried": tried or [], "next_step": next_step})
+        if report is None:
+            return dumps({"error": "Give the root cause."}, 300)
+        ctx.incomplete = report
+        return dumps({"reported": True, "note": "End your turn now with a one-line summary."}, 300)
+
+    if "ask_user" not in have:
+        out.append(StructuredTool.from_function(coroutine=ask, name="ask_user", description=ask.__doc__, args_schema=AskUserInput))
+    out.append(StructuredTool.from_function(
+        coroutine=report_incomplete, name="report_incomplete", description=report_incomplete.__doc__, args_schema=ReportIncompleteInput,
+    ))  # fmt: skip
+    return out
+
+
 def harness_tools(ctx: RunContext) -> list[StructuredTool]:
     async def list_connectors() -> str:
         """List this user's enabled connectors. Start here when you are unsure which source to use. Other users have different connectors."""
@@ -3989,8 +4034,9 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
                 StructuredTool.from_function(coroutine=remember_coding, name="remember_coding", description=remember_coding.__doc__, args_schema=RememberCodingInput),
             ]
         )
-        if ctx.job is None or (getattr(ctx.job, "depth", 1) or 1) <= 1:
-            # Only the user-facing level asks questions: chat turns and root jobs (children report to their parent).
+        if ctx.job is None and ctx.teammate_depth == 0:
+            # Chat turns of a coding agent ask with buttons; workers (jobs at any depth, teammates) get ask_user from
+            # _outcome_tools, where a child's question reaches the user through its root job.
             tools.append(StructuredTool.from_function(coroutine=ask, name="ask_user", description=ask.__doc__, args_schema=AskUserInput))
         if ctx.job is None and ctx.db is not None and (ctx.teammate_depth == 0 or coding_mod.is_coding_agent(ctx.agent)):
             # Coding teammates reached through ask_teammate (group chats) may start jobs too, so long work (and
@@ -4088,6 +4134,7 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
             ),
         ]
     )
+    tools.extend(_outcome_tools(ctx, {t.name for t in tools}))
     return tools
 
 
@@ -4570,6 +4617,11 @@ def build_agent(ctx: RunContext, prompt: str):
     squeeze = compress.middleware(ctx)
     if squeeze is not None:
         middleware = [*middleware, squeeze]
+    from app.agent import no_progress
+
+    breaker = no_progress.middleware(ctx)
+    if breaker is not None:
+        middleware = [*middleware, breaker]  # inside compression, so it sees each tool's full result
     hidden = list(getattr(ctx, "hidden_tools", None) or []) if ctx is not None else []
     if hidden:
         from app.agent import tool_scope
@@ -4811,9 +4863,21 @@ async def _ask_teammate(ctx: RunContext, agent_id: str, prompt: str) -> dict:
             progress=ctx.progress.child(member.name) if ctx.progress is not None else None,
         )
     except Exception as exc:
+        from app.agent import cancel as run_cancel
+        from app.agent import outcome
+
         handoffs.mark_finished(receipt, "failed", str(exc))
-        raise
-    handoffs.mark_finished(receipt, "failed" if nested.get("error") and not nested.get("text") else "done", nested.get("text") or nested.get("error") or "")
+        if isinstance(exc, run_cancel.TurnCancelled) or run_cancel.is_cancelled():
+            raise
+        # A teammate that crashes reports why instead of taking the whole turn down (app/agent/outcome.py).
+        log.warning("teammate %s failed: %s", member.name, type(exc).__name__)
+        report = outcome.from_exception(exc)
+        return {"from": member.name, "agent_id": str(member.id), "state": outcome.INCOMPLETE, "incomplete": report,
+                "reply": outcome.report_text(report)}  # fmt: skip
+    from app.agent import outcome
+
+    report = outcome.incomplete_of(nested)
+    handoffs.mark_finished(receipt, "failed" if report else "done", nested.get("text") or (outcome.report_text(report) if report else ""))
     ctx.used_tools.append(f"ask_teammate:{member.name}")
     if handed:
         await _take_back_state(ctx, handed["id"], nested.get("text") or "", member.name)
@@ -4849,7 +4913,11 @@ async def _ask_teammate(ctx: RunContext, agent_id: str, prompt: str) -> dict:
         "attachments": nested.get("attachments") or [],
     }
     ctx.thread.append(item)
-    return {"from": member.name, "agent_id": str(member.id), "reply": item["text"]}
+    out = {"from": member.name, "agent_id": str(member.id), "reply": item["text"], "state": outcome.state_of(nested)}
+    if report:
+        out["incomplete"] = report
+        out["reply"] = (item["text"] + "\n\n" if item["text"] else "") + outcome.report_text(report)
+    return out
 
 
 async def _do_what_was_promised(ctx, graph, text, result, progress, callbacks, limit, thread) -> str:
@@ -5778,6 +5846,7 @@ async def _run_deep_agent(
         "workspace_changed": ctx.workspace_changed,
         "jobs_started": ctx.jobs_started,
         "question": ctx.question,
+        "incomplete": ctx.incomplete,
         "prs": ctx.prs,
         "merged": ctx.merged,
         "repo": ctx.repo,
