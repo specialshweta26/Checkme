@@ -148,7 +148,14 @@ export function Brain({ kbId, kbName, onClose }: { kbId: string; kbName: string;
     if (!data) return null;
     const g = buildGraph(data);
     settle(g.nodes, g.edges);
-    return g;
+    // Fit the picture to the nodes (room on the right for labels), whatever size the graph settled to.
+    const xs = g.nodes.map((n) => n.x);
+    const ys = g.nodes.map((n) => n.y);
+    const x0 = Math.min(...xs, W / 2) - 40;
+    const y0 = Math.min(...ys, H / 2) - 30;
+    const bw = Math.max(Math.max(...xs, W / 2) - x0 + 150, 360);
+    const bh = Math.max(Math.max(...ys, H / 2) - y0 + 30, 240);
+    return { ...g, box: { x: x0, y: y0, w: bw, h: bh } };
   }, [data]);
 
   const near = useMemo(() => {
@@ -211,7 +218,7 @@ export function Brain({ kbId, kbName, onClose }: { kbId: string; kbName: string;
             <div className="kb-graph-wrap">
               <svg
                 className="kb-graph"
-                viewBox={`0 0 ${W} ${H}`}
+                viewBox={`${graph!.box.x} ${graph!.box.y} ${graph!.box.w} ${graph!.box.h}`}
                 role="img"
                 aria-label="Memory graph"
                 onWheel={(e) => {
@@ -221,15 +228,19 @@ export function Brain({ kbId, kbName, onClose }: { kbId: string; kbName: string;
                 onPointerDown={(e) => (drag.current = { x: e.clientX, y: e.clientY })}
                 onPointerMove={(e) => {
                   if (!drag.current) return;
-                  const dx = e.clientX - drag.current.x;
-                  const dy = e.clientY - drag.current.y;
+                  // Screen pixels to drawing units, so the graph follows the pointer at any size.
+                  const unit = graph!.box.w / (e.currentTarget.getBoundingClientRect().width || graph!.box.w);
+                  const dx = (e.clientX - drag.current.x) * unit;
+                  const dy = (e.clientY - drag.current.y) * unit;
                   drag.current = { x: e.clientX, y: e.clientY };
                   setView((v) => ({ ...v, x: v.x + dx, y: v.y + dy }));
                 }}
                 onPointerUp={() => (drag.current = null)}
                 onPointerLeave={() => (drag.current = null)}
               >
-                <g transform={`translate(${view.x} ${view.y}) translate(${W / 2} ${H / 2}) scale(${view.k}) translate(${-W / 2} ${-H / 2})`}>
+                <g
+                  transform={`translate(${view.x} ${view.y}) translate(${graph!.box.x + graph!.box.w / 2} ${graph!.box.y + graph!.box.h / 2}) scale(${view.k}) translate(${-(graph!.box.x + graph!.box.w / 2)} ${-(graph!.box.y + graph!.box.h / 2)})`}
+                >
                   {graph!.edges.map((e, i) => {
                     const a = byId.get(e.a)!;
                     const b = byId.get(e.b)!;
@@ -242,7 +253,7 @@ export function Brain({ kbId, kbName, onClose }: { kbId: string; kbName: string;
                     return (
                       <g key={n.id} className={dim ? "kb-node dim" : "kb-node"} onClick={(ev) => { ev.stopPropagation(); setPicked(n.id === picked ? "" : n.id); }}>
                         <circle cx={n.x} cy={n.y} r={r} fill={COLORS[n.kind]} stroke={n.id === picked ? "currentColor" : "none"} strokeWidth={2} />
-                        {n.degree > 2 || near.has(n.id) ? (
+                        {graph!.nodes.length <= 60 || n.degree > 2 || near.has(n.id) ? (
                           <text x={n.x + r + 3} y={n.y + 3}>
                             {n.label}
                           </text>
