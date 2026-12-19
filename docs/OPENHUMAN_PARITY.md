@@ -333,16 +333,44 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 | 4.1 Triage (channels, webhooks, mail and meeting triggers) | Live for webhook events (tested 19 Dec); channel messages not live-tested (no WhatsApp sender here) | [#342](https://github.com/specialshweta26/Checkme/pull/342), [#369](https://github.com/specialshweta26/Checkme/pull/369) |
 | 4.2 Worker contract and no-progress breaker | Live: child questions round trip (tested 19 Dec); a worker that can't finish still answers in prose | [#352](https://github.com/specialshweta26/Checkme/pull/352), [#372](https://github.com/specialshweta26/Checkme/pull/372) |
 | 4.3 Rolling summary for long channel threads | Deployed; not live-tested (needs a real channel thread) | [#353](https://github.com/specialshweta26/Checkme/pull/353) |
-| 1.1 Goals | Merged; deploy and live check pending | [#341](https://github.com/specialshweta26/Checkme/pull/341) |
-| 1.2 Conversation goal and token budget | Merged; deploy and live check pending | [#347](https://github.com/specialshweta26/Checkme/pull/347) |
-| 1.3 Task board per conversation | Merged; deploy and live check pending | [#362](https://github.com/specialshweta26/Checkme/pull/362) |
-| 1.4 Background loop | Merged; deploy and live check pending | [#364](https://github.com/specialshweta26/Checkme/pull/364) |
-| 1.5 Morning briefing | Merged; deploy and live check pending | [#365](https://github.com/specialshweta26/Checkme/pull/365) |
-| 1.6 Goal reflect | Built | [#366](https://github.com/specialshweta26/Checkme/pull/366) |
+| 1.1 Goals | Live (tested 19 Dec on cb2d787) | [#341](https://github.com/specialshweta26/Checkme/pull/341) |
+| 1.2 Conversation goal and token budget | Live (tested 19 Dec on cb2d787) | [#347](https://github.com/specialshweta26/Checkme/pull/347) |
+| 1.3 Task board per conversation | Live (tested 19 Dec on cb2d787); phone board button in the follow-up fix | [#362](https://github.com/specialshweta26/Checkme/pull/362) |
+| 1.4 Background loop | Live (tested 19 Dec on cb2d787); an escalation on production not yet seen | [#364](https://github.com/specialshweta26/Checkme/pull/364) |
+| 1.5 Morning briefing | Live (tested 19 Dec on cb2d787); WhatsApp delivery not tested | [#365](https://github.com/specialshweta26/Checkme/pull/365) |
+| 1.6 Goal reflect | Live (tested 19 Dec on cb2d787); no-op and overflow fixes in the follow-up fix | [#366](https://github.com/specialshweta26/Checkme/pull/366) |
 | 5 | Planned | |
 | 6 Images (OpenAI, BYOK + platform) | Deployed. Live test, 19 Dec (retested): still "model does not exist" for every image model on the keys Lumio uses; account-side, not code | PRs 336, 349, 356, 360 |
 | 6 Video | No provider chosen | |
 | 7 Meeting bot (self-hosted, E2B) | Deployed. Live test, 19 Dec (after the E2B top-up): the sandbox starts, the bot installs, opens the link and reports back (starting → joining → failed on a fake Meet code). Capturing captions in a real call is not yet verified | PRs 343, 349 |
+
+## Live test: group 1 (19 December 2026, production `cb2d787`)
+
+**Passed:**
+- Goals: added one on Today, and the chat agent read it back (`goals_list`).
+- Morning briefing: "Brief me now" built Highlights, Action items and FYI from real jobs, approvals and mail.
+- Background loop: it ticked on its own after the deploy, and "Check now" ran a clean second tick (ticks 2, no error).
+  The model chose skip, since nothing new matched the test goal.
+- Conversation goal: the agent set it (`goal_set`) and added two board cards (`todo_add`). It left out the
+  budget, as designed: only the user sets one.
+- Token budget: set 120,000 in the goal bar. The next turn took it to 154,869 and the bar turned "Budget used up"
+  with Raise budget. The turn after was held with the budget message and used no model call.
+- Board: the agent moved a card (`todo_update`), the drawer showed it, and a card added by hand saved.
+- Reflect: the weekly run fired by itself after the deploy and showed a proposal; Accept applied it. "Suggest changes"
+  answered "No changes to suggest".
+- Today at 375, 768 and 1366 px, and the chat goal bar at 375 and 768 px, have no overflow.
+
+**Found and fixed (follow-up PR):**
+- A reflect proposal's reason didn't wrap, so the Today cards grew to 1,888 px on a 1,024 px screen.
+- Reflect proposed a "reword" with the same words. Changes that change nothing are now dropped.
+- At 768 px and below the chat header is hidden, and the board button with it. The phone top bar now has one.
+- The background check switch is now a 44 px touch target.
+
+**Not covered:** a loop escalation (a plan card) on production; the briefing sent through WhatsApp (no channel
+connected); a briefing at the real morning time. All are covered by tests.
+
+Note: a token budget counts every input token, cached ones included, so one Chief turn with tools is about 50,000 to
+100,000 tokens. Pick budgets with that in mind.
 
 ## Live test: group 2 (19 December 2026, production `5885fd2`)
 

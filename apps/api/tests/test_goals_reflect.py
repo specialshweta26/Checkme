@@ -24,6 +24,17 @@ def test_parse_keeps_minimal_valid_changes():
     assert [(c["op"], c["goal"]) for c in out] == [("add", ""), ("done", "g1aa")]
 
 
+def test_changes_that_change_nothing_are_dropped():
+    goals_by_id = {"g1aa": "Keep vendor follow-ups under a week", "g2bb": "Ship the app"}
+    raw = json.dumps({"changes": [
+        {"op": "reword", "goal": "g1aa", "text": "keep vendor follow-ups  under a week.", "why": "same words"},
+        {"op": "add", "text": "Ship the app", "why": "already a goal"},
+        {"op": "reword", "goal": "g2bb", "text": "Ship the app by March", "why": "said March twice"},
+    ]})
+    out = reflect.parse_changes(raw, goals_by_id)
+    assert [(c["op"], c["goal"], c["text"]) for c in out] == [("reword", "g2bb", "Ship the app by March")]
+
+
 def test_at_most_four():
     raw = json.dumps({"changes": [{"op": "add", "text": f"Goal {i}", "why": "w"} for i in range(9)]})
     assert len(reflect.parse_changes(raw, set())) == reflect.MAX_PROPOSALS

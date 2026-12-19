@@ -68,7 +68,7 @@ Allowed changes:
 - "add": a goal the user has clearly and repeatedly started working toward and that isn't on the list.
 - "done": a goal the evidence shows is clearly achieved.
 - "retire": a goal the user clearly dropped (said so, or changed direction).
-- "reword": the goal is right but its wording no longer matches what the user is doing.
+- "reword": the goal is right but its wording no longer matches what the user is doing. Give new words, never the same ones.
 Don't propose anything from a single passing mention or a one-off task. At most {max} changes. Each needs "why":
 a short reason that points at the evidence. Return JSON only:
 {{"changes": [{{"op": "add|done|retire|reword", "goal": "<id, not for add>", "text": "<for add and reword>", "why": "<short>"}}]}}"""
@@ -79,8 +79,16 @@ def build_prompt(goal_rows: list[Goal], ev: dict) -> str:
     return PROMPT.format(goals=lines, evidence=json.dumps(ev, ensure_ascii=False)[:10000], max=MAX_PROPOSALS)
 
 
-def parse_changes(raw: str, goal_ids: set[str]) -> list[dict]:
+def _same(a: str, b: str) -> bool:
+    return " ".join(a.lower().split()).strip(" .") == " ".join(b.lower().split()).strip(" .")
+
+
+def parse_changes(raw: str, goal_ids: set[str] | dict[str, str]) -> list[dict]:
+    """Keep valid changes. With goal texts (id -> text), drop a reword that keeps the same words and an add that
+    repeats a goal already there: they change nothing and only cost the user a click."""
     from app.inbox.service import parse_json_object
+
+    texts = goal_ids if isinstance(goal_ids, dict) else {}
 
     data = parse_json_object(raw)
     if not isinstance(data, dict) or not isinstance(data.get("changes"), list):
@@ -96,12 +104,12 @@ def parse_changes(raw: str, goal_ids: set[str]) -> list[dict]:
         if op not in OPS or not why:
             continue
         if op == "add":
-            if not text:
+            if not text or any(_same(text, t) for t in texts.values()):
                 continue
         else:
             if gid not in goal_ids or gid in touched:
                 continue
-            if op == "reword" and not text:
+            if op == "reword" and (not text or _same(text, texts.get(gid, ""))):
                 continue
             touched.add(gid)
         out.append({"op": op, "goal": gid if op != "add" else "", "text": text if op in ("add", "reword") else "", "why": why})
@@ -148,7 +156,7 @@ async def run(db: AsyncSession, user: User, now: datetime, model: Callable[[str]
         return {"proposed": 0, "reason": "Not enough recent activity to suggest changes."}
     with metered(user.id, "memory"):
         raw = await (model or ask_model)(build_prompt(goal_rows, ev))
-    changes = parse_changes(raw, {g.short_id for g in goal_rows})
+    changes = parse_changes(raw, {g.short_id: g.text for g in goal_rows})
     return {"proposed": await propose(db, user.id, changes)}
 
 
