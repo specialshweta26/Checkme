@@ -425,20 +425,39 @@ async def test_workflows_can_be_built_changed_and_run_from_chat(wired):
         tpl = await wf.list_templates(ctx, "Operations")
         assert {t["key"] for t in tpl["templates"]} >= {"vendor_followups", "kpi_digest"}
 
-        # From a template, adapted: a step for a named agent and a weekday schedule. Nothing is saved yet.
+        # From a template, adapted: a step for a named agent and a weekday schedule. It is saved as a proposal: off,
+        # nothing armed, and it can't run until Save & enable on its card.
         card = await wf.request_create(ctx, template="vendor_followups", name="Chase vendors",
                                        trigger={"type": "schedule", "schedule": {"kind": "weekdays", "at": "09:00"}},
                                        steps=[{"name": "Find overdue", "instruction": "List overdue vendor threads as JSON.", "output_schema": {"type": "object"}},
                                               {"name": "Draft", "instruction": "Draft one follow-up", "agent": "writer"}])  # fmt: skip
-        assert card["status"] == "awaiting_user_confirmation" and "Weekdays at 09:00" in card["preview"]["text"]
+        assert card["status"] == "proposed" and "Weekdays at 09:00" in card["preview"]["text"]
         assert "2. Draft — Writer" in card["preview"]["text"]
-        assert (await db.execute(Workflow.__table__.select().where(Workflow.user_id == user.id))).all() == []
+        shown = ctx.pending[0]
+        assert shown["title"] == "Save & enable workflow: Chase vendors" and shown["preview"]["kind"] == "workflow_proposal"
+        assert shown["preview"]["steps"][1] == {"name": "Draft", "who": "Writer", "does": "Draft one follow-up", "extras": []}
+        draft = await db.get(Workflow, __import__("uuid").UUID(card["id"]))
+        assert draft.enabled is False and draft.next_run_at is None and draft.options["status"] == "proposed"
+        from app.workflows import runner
+
+        with pytest.raises(runner.NotSaved):
+            await runner.create_run(db, user, draft, trigger="manual", run_input="")
+        with pytest.raises(service.WorkflowError, match="Save & enable"):
+            await service.update(db, user, draft, {"enabled": True})
+        assert "proposal" in (await wf.start_run(ctx, "Chase vendors"))["error"]
+        # Asking for a change before saving updates the draft and shows a fresh card.
+        ctx.pending.clear()
+        again = await wf.request_update(ctx, "chase", name="Chase vendors", enabled=True)
+        assert again["status"] == "proposed" and len(ctx.pending) == 1
         payload = read_confirm(ctx.pending[0]["token"])["payload"]
-        assert payload["slug"] == wf.SLUG and payload["tool"] == wf.CREATE
+        assert payload["slug"] == wf.SLUG and payload["tool"] == wf.ENABLE
         made = await wf.run_confirmed(ctx, payload["tool"], payload["args"])
-        assert made["ok"] and made["trigger"] == "Weekdays at 09:00" and made["link"].endswith(made["id"])
+        assert made["ok"] and made["enabled"] and made["trigger"] == "Weekdays at 09:00" and made["link"].endswith(made["id"])
         row = await db.get(Workflow, __import__("uuid").UUID(made["id"]))
+        await db.refresh(row)
         assert row.steps[1]["agent_id"] == str(writer.id) and row.template_key == "vendor_followups"
+        assert row.enabled and row.next_run_at is not None and "status" not in row.options
+        assert "already saved" in (await wf.run_confirmed(ctx, payload["tool"], payload["args"]))["error"]
 
         # Change it by name: off, and a daily schedule.
         ctx.pending.clear()
@@ -591,3 +610,57 @@ async def test_a_scheduled_run_never_overlaps_one_still_going(wired):
             await runner.create_run(db, user, row, trigger="schedule", run_input="")
         # The user can still start one by hand.
         assert (await runner.create_run(db, user, row, trigger="manual", run_input="")).status == "queued"
+
+
+async def test_dedup_remembers_items_across_runs_and_sub_workflows_run_as_child_runs(wired):
+    factory, calls = wired
+    user, _ = await _user_with_agents(factory)
+    async with _client(factory, user) as c:
+        child = (await c.post("/api/workflows", json={"name": "Child", "mode": "sequential", "steps": [
+            {"name": "Shout", "type": "code", "config": {"code": "[x.upper() for x in input]"}}]})).json()  # fmt: skip
+        parent = (await c.post("/api/workflows", json={"name": "Parent", "mode": "sequential", "steps": [
+            {"id": "new", "name": "New", "type": "dedup", "config": {"from": "input"}},
+            {"id": "sub", "name": "Sub", "type": "sub_workflow", "config": {"workflow_id": child["id"], "from": "previous"}},
+        ]})).json()  # fmt: skip
+        assert parent["steps"][1]["type"] == "sub_workflow", parent
+        first = await _wait(c, (await c.post(f"/api/workflows/{parent['id']}/run", json={"input": "a\nb"})).json()["id"])
+        assert first["status"] == "succeeded", (first["error"], [(s["id"], s["status"], s.get("error")) for s in first["steps"]])
+        assert first["steps"][0]["data"] == ["a", "b"] and '"A"' in first["output"] and calls == []
+        kids = (await c.get(f"/api/workflows/{child['id']}/runs")).json()["runs"]
+        assert len(kids) == 1 and kids[0]["trigger"] == "workflow" and kids[0]["status"] == "succeeded"
+        second = await _wait(c, (await c.post(f"/api/workflows/{parent['id']}/run", json={"input": "b\nc"})).json()["id"])
+        assert second["steps"][0]["data"] == ["c"], second["steps"][0]
+        # A workflow can't run itself, nor another user's workflow.
+        bad = await c.patch(f"/api/workflows/{child['id']}", json={"steps": [
+            {"name": "Loop", "type": "sub_workflow", "config": {"workflow_id": child["id"]}}]})  # fmt: skip
+        assert bad.status_code == 400 and "itself" in bad.json()["detail"]
+    other, _ = await _user_with_agents(factory)
+    async with _client(factory, other) as c:
+        bad = await c.post("/api/workflows", json={"name": "Steal", "mode": "single", "steps": [
+            {"name": "S", "type": "sub_workflow", "config": {"workflow_id": child["id"]}}]})  # fmt: skip
+        assert bad.status_code == 400 and "you don't have" in bad.json()["detail"]
+
+
+async def test_a_proposal_arms_nothing_until_save_and_enable_and_stale_ones_are_deleted(wired):
+    from sqlalchemy import update
+
+    from app.models import Automation, Workflow
+
+    factory, _ = wired
+    user, _ = await _user_with_agents(factory)
+    body = {"name": "Mail watch", "mode": "single", "steps": [{"name": "Read", "instruction": "Summarise"}], "trigger": {"type": "mail", "sender": "@acme.com"}}
+    async with factory() as db:
+        row, secret = await service.create(db, user, body, proposed=True)
+        assert secret is None and row.enabled is False and "automation_id" not in (row.options or {})
+        hook, hook_secret = await service.create(db, user, {**body, "name": "Hook", "trigger": {"type": "webhook"}}, proposed=True)
+        assert hook_secret is None and hook.webhook_secret_hash is None
+        assert service.serialize(hook)["proposed"] is True
+        row, _ = await service.enable_proposal(db, user, row)
+        assert row.enabled and (await db.get(Automation, int(row.options["automation_id"]))).enabled
+        hook, hook_secret = await service.enable_proposal(db, user, hook)
+        assert hook_secret and service.secret_matches(hook_secret, hook.webhook_secret_hash)
+        old, _ = await service.create(db, user, {**body, "name": "Old", "trigger": {"type": "manual"}}, proposed=True)
+        await db.execute(update(Workflow).where(Workflow.id == old.id).values(created_at=datetime.now(timezone.utc) - timedelta(days=8)))
+        await db.commit()
+        assert await service.delete_stale_proposals(db) >= 1
+        assert await db.get(Workflow, old.id) is None and await db.get(Workflow, hook.id) is not None

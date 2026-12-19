@@ -18,7 +18,8 @@ from typing import Any
 FORMAT = "lumio.workflow"
 VERSION = 1
 MAX_BYTES = 200_000
-_STEP_KEYS = ("name", "role", "instruction", "condition", "output_schema", "for_each", "retry")
+# A sub_workflow step keeps its workflow's id: importing it into another account asks to pick that workflow again.
+_STEP_KEYS = ("name", "role", "instruction", "condition", "output_schema", "for_each", "retry", "type", "config")
 _TOKEN = re.compile(r"\S{8,}")
 
 
