@@ -43,3 +43,23 @@ A conversation can hold one goal: an objective, a status, and an optional token 
   told to wrap up.
 - **Chat:** a slim bar under the chat header shows the objective, status, a usage meter, and Raise budget, Pause,
   Resume or Done buttons. "Set a goal for this chat" opens a small form. Group chats don't show it.
+
+## 3. Task board per conversation
+
+A board of cards beside the chat that the user and the agent both edit. It is not LangChain's `write_todos` (the
+model's private scratch list): it is stored, shown, and kept between turns.
+
+- **Store:** the `board_cards` table, keyed by chat session. Each card has a short id per conversation (`c1`, `c2`),
+  a title, a status, and optional plan, acceptance criteria, assignee, notes and evidence. At most 60 cards.
+- **Statuses:** `todo | in_progress | awaiting_approval | ready | blocked | done | rejected`.
+- **Agent:** `todo_list`, `todo_add`, `todo_update`. There is **no delete tool**; a dropped card is marked
+  `rejected`. A card in `awaiting_approval` is the user's to decide: the agent can't move it on. The open cards
+  (finished ones only counted) go into the turn's context, about 300 tokens at most.
+- **API:** `GET | POST /api/goals/board/{session_id}`, `PATCH | DELETE /api/goals/board/{session_id}/{card}`.
+  Only the conversation's owner. The user can delete.
+- **Chat:** a board button in the chat header (with a dot when a card needs the user's OK) opens a drawer on the
+  right, or full width on phones. It has add, a status picker, Approve or Reject for cards waiting on the user, notes,
+  and delete. The board refreshes after each turn.
+- **Lean context:** goal and board tools form the `planning` tool group (`app/agent/tool_scope.py`). They are sent
+  only when the message or recent replies point at goals, budgets, boards, tasks or plans, or when the model loads
+  them with `use_tools`.

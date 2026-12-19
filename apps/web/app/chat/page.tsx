@@ -13,6 +13,7 @@ import { dismissFocusCard, focusCardDismissed, FocusOnboarding } from "../compon
 import { AgentAvatar } from "../components/AgentAvatar";
 import { AboutButton, RoutinesButton } from "../components/Routines";
 import { ConversationGoal } from "../components/ConversationGoal";
+import { BoardIcon, TaskBoard, useBoard } from "../components/TaskBoard";
 import { ReplyFeedback } from "../components/ReplyFeedback";
 import { JobTimeline } from "../components/JobTimeline";
 import SkillFlow from "../components/SkillFlow";
@@ -283,6 +284,7 @@ export default function ChatPage() {
   const [controlling, setControlling] = useState(false);
   const [teaching, setTeaching] = useState(false);
   const [screenOpen, setScreenOpen] = useState(false);
+  const [boardOpen, setBoardOpen] = useState(false);
   const [agentId, setAgentId] = useState<string | null>(null);
   const [groupId, setGroupId] = useState<string | null>(null);
   const [roster, setRoster] = useState<WorkspaceRoster>({ agents: [], groups: [] });
@@ -756,6 +758,7 @@ export default function ChatPage() {
 
   const activeAgent = roster.agents.find((a) => a.id === agentId) || roster.agents[0];
   const activeGroup = roster.groups.find((g) => g.id === groupId) || null;
+  const board = useBoard(activeGroup ? null : sessionId, messages.length + (busyHere ? 0.5 : 0));
   const screenName = activeGroup?.name || activeAgent?.name || "Chief";
   const screenColor = activeGroup?.members[0]?.color || activeAgent?.color || "#f97316";
   const screenAvatar = activeGroup?.members[0]?.avatar || activeAgent?.avatar || "";
@@ -945,6 +948,19 @@ export default function ChatPage() {
           </div>
           <RoutinesButton className="chat-task-btn" agentId={activeGroup ? null : agentId} agentName={screenName} />
           <AboutButton className="chat-task-btn" agentId={activeGroup ? null : agentId} agentName={screenName} />
+          {activeGroup ? null : (
+            <button
+              type="button"
+              className={`chat-task-btn chat-board-btn${boardOpen ? " on" : ""}`}
+              aria-label={`Task board${board.cards.length ? `, ${board.cards.filter((c) => c.status !== "done" && c.status !== "rejected").length} open` : ""}`}
+              aria-pressed={boardOpen}
+              title="Task board"
+              onClick={() => setBoardOpen((v) => !v)}
+            >
+              <BoardIcon />
+              {board.cards.some((c) => c.status === "awaiting_approval") ? <span className="chat-board-dot" aria-hidden /> : null}
+            </button>
+          )}
           <button
             type="button"
             className={`chat-computer-btn${screenOpen ? " on" : ""}${watching || controlling || computer?.live ? " live" : ""}`}
@@ -1317,6 +1333,9 @@ export default function ChatPage() {
         </div>
         </div>
       </div>
+      {boardOpen && !activeGroup ? (
+        <TaskBoard sessionId={sessionId} cards={board.cards} reload={board.reload} onClose={() => setBoardOpen(false)} />
+      ) : null}
       {screenOpen ? (
         <>
           {!(teaching && isLumioDesktop()) ? (

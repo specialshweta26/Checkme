@@ -661,6 +661,32 @@ class ConversationGoal(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
 
+class BoardCard(Base):
+    """A card on a conversation's shared task board (docs/GOALS.md "Task board"): the user and the agent edit it."""
+
+    __tablename__ = "board_cards"
+    __table_args__ = (
+        UniqueConstraint("session_id", "short_id", name="uq_board_cards_session_short"),
+        Index("ix_board_cards_session", "session_id", "position"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    session_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("chat_sessions.id", ondelete="CASCADE"))
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    short_id: Mapped[str] = mapped_column(String(12))  # c1, c2, ... per conversation
+    title: Mapped[str] = mapped_column(String(300))
+    # todo | in_progress | awaiting_approval | ready | blocked | done | rejected
+    status: Mapped[str] = mapped_column(String(20), default="todo")
+    plan: Mapped[str] = mapped_column(Text, default="")
+    acceptance: Mapped[str] = mapped_column(Text, default="")
+    assignee: Mapped[str] = mapped_column(String(100), default="")
+    notes: Mapped[str] = mapped_column(Text, default="")
+    evidence: Mapped[str] = mapped_column(Text, default="")
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    created_by: Mapped[str] = mapped_column(String(10), default="user")  # user | agent
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
 class AdminItem(Base):
     __tablename__ = "admin_items"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
