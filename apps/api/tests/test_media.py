@@ -299,3 +299,16 @@ def test_lumio_image_key_and_address_can_be_set_apart(monkeypatch):
     monkeypatch.setattr(s, "image_api_key", "sk-img")
     monkeypatch.setattr(s, "image_base_url", "https://api.openai.com/v1")
     assert tools.platform_key() == ("sk-img", "https://api.openai.com/v1", "platform")
+
+
+async def test_both_keys_refusing_reports_each_keys_reasons(monkeypatch):
+    async def own_key(db, user_id):
+        return "sk-own", "https://api.openai.com/v1", "user"
+
+    monkeypatch.setattr(tools, "image_key", own_key)
+    monkeypatch.setattr(tools.providers, "image_provider", lambda *a, **k: _Refusing())
+    monkeypatch.setattr(tools.get_settings(), "openai_api_key", "sk-lumio")
+    monkeypatch.setattr(tools.get_settings(), "image_api_key", "")
+    out = await tools.generate_image(_ctx(), "a cat")
+    assert any(r.startswith("your key: ") for r in out["reasons"])
+    assert any(r.startswith("Lumio's key: ") for r in out["reasons"])

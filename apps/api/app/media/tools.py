@@ -124,7 +124,7 @@ async def generate_image(ctx: Any, prompt: str, size: str = "1024x1024", quality
         waiting = await _approved(ctx, args, f"Generate an image (about ${cost:.2f})", preview)
         if waiting is not None:
             return waiting
-    fell_back = ""
+    fell_back, own_reasons = "", []
     try:
         try:
             result = await provider.generate(req)
@@ -133,13 +133,15 @@ async def generate_image(ctx: Any, prompt: str, size: str = "1024x1024", quality
             if source != "user" or not exc.reasons or not lumio_key:
                 raise
             # The user's own key can't make images (no image model on its project): Lumio's key pays instead.
+            own_reasons = [f"your key: {r}" for r in exc.reasons]
             fell_back = "; ".join(exc.reasons)[:300]
             source = "platform"
             result = await providers.image_provider(lumio_key, get_settings().image_model, lumio_url).generate(req)
     except providers.MediaError as exc:
         out = {"error": f"Image generation failed: {exc}"}
-        if exc.reasons:
-            out["reasons"] = exc.reasons  # each model's refusal, word for word: show these to the user
+        reasons = own_reasons + ([f"Lumio's key: {r}" for r in exc.reasons] if own_reasons else list(exc.reasons))
+        if reasons:
+            out["reasons"] = reasons  # each model's refusal, word for word: show these to the user
         if exc.hint:
             out["fix"] = exc.hint
             out["note"] = "Tell the user the fix in plain words."
