@@ -1190,7 +1190,14 @@ export type Workflow = {
   next_run_at: string | null;
   last_run_at: string | null;
   last_run?: WorkflowRun | null;
-  options?: { memory?: boolean; approve_before_run?: boolean; deliver?: WorkflowDeliver; budget?: { runs_per_day?: number; turns_per_run?: number } };
+  options?: {
+    memory?: boolean;
+    approve_before_run?: boolean;
+    deliver?: WorkflowDeliver;
+    budget?: { runs_per_day?: number; turns_per_run?: number };
+    /** Canvas positions by node id (trigger, result, step ids, merge/router/supervisor). */
+    layout?: Record<string, { x: number; y: number }>;
+  };
   notes?: WorkflowNote[];
 };
 export type WorkflowTemplate = {

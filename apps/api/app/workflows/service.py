@@ -74,7 +74,7 @@ def _agent_ref(value) -> str | None:
         raise WorkflowError("A step names an unknown agent.") from exc
 
 
-OPTIONS = ("memory", "approve_before_run", "deliver", "budget")
+OPTIONS = ("memory", "approve_before_run", "deliver", "budget", "layout")
 MAX_RUNS_PER_DAY = 500
 MAX_TURNS_PER_RUN = 200
 MAX_NOTES = 12
@@ -110,6 +110,33 @@ def clean_options(raw, current: dict | None = None) -> dict:
         out["budget"] = clean_budget(raw.get("budget"))
         if not out["budget"]:
             out.pop("budget")
+    if "layout" in raw:
+        out["layout"] = clean_layout(raw.get("layout"))
+        if not out["layout"]:
+            out.pop("layout")
+    return out
+
+
+MAX_LAYOUT = 40  # nodes with a saved position: trigger, lead, steps, output
+CANVAS_MAX = 4000  # pixels
+
+
+def clean_layout(raw) -> dict:
+    """Canvas positions the user arranged: {node_id: {"x": n, "y": n}}. Only where nodes sit; editing is the form."""
+    if not raw:
+        return {}
+    if not isinstance(raw, dict):
+        raise WorkflowError("layout must be an object.")
+    out = {}
+    for key, pos in list(raw.items())[:MAX_LAYOUT]:
+        node = _text(key, 60)
+        if not node or not isinstance(pos, dict):
+            continue
+        try:
+            x, y = float(pos.get("x")), float(pos.get("y"))
+        except (TypeError, ValueError):
+            continue
+        out[node] = {"x": round(max(0.0, min(x, CANVAS_MAX))), "y": round(max(0.0, min(y, CANVAS_MAX)))}
     return out
 
 

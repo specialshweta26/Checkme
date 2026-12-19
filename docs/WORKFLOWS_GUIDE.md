@@ -89,6 +89,13 @@ Under **Team**, pick a mode:
 The flow diagram under the modes shows the steps: **Input → Step 1 → Step 2 → …**, or for parallel,
 **Input → branches → Merge**. A router or supervisor workflow shows the lead first, then its steps.
 
+### Canvas or list
+
+Under **Team**, switch between **Canvas** and **List**. The canvas draws the trigger, each step and the result as a
+graph, with dashed lines for conditions and an arc for steps that run once per item. After a run, every box shows how
+its step did. Drag boxes to arrange them, then click **Save** to keep the layout; **Reset layout** puts them back.
+Click a box to edit that step.
+
 ### 3. Add and edit the steps
 
 1. Click **+ Add step** (or **+ Add branch** in parallel mode). A workflow can have up to 8 steps.
