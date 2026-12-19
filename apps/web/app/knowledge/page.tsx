@@ -71,9 +71,11 @@ export default function KnowledgePage() {
               <span className="eyebrow">Profile</span>
               <h1>Memory and knowledge</h1>
               <p className="muted">
-                Choose where your agents&apos; memory is kept, and link a <a href="https://github.com/specialshweta26/Wiki_memory" target="_blank" rel="noreferrer">Memoryx</a> project and your agents
-                search your company&apos;s documents, wiki and knowledge graph with the <code>org_knowledge</code> tool, citing the file and page.
-                Your own memory stays in Lumio. A team&apos;s knowledge base is searched by every member&apos;s agents.
+                Choose where your agents&apos; memory is kept, and link a{" "}
+                <a href="https://github.com/specialshweta26/Wiki_memory" target="_blank" rel="noreferrer">Memoryx</a> project so they can search your
+                company&apos;s documents, wiki and knowledge graph with the <code>org_knowledge</code> tool, citing the file and page. A team&apos;s
+                knowledge base is searched by every member&apos;s agents. Memoryx must be on a public https address that Lumio&apos;s server can reach (not
+                localhost).
               </p>
             </div>
             <div className="routines-hero-actions">
@@ -105,7 +107,7 @@ export default function KnowledgePage() {
             <div className="wf-section">
               <p className="muted">
                 Nothing linked yet. In Memoryx, open <strong>Projects</strong> and copy the project id (<code>ws_…</code>), then create a{" "}
-                <strong>service key</strong> with Read knowledge and Read memory under Settings → API + MCP.
+                <strong>service key</strong> with Read knowledge, Read memory and Write memory under Settings → API + MCP.
               </p>
             </div>
           ) : (

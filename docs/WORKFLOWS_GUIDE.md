@@ -55,8 +55,10 @@ Tell your Chief (or any agent) what you want, for example:
 > Set up a workflow that every weekday at 9:00 finds vendors who haven't replied in 3 days and has Writer draft one
 > follow-up per vendor.
 
-The agent picks a fitting template or designs the steps, then shows a card with the steps, agents and trigger. Click
-**Confirm** to save it; nothing is saved before that. You can then say things like:
+The agent picks a fitting template or designs the steps and saves it as a **proposal**: a draft that is off and can't
+run. A card under its reply shows the trigger and each step in plain words. Click **Save & enable** on the card to turn
+it on; that's the only way a proposal is turned on. **Open draft** opens it in the builder, where you can edit it
+first. **Not now** leaves it as a draft. Proposals you don't save are deleted after 7 days. You can then say things like:
 
 - "Turn the vendor workflow off", "run it on Mondays instead", "add a step that summarises the drafts".
 - "Run Chase vendors now with: Acme, Globex."
@@ -86,6 +88,13 @@ Under **Team**, pick a mode:
 
 The flow diagram under the modes shows the steps: **Input → Step 1 → Step 2 → …**, or for parallel,
 **Input → branches → Merge**. A router or supervisor workflow shows the lead first, then its steps.
+
+### Canvas or list
+
+Under **Team**, switch between **Canvas** and **List**. The canvas draws the trigger, each step and the result as a
+graph, with dashed lines for conditions and an arc for steps that run once per item. After a run, every box shows how
+its step did. Drag boxes to arrange them, then click **Save** to keep the layout; **Reset layout** puts them back.
+Click a box to edit that step.
 
 ### 3. Add and edit the steps
 

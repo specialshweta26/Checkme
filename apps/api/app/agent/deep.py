@@ -3645,7 +3645,8 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         options: dict | None = None,
         description: str = "",
     ) -> str:
-        """Propose a new workflow; the user confirms it on a card before it's saved. Start from a template key, or give
+        """Propose a new workflow: it is saved as a draft that is off and can't run, and the user turns it on with Save &
+        enable on the proposal card (never say it's on before that). Start from a template key, or give
         everything. mode: single | sequential | parallel | router | supervisor. steps: [{name, instruction, role?, agent?
         (an agent's name; empty = Chief), condition?, output_schema?, for_each?, retry?}], at most 8. A step can instead be
         a non-agent block: {name, type: code|transform|dedup|sub_workflow|merge, config} (code: {code: python over input,

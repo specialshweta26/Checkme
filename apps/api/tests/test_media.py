@@ -143,28 +143,60 @@ async def test_video_is_not_configured():
 
 
 class _Images:
-    def __init__(self, refuse_models=()):
-        self.refuse, self.calls = set(refuse_models), []
+    def __init__(self, refuse_models=(), url_only=()):
+        self.refuse, self.url_only, self.calls = set(refuse_models), set(url_only), []
 
     async def generate(self, **kw):
         self.calls.append(kw)
         if kw["model"] in self.refuse:
-            raise RuntimeError("Your organization must be verified to use the model `gpt-image-1`.")
+            raise RuntimeError(f"Your organization must be verified to use the model `{kw['model']}`.")
+        if kw["model"] in self.url_only:
+            if "response_format" in kw:
+                raise RuntimeError("Unknown parameter: 'response_format'.")
+            return SimpleNamespace(data=[SimpleNamespace(b64_json=None, url="https://img.test/a.png", revised_prompt="")])
         return SimpleNamespace(data=[SimpleNamespace(b64_json=base64.b64encode(PNG).decode(), revised_prompt="")])
 
 
-async def test_openai_provider_uses_gpt_image_and_falls_back_to_dalle():
+async def test_openai_provider_uses_the_configured_model():
     images = _Images()
     p = providers.OpenAIImages("sk-test", client=SimpleNamespace(images=images))
     res = await p.generate(providers.ImageRequest("fox", "1536x1024", "low"))
     assert res.data == PNG and res.model == "gpt-image-1" and res.cost_usd == 0.016
     assert images.calls[0] == {"model": "gpt-image-1", "prompt": "fox", "size": "1536x1024", "quality": "low", "n": 1}
 
-    images = _Images(refuse_models={"gpt-image-1"})
-    p = providers.OpenAIImages("sk-test", client=SimpleNamespace(images=images))
+
+async def test_openai_provider_falls_back_through_models_and_url_answers():
+    async def fetch(url):
+        assert url == "https://img.test/a.png"
+        return PNG
+
+    images = _Images(refuse_models={"gpt-image-1", "gpt-image-1.5", "gpt-image-1-mini"}, url_only={"dall-e-3"})
+    p = providers.OpenAIImages("sk-test", client=SimpleNamespace(images=images), fetch=fetch)
     res = await p.generate(providers.ImageRequest("fox", "1536x1024", "high"))
-    assert res.model == "dall-e-3" and res.cost_usd == 0.12
-    assert images.calls[1]["size"] == "1792x1024" and images.calls[1]["quality"] == "hd" and images.calls[1]["response_format"] == "b64_json"
+    assert res.model == "dall-e-3" and res.data == PNG and res.cost_usd == 0.12
+    assert [c["model"] for c in images.calls] == ["gpt-image-1", "gpt-image-1.5", "gpt-image-1-mini", "dall-e-3", "dall-e-3"]
+    assert images.calls[-1]["size"] == "1792x1024" and "response_format" not in images.calls[-1]
+
+
+async def test_openai_provider_names_every_refusal_when_nothing_works():
+    images = _Images(refuse_models=set(providers.OpenAIImages.FALLBACKS) | {"gpt-image-1"})
+    p = providers.OpenAIImages("sk-test", client=SimpleNamespace(images=images))
+    with pytest.raises(providers.MediaError) as err:
+        await p.generate(providers.ImageRequest("fox"))
+    reasons = " ".join(err.value.reasons)
+    assert "gpt-image-1:" in reasons and "dall-e-3:" in reasons
+    assert "verified OpenAI organization" in err.value.hint
+
+
+async def test_tool_returns_each_refusal_and_the_fix():
+    out = await tools.generate_image(_ctx(), "a cat", provider=_Refusing())
+    assert out["reasons"] == ["gpt-image-1: Your organization must be verified"] and "platform.openai.com" in out["fix"]
+
+
+class _Refusing(FakeProvider):
+    async def generate(self, req):
+        reasons = ["gpt-image-1: Your organization must be verified"]
+        raise providers.MediaError("No image model is available to this OpenAI key.", reasons, providers.refusal_hint(reasons))
 
 
 async def test_openai_provider_hides_keys_in_errors():
@@ -197,3 +229,34 @@ async def test_user_cap_counts_only_media_lumio_paid(monkeypatch):
 
     monkeypatch.setattr(meter, "usage_rows", rows)
     assert (await meter.day_spend(None, "u1"))["cost_usd"] == pytest.approx(0.04)
+
+
+async def test_own_key_without_image_access_falls_back_to_lumios(monkeypatch):
+    made = []
+
+    async def own_key(db, user_id):
+        return "sk-own", "", "user"
+
+    def fake_provider(api_key, model="", base_url=""):
+        made.append(api_key)
+        return _Refusing() if api_key == "sk-own" else FakeProvider(price=0.04)
+
+    monkeypatch.setattr(tools, "image_key", own_key)
+    monkeypatch.setattr(tools.providers, "image_provider", fake_provider)
+    monkeypatch.setattr(tools.get_settings(), "openai_api_key", "sk-lumio")
+    with meter.metered("u1", "chat"):
+        out = await tools.generate_image(_ctx(), "a cat")
+    assert out["ok"] and out["paid_by"] == "Lumio" and "can't make images" in out["note"]
+    assert made == ["sk-own", "sk-lumio"]
+    assert {k[3] for k in meter._pending} == {"media:usd"}  # Lumio's spend, so it counts toward the daily cap
+
+
+async def test_own_key_refusal_without_a_platform_key_reports_it(monkeypatch):
+    async def own_key(db, user_id):
+        return "sk-own", "", "user"
+
+    monkeypatch.setattr(tools, "image_key", own_key)
+    monkeypatch.setattr(tools.providers, "image_provider", lambda *a, **k: _Refusing())
+    monkeypatch.setattr(tools.get_settings(), "openai_api_key", "")
+    out = await tools.generate_image(_ctx(), "a cat")
+    assert out["reasons"] and "fix" in out

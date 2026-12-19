@@ -5,6 +5,7 @@ import { AppShell } from "../components/AppShell";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { AgentSelect, Select } from "../components/Select";
 import { Markdown } from "../components/Markdown";
+import { WorkflowCanvas } from "./Canvas";
 import {
   apiConnectionsApi,
   chatHref,
@@ -405,7 +406,7 @@ export default function WorkflowsPage() {
                       </span>
                       <MiniChain mode={w.mode} names={leadNames(w.mode, w.steps.map((s) => s.name))} />
                       <span className="wf-card-foot">
-                        <span className="muted">{w.enabled ? w.trigger_label : "Turned off"}</span>
+                        <span className="muted">{w.proposed ? <span className="wf-proposal-badge">Proposal, not saved</span> : w.enabled ? w.trigger_label : "Turned off"}</span>
                         {w.last_run ? <StatusBadge status={w.last_run.status} /> : <span className="faint">Not run yet</span>}
                       </span>
                       {counts[w.id] ? (
@@ -444,6 +445,7 @@ function sessionStorageSet(key: string, value: string) {
 /** Options as the server takes them: deliver sends slack_url only when typed, so a saved URL is kept. */
 function saveOptions(o: Workflow["options"]) {
   const opts: Record<string, any> = { memory: !!o?.memory, approve_before_run: !!o?.approve_before_run, budget: o?.budget || {} };
+  if (o && "layout" in o) opts.layout = o.layout || {};
   if (o?.deliver) {
     const d = o.deliver;
     const out: Record<string, any> = { on: d.on || "always", email: !!d.email, webhook_url: d.webhook_url || "" };
@@ -681,6 +683,12 @@ function Editor({
   }
 
   const agentById = (id?: string | null) => agents.find((a) => a.id === id) || chief;
+  const agentName = useCallback((id?: string | null) => (agents.find((a) => a.id === id) || chief)?.name || "Chief", [agents, chief]);
+  const [view, setView] = useState<"canvas" | "list">(() => {
+    if (typeof window === "undefined") return "canvas";
+    const kept = window.localStorage.getItem("wf-view");
+    return kept === "list" || kept === "canvas" ? kept : window.innerWidth < 768 ? "list" : "canvas";
+  });
   const sel = draft.steps.findIndex((s) => s.id === selected);
   const mergeSelected = selected === "merge";
 
@@ -692,8 +700,8 @@ function Editor({
       <div className="wf-titlebar">
         <input className="wf-name" aria-label="Workflow name" value={draft.name} onChange={(e) => change({ name: e.target.value })} />
         <label className="wf-toggle">
-          <input type="checkbox" checked={draft.enabled} onChange={(e) => change({ enabled: e.target.checked })} />
-          <span>{draft.enabled ? "On" : "Off"}</span>
+          <input type="checkbox" checked={draft.enabled} disabled={!!workflow.proposed} onChange={(e) => change({ enabled: e.target.checked })} />
+          <span>{workflow.proposed ? "Proposal" : draft.enabled ? "On" : "Off"}</span>
         </label>
         <button className="btn" type="button" disabled={!dirty || saving} onClick={save}>
           {saving ? "Saving…" : dirty ? "Save" : "Saved"}
@@ -711,6 +719,12 @@ function Editor({
         value={draft.description}
         onChange={(e) => change({ description: e.target.value })}
       />
+      {workflow.proposed ? (
+        <p className="wf-proposal-banner" role="status">
+          This workflow was proposed in chat and isn&apos;t saved yet: it is off and can&apos;t run. Use <strong>Save &amp; enable</strong> on its
+          card in chat (or ask there to save it). You can still edit it here. Unsaved proposals are deleted after 7 days.
+        </p>
+      ) : null}
       {error ? <p className="err">{error}</p> : null}
 
       <ToolsContext.Provider value={tools}>
@@ -725,13 +739,48 @@ function Editor({
           ))}
         </div>
 
-        <FlowCanvas
-          draft={draft}
-          agentById={agentById}
-          selected={selected}
-          onSelect={(id) => setSelected((cur) => (cur === id ? "" : id))}
-          onAdd={draft.steps.length < 8 ? addStep : undefined}
-        />
+        <div className="wf-view-toggle" role="radiogroup" aria-label="View">
+          {(["canvas", "list"] as const).map((v) => (
+            <button
+              key={v}
+              type="button"
+              role="radio"
+              aria-checked={view === v}
+              className={`wf-view-btn${view === v ? " on" : ""}`}
+              onClick={() => {
+                setView(v);
+                window.localStorage.setItem("wf-view", v);
+              }}
+            >
+              {v === "canvas" ? "Canvas" : "List"}
+            </button>
+          ))}
+          {view === "canvas" && draft.steps.length < 8 ? (
+            <button type="button" className="btn small secondary" onClick={addStep}>
+              + Add {draft.mode === "parallel" ? "branch" : draft.mode === "supervisor" ? "worker" : "step"}
+            </button>
+          ) : null}
+        </div>
+        {view === "canvas" ? (
+          <WorkflowCanvas
+            draft={draft}
+            agentName={agentName}
+            run={runs && runs.length ? runs[0] : null}
+            selected={selected}
+            onSelect={(id) => setSelected((cur) => (cur === id ? "" : id))}
+            onLayout={(layout) => {
+              change({ options: { ...(draft.options || {}), layout: layout || {} } });
+            }}
+          />
+        ) : (
+          <FlowCanvas
+            draft={draft}
+            agentById={agentById}
+            selected={selected}
+            onSelect={(id) => setSelected((cur) => (cur === id ? "" : id))}
+            onAdd={draft.steps.length < 8 ? addStep : undefined}
+          />
+        )}
 
         {sel >= 0 ? (
           <StepForm
@@ -895,7 +944,7 @@ function Editor({
           <textarea rows={3} value={runInput} onChange={(e) => setRunInput(e.target.value)} placeholder="e.g. the job description and résumés, a ticket, a list of competitors" />
         </label>
         <div className="wf-run-row">
-          <button className="btn" type="button" disabled={starting || active} onClick={runNow}>
+          <button className="btn" type="button" disabled={starting || active || !!workflow.proposed} onClick={runNow}>
             {starting ? "Starting…" : active ? "Running…" : dirty ? "Save and run now" : "Run now"}
           </button>
           <span className="faint">Agents draft and report; anything they would send or change waits for your approval.</span>
