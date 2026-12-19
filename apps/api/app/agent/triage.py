@@ -225,6 +225,8 @@ async def triage(
         parts.append(f"<recent_conversation>\n{recent}\n</recent_conversation>")
     tag = "message" if source == CHANNEL else "event"
     parts.append(f"<{tag}>\n{(text or '').strip()[:MAX_TEXT]}\n</{tag}>")
+    # JSON mode needs the word "json" in the input messages; the system prompt doesn't count.
+    parts.append("Reply with the JSON object only.")
     messages = [{"role": "system", "content": system}, {"role": "user", "content": "\n\n".join(parts)}]
     try:
         raw = await asyncio.wait_for(_complete(messages, db, user, agent), timeout_s)
@@ -233,7 +235,7 @@ async def triage(
         return fallback("triage timed out")
     except Exception as exc:  # noqa: BLE001 - triage must never stop a message
         log.info("triage failed (%s); running on the raw text", type(exc).__name__)
-        return fallback("triage failed")
+        return fallback(f"triage failed: {type(exc).__name__}")
     return parse(raw, source)
 
 
