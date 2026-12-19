@@ -189,8 +189,17 @@ export function ChannelConnect({ channel, onChange }: { channel: ChannelInfo; on
         </span>
       </header>
       <p className="muted" style={{ margin: 0 }}>
-        Message your agents from {channel.label}. Same commands as WhatsApp: <code>tony: …</code>, <code>/use tony</code>,{" "}
-        <code>/agents</code>, <code>/stop</code>.{channel.capabilities.buttons ? " Approvals arrive as buttons." : " Approve with YES / NO."}
+        {channel.id === "discord" ? (
+          <>
+            Ask your agents from Discord with <code>/ask</code> in a DM with the Checkme app; <code>/use</code>,{" "}
+            <code>/agents</code>, <code>/new</code> and <code>/stop</code> work too.
+          </>
+        ) : (
+          <>
+            Message your agents from {channel.label}. Same commands as WhatsApp: <code>tony: …</code>,{" "}
+            <code>/use tony</code>, <code>/agents</code>, <code>/stop</code>.
+          </>
+        )}{channel.capabilities.buttons ? " Approvals arrive as buttons." : " Approve with YES / NO."}
       </p>
       {!channel.enabled ? (
         <p className="muted" style={{ margin: 0, fontSize: 13 }}>

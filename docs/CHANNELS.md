@@ -77,6 +77,7 @@ WhatsApp's older routes (`/api/channels/whatsapp/...`, webhooks included) are un
 | WhatsApp | Live | Twilio or Meta webhook | [WHATSAPP.md](WHATSAPP.md) |
 | Telegram | Code shipped; on when its settings are set | Bot API webhook | [Telegram](#telegram) |
 | Slack | Code shipped; on when its settings are set | Events API + interactivity | [Slack](#slack) |
+| Discord | Code shipped; on when its settings are set | HTTP interactions (slash commands, buttons) | [Discord](#discord) |
 
 ## Telegram
 
@@ -133,6 +134,34 @@ Checkme is a Slack app that people talk to in a direct message (`app/channels/sl
   - Replies are mrkdwn.
   - Files you send are read through the bot token. Files the agent attaches are sent as links: uploading needs
     Slack's two-step external upload, which isn't built yet.
+
+## Discord
+
+Checkme talks to Discord over HTTP interactions (`app/channels/discord.py`), so no Gateway websocket has to stay
+open. People use slash commands in a DM with the app.
+
+- **Setup.**
+  1. At the [Discord developer portal](https://discord.com/developers/applications), create an application and add
+     a bot.
+  2. Set `DISCORD_APPLICATION_ID`, `DISCORD_PUBLIC_KEY` and `DISCORD_BOT_TOKEN`.
+  3. Set the Interactions Endpoint URL to `PUBLIC_WEB_URL/api/channels/discord/interactions`. Discord sends a signed
+     PING to check it, so deploy first.
+  4. Under **Installation**, enable User Install with the `applications.commands` scope.
+  5. On startup the API registers the commands `/ask` (with an optional file), `/link`, `/agents`, `/use`, `/new`,
+     `/stop` and `/help`. They are available in DMs with the bot and in private channels.
+- **Linking.** **Connect Discord** gives a link that adds the app to your account, and a code. In a DM with the app,
+  run `/link CODE`.
+- **Replies.**
+  - Every interaction is acknowledged within Discord's 3 seconds (deferred).
+  - Replies edit the "thinking…" message and then go out as follow-ups while the interaction token is fresh
+    (15 minutes). After that, the bot DMs the user.
+  - Follow-up tokens are kept in memory, so with `PROCESS_ROLE` split between web and worker, late replies go by DM.
+- **Security.**
+  - Every request's Ed25519 signature is checked.
+  - Interactions from server channels get a private "use me in a DM" answer and are not processed.
+  - Bots are ignored, and `allowed_mentions` is empty, so replies can't ping anyone.
+- **Capabilities.** Buttons for approvals (Approve green, Deny red) and options. Replies use Discord markdown.
+  Files are read from Discord's CDN only, and files the agent attaches are sent as links.
 
 ## Adding a channel
 

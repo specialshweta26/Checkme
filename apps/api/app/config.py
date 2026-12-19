@@ -339,6 +339,12 @@ class Settings(BaseSettings):
     slack_client_secret: str = ""
     slack_app_id: str = ""  # for the "open the app" link
 
+    # Discord: an application with a bot. Interactions (slash commands, buttons) go to PUBLIC_WEB_URL/api/channels/
+    # discord/interactions, signed with the app's Ed25519 public key. Commands are registered on startup.
+    discord_application_id: str = ""
+    discord_public_key: str = ""
+    discord_bot_token: str = ""
+
     # Routing knobs, tuned by the routing eval.
     route_margin: float = 0.08
     max_tool_schemas: int = 12

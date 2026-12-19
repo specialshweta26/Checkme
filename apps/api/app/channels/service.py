@@ -552,7 +552,7 @@ async def _handle(db: AsyncSession, msg: Inbound) -> str:
                 return "link_invalid"
             await reply(link, f"✅ {label} is connected to your Checkme account.\n\n" + help_text(channel))
             return "linked"
-        if not await _limited(_rl(channel, "unknown", msg.address), 1, 3600):
+        if _ch(channel).always_answer or not await _limited(_rl(channel, "unknown", msg.address), 1, 3600):
             await reply(msg.address, unknown_text(channel), channel)
         return "unknown"
 

@@ -182,3 +182,30 @@ async def slack_oauth_callback(request: Request, user: User = Depends(current_us
         await service.attach(db, user.id, f"{info['team_id']}:{info['user_id']}", info["team_name"], "slack")
     await db.commit()
     return RedirectResponse(back + "&result=installed", status_code=303)
+
+
+# ---------------------------------------------------------------- Discord
+
+
+@router.post("/discord/interactions")
+async def discord_interactions(request: Request, background: BackgroundTasks, db: AsyncSession = Depends(get_db)):
+    """Answers within Discord's 3 seconds: PONG for pings, a deferred ack for commands and buttons, whose replies
+    follow through the interaction's webhook."""
+    from app.channels.discord import CHANNEL as dc
+
+    if not dc.enabled():
+        raise HTTPException(404, "Discord is not configured")
+    raw = await request.body()
+    if len(raw) > MAX_BODY:
+        raise HTTPException(413, "Payload too large")
+    if not dc.verify(raw, request.headers.get("x-signature-ed25519"), request.headers.get("x-signature-timestamp")):
+        raise HTTPException(401, "invalid request signature")
+    try:
+        interaction = json.loads(raw or b"{}")
+    except ValueError as exc:
+        raise HTTPException(400, "Invalid JSON") from exc
+    if not isinstance(interaction, dict):
+        raise HTTPException(400, "Invalid payload")
+    answer = dc.acknowledge(interaction)
+    await _accept(db, background, dc.parse_inbound(interaction), "discord")
+    return answer
