@@ -169,3 +169,51 @@ async def test_workflow_step_incomplete_is_recorded(mode):
     assert "Couldn't finish: The site blocks automated access" in worker["output"]
     if mode == "supervisor":
         assert any("(incomplete) Couldn't finish" in p for p in seen)  # the supervisor's final writer saw the report
+
+
+@pytest.fixture
+def gave_up_on(monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "worker_gave_up_check", True)
+
+
+def _fake_llm(monkeypatch, answer, seen=None):
+    from app import llm
+
+    async def fake(messages, **kw):
+        if seen is not None:
+            seen.append((messages, kw))
+        if isinstance(answer, BaseException):
+            raise answer
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=answer))])
+
+    monkeypatch.setattr(llm, "chat_complete", fake)
+
+
+def test_looks_unfinished(gave_up_on):
+    assert outcome.looks_unfinished("I couldn’t read the page. The browser failed with a quota error.")
+    assert outcome.looks_unfinished("I was unable to reach the site")
+    assert not outcome.looks_unfinished("Here is the first sentence: Q3 revenue grew 12%.")
+
+
+def test_looks_unfinished_off_by_setting():
+    assert not outcome.looks_unfinished("I couldn't do it")  # conftest turns the check off
+
+
+async def test_infer_incomplete_writes_the_report(monkeypatch, gave_up_on):
+    seen = []
+    _fake_llm(monkeypatch, '{"finished": false, "root_cause": "The browser quota is used up", '
+                           '"tried": ["opened the page twice"], "next_step": "Top up the browser credit"}', seen)
+    r = await outcome.infer_incomplete("Read example.invalid", "I couldn't read the page: quota exceeded.",
+                                       [{"text": "Opening example.invalid"}])
+    assert r == {"root_cause": "The browser quota is used up", "tried": ["opened the page twice"], "next_step": "Top up the browser credit"}
+    messages, kw = seen[0]
+    assert "json" in messages[1]["content"].lower() and kw["response_format"] == {"type": "json_object"}
+    assert "Opening example.invalid" in messages[1]["content"]
+
+
+@pytest.mark.parametrize("answer", ['{"finished": true}', "not json", '{"finished": false}', RuntimeError("no key")])
+async def test_infer_incomplete_keeps_the_reply_when_finished_or_unsure(monkeypatch, gave_up_on, answer):
+    _fake_llm(monkeypatch, answer)
+    assert await outcome.infer_incomplete("t", "I couldn't find a 2nd source, but here is the answer: 42.") is None

@@ -313,6 +313,9 @@ class Settings(BaseSettings):
     no_progress_limit: int = 8
     # Rolling summary of long channel threads (group 4.3): older messages folded into a short summary on the thread.
     thread_summary: bool = True
+    # A background worker that gives up in prose (no report_incomplete) still ends incomplete (group 4.2): one small-model
+    # check on final replies with give-up wording.
+    worker_gave_up_check: bool = True
     # Which WhatsApp provider runs the channel: "twilio" or "meta". Empty picks twilio when TWILIO_ACCOUNT_SID is
     # set, else meta. One shared business number serves every user; numbers are linked to accounts by code.
     whatsapp_provider: str = ""

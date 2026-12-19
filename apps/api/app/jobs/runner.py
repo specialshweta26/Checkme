@@ -279,6 +279,8 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
         if isinstance(result, dict):
             tracer.reply(str(result.get("text") or ""))
         await tracer.flush()
+        if isinstance(result, dict):
+            result = await _gave_up_check(job, query, result, progress.steps, db, user, agent)
         await db.refresh(job)  # picks up a cancel (and heartbeats) written by other sessions
         if job.status == "cancelled":
             await db.commit()
@@ -323,6 +325,26 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
             log.warning("memory extract enqueue skipped for job %s: %s", job.id, mem_exc)
         await _notify_channel(db, job, result.get("attachments") if isinstance(result, dict) else None)
         return job.status
+
+
+async def _gave_up_check(job: AgentJob, query: str, result: dict, steps: list, db, user, agent) -> dict:
+    """A worker that couldn't finish but said so only in prose (no ask_user, no report_incomplete) still ends
+    incomplete, with a root cause, what it tried and the next step (app/agent/outcome.py)."""
+    from app.agent import outcome
+
+    text = str(result.get("text") or "")
+    if (
+        outcome.state_of(result) != outcome.DONE
+        or result.get("pending_confirms")
+        or result.get("jobs_started")
+        or not outcome.looks_unfinished(text)
+    ):
+        return result
+    report = await outcome.infer_incomplete(job.prompt or query, text, steps, db=db, user=user, agent=agent)
+    if report is None:
+        return result
+    db.add(service.event(job, "step", "The task wasn't finished: writing an incomplete report", {"step": "gave_up_check"}))
+    return {**result, "incomplete": report}
 
 
 async def _triage_event(db, job: AgentJob, user, agent) -> str | None:
