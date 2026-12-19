@@ -90,3 +90,30 @@ their goals (`app/goals/loop.py`). It runs in the worker process next to the oth
   `POST /api/goals/loop/run` (Check now, at most once a minute), `PATCH /api/goals/loop/notes/{id} {status}`.
 - **Today:** a "Background check" panel under Goals: last check time, Check now, an on/off switch, notes (with
   dismiss) and proposed plans (with Review).
+
+## 5. Morning briefing
+
+Once a day at the user's local morning (07:30 by default, in the user's timezone), the worker writes a briefing
+(`app/goals/briefing.py`). It runs in the same pass as the background loop.
+
+- **Never invented:** every line is built straight from one stored record (a job, an inbox card, a loop note, a
+  board card, a calendar event). No model writes the text.
+- **Four buckets:**
+  - **Highlights:** finished background work, what the loop noticed, watches that fired.
+  - **Action items:** plans waiting to be started, jobs waiting for an answer or an approval, mail that needs a
+    reply, board cards waiting for the user's OK.
+  - **Mentions:** mail from key contacts, urgent mail, mail about something the user promised.
+  - **FYI:** the next 24 hours of calendar, work that didn't finish, and a count of other mail.
+
+  At most five lines per bucket, then "…and N more". A day with nothing gets one line: "Quiet morning: nothing new
+  since yesterday."
+- **Once a day:** a row lock on the user's `loop_states` row and `settings.briefed_on` (the local date) make sure two
+  workers can't both write it. A briefing missed by more than 4 hours (the worker was down) waits for tomorrow. It
+  covers the time since the last briefing, at most 24 hours.
+- **Settings** (`loop_states.settings`): on by default once the user has opened Today, the local time, and "Also send
+  it to WhatsApp" (off by default, needs a linked number). The send uses the channel's normal delivery: inside
+  WhatsApp's 24-hour window it goes now; outside it, it is held until the user writes and a notification template
+  is sent.
+- **API:** `GET /api/goals/briefing` (latest briefing and settings), `PATCH /api/goals/briefing/settings
+  {on?, time?, channel?}`, and `POST /api/goals/briefing/run` ("Brief me now": shown on Today, never sent).
+- **Today:** a Morning briefing card at the top of the row under the four columns, with Brief me now and settings.

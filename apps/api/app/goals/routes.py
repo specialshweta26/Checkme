@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.deps import current_user
-from app.goals import board, loop, service, thread
+from app.goals import board, briefing, loop, service, thread
 from app.models import User
 
 router = APIRouter(prefix="/goals", tags=["goals"])
@@ -233,3 +233,52 @@ async def loop_note(note_id: int, body: NotePatch, user: User = Depends(current_
     note.status = body.status
     await db.commit()
     return loop.serialize_note(note)
+
+
+# ---------------------------------------------------------------- the morning briefing (docs/GOALS.md)
+
+
+class BriefingSettings(BaseModel):
+    on: bool | None = None
+    time: str | None = None
+    channel: bool | None = None
+
+
+@router.get("/briefing")
+async def get_briefing(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Today's briefing (or the latest), and the settings. Opening it turns the briefing on for this user."""
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    from app.models import LoopState
+
+    await db.execute(pg_insert(LoopState).values(user_id=user.id, enabled=True, settings={}, ticks=0, error="")
+                     .on_conflict_do_nothing(index_elements=["user_id"]))  # fmt: skip
+    await db.commit()
+    state = await db.get(LoopState, user.id)
+    return {
+        "briefing": briefing.serialize(await briefing.latest(db, user.id)),
+        "settings": briefing.settings_of(state),
+        "has_channel": await briefing.has_channel(db, user.id),
+        "timezone": user.timezone or "Asia/Kolkata",
+    }
+
+
+@router.patch("/briefing/settings")
+async def briefing_settings(body: BriefingSettings, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        return {"settings": await briefing.save_settings(db, user.id, on=body.on, time=body.time, channel=body.channel)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/briefing/run")
+async def briefing_now(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Write a briefing now and show it (it isn't sent to WhatsApp; only the morning one is). Once a minute at most."""
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    prev = await briefing.latest(db, user.id)
+    if prev is not None and prev.created_at and now - prev.created_at < timedelta(minutes=1):
+        return {"briefing": briefing.serialize(prev)}
+    note = await briefing.make(db, user, now, calendar=loop.calendar_next_day)
+    return {"briefing": briefing.serialize(note)}

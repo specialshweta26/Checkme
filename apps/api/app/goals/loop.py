@@ -366,6 +366,12 @@ async def tick_all(session_factory: Callable, now: datetime | None = None) -> in
             ran += bool(out.get("ran"))
         except Exception:  # noqa: BLE001 - one user must not stop the others
             log.exception("loop tick for %s failed", user_id)
+    try:
+        from app.goals import briefing
+
+        await briefing.run_due(session_factory, now, calendar=calendar_next_day)
+    except Exception:  # noqa: BLE001
+        log.exception("morning briefings failed")
     return ran
 
 
