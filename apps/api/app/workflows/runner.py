@@ -8,10 +8,10 @@ import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select, update
+from sqlalchemy import event, func, or_, and_, select, update
 
 from app.db import SessionLocal
-from app.models import ChatMessage, ChatSession, User, Workflow, WorkflowRun, WorkspaceAgent
+from app.models import AgentJob, ChatMessage, ChatSession, User, Workflow, WorkflowRun, WorkspaceAgent
 from app.security import random_token
 from app.workflows import engine, service
 
@@ -19,8 +19,12 @@ log = logging.getLogger(__name__)
 
 MAX_ACTIVE_PER_USER = 3
 SCHEDULER_EVERY_S = 30
-STALE_AFTER = timedelta(hours=2)
 APPROVAL_EXPIRES = timedelta(days=3)
+HEARTBEAT_S = 30  # a running run writes heartbeat_at this often, even while one long step is going
+STALE_AFTER = timedelta(minutes=3)  # no heartbeat for this long: the process running it stopped, so it resumes
+MAX_RESUMES = 3  # restarts one run survives before it fails
+# Statuses in which a workflow already has a run in hand: a scheduled run doesn't start beside one of them.
+BUSY = ("queued", "running", "waiting_approval")
 _tasks: set[asyncio.Task] = set()
 
 
@@ -47,7 +51,7 @@ async def _agent_for(db, user: User, agent_id) -> WorkspaceAgent:
     return await ensure_default_agent(db, user)
 
 
-async def _hold(db, user, agent, sess, wf_name: str, step_name: str, prompt: str, text: str, pending: list) -> str | None:
+async def _hold(db, user, agent, sess, wf_name: str, step_name: str, prompt: str, text: str, pending: list, run_id=None) -> str | None:
     """An action that needs approval parks a background job on the step's conversation, like a routine does."""
     from app.jobs import service as jobs
 
@@ -65,7 +69,8 @@ async def _hold(db, user, agent, sess, wf_name: str, step_name: str, prompt: str
         history=[],
     )
     job.status = "running"
-    job.meta = {**(job.meta or {}), "workflow": True}
+    # workflow_run: when this job ends (approved or declined, then finished), step_job_finished resumes the run.
+    job.meta = {**(job.meta or {}), "workflow": True, **({"workflow_run": str(run_id)} if run_id else {})}
     db.add(job)
     for ev in jobs.apply_outcome(job, prompt, {"text": text, "pending_confirms": cards}):
         db.add(ev)
@@ -86,7 +91,7 @@ def capped(run_step, limit: int):
     return run
 
 
-def make_step_runner(user_id, wf_name: str):
+def make_step_runner(user_id, wf_name: str, run_id=None):
     """run_step for the engine. Each step gets its own database session, so parallel branches don't share one."""
 
     async def run_step(step: dict, prompt: str, *, untrusted: bool) -> dict:
@@ -138,7 +143,7 @@ def make_step_runner(user_id, wf_name: str):
                 STEP_SCOPE.reset(scope_token)
             text = (result.get("text") or "").strip() or "Done."
             pending = result.get("pending_confirms") or []
-            job_id = await _hold(db, user, agent, sess, wf_name, step.get("name") or "Step", prompt, text, pending)
+            job_id = await _hold(db, user, agent, sess, wf_name, step.get("name") or "Step", prompt, text, pending, run_id)
             db.add(ChatMessage(session_id=sess.id, user_id=user.id, role="user", content=prompt, request_id=request_id))
             db.add(
                 ChatMessage(
@@ -224,6 +229,16 @@ async def create_run(db, user: User, wf: Workflow, *, trigger: str, run_input: s
         ).scalar() or 0  # fmt: skip
         if today >= cap:
             raise RunLimit(f'"{wf.name}" has used its {cap} runs for today (its budget). It can run again tomorrow (UTC).')
+    if trigger == "schedule":
+        # One run of a workflow at a time from its schedule: a slow run (or one waiting for an approval) isn't joined
+        # by the next one. The scheduler holds this workflow's row lock (tick), so two ticks can't both pass here.
+        busy = (
+            await db.execute(
+                select(WorkflowRun.id).where(WorkflowRun.workflow_id == wf.id, WorkflowRun.status.in_(BUSY)).limit(1)
+            )
+        ).scalar()
+        if busy is not None:
+            raise RunLimit(f'"{wf.name}" is still busy with its last run, so this scheduled run was skipped.')
     if not hold and await active_runs(db, user.id) >= MAX_ACTIVE_PER_USER:
         raise RunLimit(f"{MAX_ACTIVE_PER_USER} workflow runs are already going. Try again when one finishes.")
     spec = {"name": wf.name, "mode": wf.mode, "steps": wf.steps, "merge": wf.merge}
@@ -249,25 +264,43 @@ async def create_run(db, user: User, wf: Workflow, *, trigger: str, run_input: s
 
 
 async def execute_run(run_id, *, run_step=None, decide=None) -> None:
-    """Run one queued run to the end, saving each step's progress as it goes."""
+    """Run one queued run to the end (or until it waits for an approval), saving each step's progress as it goes.
+
+    A resumed run (after a restart or an approval) keeps the step records that already ended and carries on from the
+    first one that didn't (engine.DONE)."""
+    now = datetime.now(timezone.utc)
     async with SessionLocal() as db:
-        run = await db.get(WorkflowRun, run_id)
-        if run is None or run.status not in ("queued",):
-            return
-        spec = dict((run.meta or {}).get("spec") or {})
-        run.status = "running"
-        run.started_at = datetime.now(timezone.utc)
+        # Claim it: of two processes that try to start the same queued run, only one gets it.
+        claimed = (
+            await db.execute(
+                update(WorkflowRun)
+                .where(WorkflowRun.id == run_id, WorkflowRun.status == "queued")
+                .values(status="running", heartbeat_at=now, started_at=func.coalesce(WorkflowRun.started_at, now))
+                .returning(WorkflowRun.id)
+            )
+        ).scalar()
         await db.commit()
+        if claimed is None:
+            return
+        run = await db.get(WorkflowRun, run_id)
+        await db.refresh(run)
+        spec = dict((run.meta or {}).get("spec") or {})
         user_id, trigger, run_input, wf_id = run.user_id, run.trigger, run.input or "", run.workflow_id
-        _meter("workflow:runs", user_id)
+        if not (run.meta or {}).get("resumes") and not (run.meta or {}).get("approvals_answered"):
+            _meter("workflow:runs", user_id)
 
         async def on_change(steps: list[dict]) -> None:
-            await db.execute(update(WorkflowRun).where(WorkflowRun.id == run_id).values(steps=[dict(s) for s in steps]))
+            await db.execute(
+                update(WorkflowRun)
+                .where(WorkflowRun.id == run_id)
+                .values(steps=[dict(s) for s in steps], heartbeat_at=datetime.now(timezone.utc))
+            )
             await db.commit()
 
-        step_runner = run_step or make_step_runner(user_id, spec.get("name") or "Workflow")
+        step_runner = run_step or make_step_runner(user_id, spec.get("name") or "Workflow", run_id=run_id)
         if spec.get("turns_per_run"):
             step_runner = capped(step_runner, int(spec["turns_per_run"]))
+        beat = asyncio.create_task(_heartbeat(run_id), name=f"workflow-heartbeat-{run_id}")
         try:
             result = await engine.execute(
                 spec,
@@ -282,16 +315,27 @@ async def execute_run(run_id, *, run_step=None, decide=None) -> None:
         except Exception as exc:  # noqa: BLE001
             log.exception("workflow run %s failed", run_id)
             result = {"status": "failed", "output": "", "error": str(exc)[:800] or type(exc).__name__, "steps": None}
+        finally:
+            beat.cancel()
         values = {
             "status": result["status"],
             "output": (result.get("output") or "")[:20000],
             "error": (result.get("error") or "")[:2000],
-            "finished_at": datetime.now(timezone.utc),
+            "finished_at": None if result["status"] == "waiting_approval" else datetime.now(timezone.utc),
         }
         if result.get("steps") is not None:
             values["steps"] = [dict(s) for s in result["steps"]]
         await db.execute(update(WorkflowRun).where(WorkflowRun.id == run_id).values(**values))
         await db.commit()
+        if result["status"] == "waiting_approval":
+            # An approval may have been answered while the run was still going: pick it up now.
+            async with SessionLocal() as check:
+                if await resume_if_answered(check, run_id):
+                    await check.commit()
+                    start_in_background(run_id)
+                else:
+                    await check.rollback()
+            return
         if result["status"] == "succeeded" and result.get("output"):
             await remember(wf_id, run_id, spec.get("name") or "Workflow", result["output"], decide=decide or make_decider(user_id))
         await send_results(run_id)
@@ -341,6 +385,122 @@ async def decide_start(db, user: User, run: WorkflowRun, approve: bool) -> Workf
     await db.commit()
     await db.refresh(run)
     return run
+
+
+async def _heartbeat(run_id) -> None:
+    """Keep heartbeat_at fresh while the run is in this process, so recover_runs can tell it from an orphan."""
+    while True:
+        await asyncio.sleep(HEARTBEAT_S)
+        try:
+            async with SessionLocal() as db:
+                await db.execute(
+                    update(WorkflowRun)
+                    .where(WorkflowRun.id == run_id, WorkflowRun.status == "running")
+                    .values(heartbeat_at=datetime.now(timezone.utc))
+                )
+                await db.commit()
+        except Exception:  # noqa: BLE001
+            log.debug("workflow heartbeat failed", exc_info=True)
+
+
+def _job_records(steps: list[dict]):
+    """Every step record (and item record of a loop) with the background job that holds its approval."""
+    for rec in steps:
+        if rec.get("job_id"):
+            yield rec, None
+        for item in rec.get("items") or []:
+            if item.get("job_id"):
+                yield item, rec
+
+
+def _apply_job(rec: dict, job: AgentJob) -> bool:
+    """Fold a finished approval job into its step record. True if the record changed."""
+    if rec.get("status") != "needs_approval" or job.status not in ("done", "failed", "cancelled"):
+        return False
+    now = datetime.now(timezone.utc).isoformat()
+    if job.status == "done":
+        rec["status"] = "succeeded"
+        rec["output"] = engine._clip(job.result or rec.get("output") or "", engine.MAX_OUTPUT)
+        if rec.get("data") is not None:  # a step with an output schema passes JSON on: keep it in step with the reply
+            parsed = engine.parse_json(rec["output"])
+            if parsed is not None:
+                rec["data"] = parsed
+    else:
+        rec["status"] = "failed"
+        rec["error"] = (job.error or f"The approval job was {job.status}.")[:800]
+    rec["approved_at"] = now
+    return True
+
+
+def _roll_up(loop_rec: dict) -> None:
+    """A loop's status again after one of its items changed."""
+    items = loop_rec.get("items") or []
+    failed = sum(1 for x in items if x["status"] == "failed")
+    if any(x["status"] == "needs_approval" for x in items):
+        loop_rec["status"] = "needs_approval"
+    else:
+        loop_rec["status"] = "failed" if items and failed == len(items) else "succeeded"
+    loop_rec["error"] = f"{failed} of {len(items)} items failed." if failed else ""
+    loop_rec["output"] = engine._clip(
+        "\n\n".join(f"### {x['name']}\n{x['output'] if x['status'] != 'failed' else '(failed: ' + x['error'] + ')'}" for x in items),
+        engine.MAX_OUTPUT,
+    )
+
+
+async def resume_if_answered(db, run_id) -> bool:
+    """Bring a parked run's records up to date with its approval jobs (in `db`, so a job finishing in the same
+    transaction counts). When nothing waits any more, a waiting_approval run is queued again. Returns True if it was;
+    the caller commits and then starts it. A run left as needs_approval (a supervisor's) just finishes."""
+    run = (await db.execute(select(WorkflowRun).where(WorkflowRun.id == run_id).with_for_update())).scalars().first()
+    if run is None or run.status not in ("waiting_approval", "needs_approval"):
+        return False
+    steps = [dict(s) for s in run.steps or []]
+    for s in steps:
+        if s.get("items"):
+            s["items"] = [dict(i) for i in s["items"]]
+    changed = False
+    for rec, parent in list(_job_records(steps)):
+        try:
+            job = await db.get(AgentJob, uuid.UUID(str(rec["job_id"])))
+        except (TypeError, ValueError):
+            job = None
+        if job is not None and _apply_job(rec, job):
+            changed = True
+            if parent is not None:
+                _roll_up(parent)
+    waiting = any(r.get("status") == "needs_approval" for r in steps)
+    if changed:
+        run.steps = steps
+    if waiting:
+        return False
+    if run.status == "needs_approval":
+        run.status = "succeeded"
+        return False
+    run.status = "queued"
+    run.heartbeat_at = datetime.now(timezone.utc)
+    run.meta = {**(run.meta or {}), "approvals_answered": int((run.meta or {}).get("approvals_answered") or 0) + 1}
+    return True
+
+
+async def step_job_finished(db, job: AgentJob) -> None:
+    """A workflow step's approval job ended (app/jobs/service.after_terminal). Resume its run once the transaction
+    that finished the job commits. Never raises into the job's own bookkeeping."""
+    run_id = (job.meta or {}).get("workflow_run")
+    if not run_id:
+        return
+    try:
+        rid = uuid.UUID(str(run_id))
+        if await resume_if_answered(db, rid):
+
+            def _start(_session) -> None:
+                try:
+                    start_in_background(rid)
+                except RuntimeError:  # no running loop (a sync context): recover_runs picks it up
+                    log.info("workflow run %s queued; the scheduler will start it", rid)
+
+            event.listen(db.sync_session, "after_commit", _start, once=True)
+    except Exception:  # noqa: BLE001
+        log.exception("workflow run %s: couldn't resume after its approval", run_id)
 
 
 async def remember(workflow_id, run_id, name: str, output: str, *, decide) -> list | None:
@@ -411,23 +571,62 @@ def start_in_background(run_id) -> None:
 # ---------------------------------------------------------------- scheduler
 
 
-async def fail_interrupted() -> int:
-    """Runs left queued or running by a restart can't finish; mark them failed so they don't block new runs."""
-    cutoff = datetime.now(timezone.utc) - STALE_AFTER
+async def recover_runs() -> list:
+    """Runs whose process stopped (a deploy or a restart) carry on from the first step that didn't end.
+
+    A running run with no heartbeat for STALE_AFTER, or a queued run nobody started for that long, is queued again
+    and started here. After MAX_RESUMES restarts a run fails instead. Returns the ids started."""
+    now = datetime.now(timezone.utc)
+    cutoff = now - STALE_AFTER
+    started: list = []
     async with SessionLocal() as db:
-        res = await db.execute(
-            update(WorkflowRun)
-            .where(WorkflowRun.status.in_(("queued", "running")), WorkflowRun.created_at < cutoff)
-            .values(status="failed", error="The run was interrupted (the server restarted). Run it again.",
-                    finished_at=datetime.now(timezone.utc))
-        )  # fmt: skip
+        rows = (
+            await db.execute(
+                select(WorkflowRun)
+                .where(
+                    or_(
+                        and_(
+                            WorkflowRun.status == "running",
+                            func.coalesce(WorkflowRun.heartbeat_at, WorkflowRun.started_at, WorkflowRun.created_at) < cutoff,
+                        ),
+                        and_(WorkflowRun.status == "queued", func.coalesce(WorkflowRun.heartbeat_at, WorkflowRun.created_at) < cutoff),
+                    )
+                )
+                .order_by(WorkflowRun.created_at)
+                .limit(20)
+                .with_for_update(skip_locked=True)
+            )
+        ).scalars().all()
+        for run in rows:
+            meta = dict(run.meta or {})
+            if run.status == "running":
+                meta["resumes"] = int(meta.get("resumes") or 0) + 1
+            if int(meta.get("resumes") or 0) > MAX_RESUMES:
+                run.status = "failed"
+                run.error = f"The run was interrupted {MAX_RESUMES + 1} times (the server restarted), so it stopped. Run it again."
+                run.finished_at = now
+            else:
+                run.status = "queued"
+                run.heartbeat_at = now
+                started.append(run.id)
+            run.meta = meta
+        await db.commit()
+    for rid in started:
+        log.info("workflow run %s resumes after an interruption", rid)
+        start_in_background(rid)
+    return started
+
+
+async def fail_interrupted() -> int:
+    """Expire runs nobody approved in time. (Interrupted runs resume: recover_runs.)"""
+    async with SessionLocal() as db:
         expired = await db.execute(
             update(WorkflowRun)
             .where(WorkflowRun.status == "awaiting_approval", WorkflowRun.created_at < datetime.now(timezone.utc) - APPROVAL_EXPIRES)
             .values(status="expired", error="Nobody approved this run within 3 days.", finished_at=datetime.now(timezone.utc))
         )  # fmt: skip
         await db.commit()
-        return int(res.rowcount or 0) + int(expired.rowcount or 0)
+        return int(expired.rowcount or 0)
 
 
 async def tick() -> int:
@@ -465,6 +664,7 @@ async def scheduler_loop() -> None:
     while True:
         try:
             await fail_interrupted()
+            await recover_runs()
             await tick()
         except Exception:  # noqa: BLE001
             log.exception("workflow scheduler tick failed")

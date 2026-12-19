@@ -5170,7 +5170,7 @@ button.wf-card:hover { border-color: var(--line-strong); background: var(--lift)
 .wf-mode-single { background: var(--ok-soft); color: var(--ok-text); }
 .wf-status-succeeded { background: var(--ok-soft); color: var(--ok-text); }
 .wf-status-failed { background: var(--danger-soft); color: var(--danger-text); }
-.wf-status-needs_approval { background: var(--warn-soft); color: var(--warn-text); }
+.wf-status-needs_approval, .wf-status-waiting_approval, .wf-status-awaiting_approval { background: var(--warn-soft); color: var(--warn-text); }
 .wf-status-running, .wf-status-queued { background: var(--accent-soft); color: var(--accent); }
 .wf-mini { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: var(--text-xs); }
 .wf-mini-item { display: inline-flex; align-items: center; gap: 4px; }

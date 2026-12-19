@@ -1432,7 +1432,9 @@ class WorkflowRun(Base):
     workflow_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workflows.id", ondelete="CASCADE"), index=True)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     trigger: Mapped[str] = mapped_column(String(20), default="manual")  # manual | schedule | webhook
-    status: Mapped[str] = mapped_column(String(20), default="queued")  # queued | running | succeeded | failed | needs_approval
+    # queued | running | waiting_approval (parked until a step's approval is answered) | succeeded | failed |
+    # needs_approval | awaiting_approval (before it starts) | declined | expired
+    status: Mapped[str] = mapped_column(String(20), default="queued")
     input: Mapped[str] = mapped_column(Text, default="")
     output: Mapped[str] = mapped_column(Text, default="")
     error: Mapped[str] = mapped_column(Text, default="")
@@ -1440,6 +1442,8 @@ class WorkflowRun(Base):
     meta: Mapped[dict] = mapped_column(JSONB, default=dict)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Written while a process runs it; a stale one means that process stopped and the run resumes (runner.recover_runs).
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
