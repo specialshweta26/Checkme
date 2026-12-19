@@ -165,6 +165,22 @@ Each step can have, in single, sequential and parallel workflows:
 A step that fails now keeps its conversation, so run history links to it even then. Vendor follow-ups uses all four:
 *Find overdue* returns JSON (retried once), and *Draft follow-ups* runs only if `overdue` isn't empty, once per vendor.
 
+## Canvas
+
+The editor's **Team** section has a **Canvas** view (`apps/web/app/workflows/Canvas.tsx`) next to the **List** view
+(OpenHuman parity, group 3 phase 4). Phones start on List; the choice is remembered in the browser.
+
+- **What it shows:** the trigger, every step (blocks with a dashed border and their type), the lead step, and a Result
+  node, joined by the edges the mode implies. Sequential workflows go in order. Parallel workflows fan out and then
+  merge. A router shows "one of", and a supervisor shows two-way edges. A condition is a dashed edge labelled `if …`,
+  with an "else skip" edge around the step. A loop (`for_each`) is an arc labelled "each".
+- **Live status:** each node shows the latest run's status (Done, Running, Failed, Needs approval, …), with a coloured
+  edge. It updates with the run history's polling.
+- **Arranging:** drag a node to move it. Positions go in `options.layout` (`{node_id: {x, y}}`, clamped to
+  0-4000 px, at most 40 nodes; `service.clean_layout`) and are saved with **Save**. **Reset layout** goes back to the
+  automatic layout.
+- **Editing stays in the form:** clicking a node opens its step form below the canvas.
+
 ## Steps without an agent
 
 A step's `type` is `agent` (the default) or one of five blocks that run in milliseconds, cost no agent turns and pass
@@ -329,7 +345,9 @@ Agents could already be created and changed in chat with `create_agent` and `upd
 | API connections and `http_request` | `apps/api/app/api_connections/` (`service.py`, `tool.py`, `routes.py`) |
 | API connections page | `apps/web/app/api-connections/page.tsx` (Profile → API connections) |
 | Tests | `apps/api/tests/test_workflows.py`, `test_workflows_db.py`, `test_api_connections.py` |
-| Builder page | `apps/web/app/workflows/page.tsx` (Profile → Workflows) |
+| Builder page | `apps/web/app/workflows/page.tsx` (Profile → Workflows), canvas `apps/web/app/workflows/Canvas.tsx` |
+| Steps without an agent | `apps/api/app/workflows/blocks.py`, `sandbox.py` |
+| Proposal card in chat | `apps/web/app/components/WorkflowProposalCard.tsx` |
 
 ## Live test (6 December 2026, production)
 
@@ -363,7 +381,7 @@ All six phases are done and live-tested (PRs 321-330). OpenHuman parity (`docs/O
 | 1. Resumable runs (restart recovery, park on approval, schedule lock) | In progress |
 | 2. Code, transform, dedup, sub-workflow and merge steps | In progress |
 | 3. Proposal card from chat | In progress |
-| 4. Canvas in the editor | Planned |
+| 4. Canvas in the editor | In progress |
 | 5. Composio app-event triggers | Not planned for now |
 
 1. **Done (PR 321), live-tested: workflows, phase 1.**

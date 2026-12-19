@@ -114,3 +114,34 @@ def test_caption_tracker_finishes_lines():
     t.seen([{"speaker": "Asha", "text": "Let's ship on Friday"}], now=6.0)
     assert t.seen([{"speaker": "Asha", "text": "Moving on to hiring"}], now=6.5)[0]["text"] == "Let's ship on Friday"
     assert t.flush() == [{"speaker": "Asha", "text": "Moving on to hiring", "at": 6.5}]
+
+
+def test_sandbox_never_asks_for_more_than_e2b_allows(monkeypatch):
+    monkeypatch.setattr(bot.get_settings(), "e2b_sandbox_timeout", 3600)
+    assert bot.sandbox_seconds(120) == 3600  # Hobby: one hour, extended by heartbeats
+    assert bot.sandbox_seconds(20) == 35 * 60
+    monkeypatch.setattr(bot.get_settings(), "e2b_sandbox_timeout", 86400)
+    assert bot.sandbox_seconds(120) == 135 * 60
+
+
+def test_keepalive_every_ten_minutes_until_the_time_limit(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setattr(bot.get_settings(), "e2b_sandbox_timeout", 3600)
+    monkeypatch.setattr(bot.get_settings(), "meeting_bot_max_minutes", 120)
+    t0 = datetime(2026, 12, 19, 10, 0, tzinfo=timezone.utc)
+    live = {"state": "in_call", "handle": "sbx", "started_at": t0.isoformat()}
+    assert bot.keepalive_due(live, t0 + timedelta(minutes=5)) == 0
+    assert bot.keepalive_due(live, t0 + timedelta(minutes=11)) == 3600
+    assert bot.keepalive_due({**live, "kept_alive_at": (t0 + timedelta(minutes=11)).isoformat()}, t0 + timedelta(minutes=15)) == 0
+    late = bot.keepalive_due(live, t0 + timedelta(minutes=110))
+    assert 0 < late <= 25 * 60  # never past the limit plus 15 minutes
+    assert bot.keepalive_due({**live, "state": "ended"}, t0 + timedelta(minutes=30)) == 0
+    assert bot.keepalive_due({**live, "handle": ""}, t0 + timedelta(minutes=30)) == 0
+
+
+def test_start_errors_are_specific_and_hide_keys(monkeypatch):
+    monkeypatch.setattr(bot.get_settings(), "e2b_api_key", "e2b_secretsecretsecret123")
+    assert bot.start_error(bot.BotError("bad link")) == "bad link"
+    msg = bot.start_error(RuntimeError("timeout 8100 exceeds max 3600 for key e2b_secretsecretsecret123"))
+    assert "8100" in msg and "secret" not in msg

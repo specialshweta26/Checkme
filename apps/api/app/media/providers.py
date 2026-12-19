@@ -34,7 +34,25 @@ _UNAVAILABLE = re.compile(r"model.*(not found|does not exist|not available|must 
 
 
 class MediaError(RuntimeError):
-    """A provider refused or failed; the message is safe to show."""
+    """A provider refused or failed; the message is safe to show. ``reasons`` lists each model's refusal."""
+
+    def __init__(self, message: str, reasons: list[str] | None = None, hint: str = ""):
+        super().__init__(message)
+        self.reasons = list(reasons or [])
+        self.hint = hint
+
+
+def refusal_hint(reasons: list[str]) -> str:
+    """What the user can do about the usual refusals."""
+    text = " ".join(reasons).lower()
+    if "verif" in text:
+        return ("GPT Image needs a verified OpenAI organization: verify it at platform.openai.com → Settings → "
+                "Organization → General, or add an OpenAI key from a verified organization on the Models page.")  # fmt: skip
+    if "billing" in text or "quota" in text or "insufficient" in text:
+        return "The OpenAI account is out of credit or over its limit: check billing at platform.openai.com."
+    if "does not exist" in text or "not found" in text or "access" in text:
+        return "This OpenAI key can't use any image model. Add a key from an account with image access on the Models page."
+    return ""
 
 
 @dataclass(frozen=True)
@@ -94,15 +112,15 @@ def _dalle_size(size: str) -> str:
 
 
 class OpenAIImages:
-    """OpenAI's Images API. Tries the configured model, then DALL-E 3 when that model isn't open to this key (GPT Image
-    needs a verified organization)."""
+    """OpenAI's Images API. Tries the configured model, then the other GPT Image models and DALL-E 3, because which ones
+    a key can use depends on the account (GPT Image needs a verified organization; older models get retired)."""
 
     name = "openai"
-    FALLBACK = "dall-e-3"
+    FALLBACKS = ("gpt-image-1.5", "gpt-image-1", "gpt-image-1-mini", "dall-e-3")
 
-    def __init__(self, api_key: str, model: str = "gpt-image-1", base_url: str = "", client: Any = None):
+    def __init__(self, api_key: str, model: str = "gpt-image-1", base_url: str = "", client: Any = None, fetch: Any = None):
         self.model = model or "gpt-image-1"
-        self._key, self._base, self._client = api_key, base_url, client
+        self._key, self._base, self._client, self._fetch = api_key, base_url, client, fetch
 
     def _sdk(self) -> Any:
         if self._client is None:
@@ -114,32 +132,58 @@ class OpenAIImages:
     def estimate(self, req: ImageRequest) -> float:
         return image_price(self.model, req)
 
-    async def _call(self, model: str, req: ImageRequest) -> Any:
+    def models(self) -> list[str]:
+        return list(dict.fromkeys([self.model, *self.FALLBACKS]))
+
+    async def _call(self, model: str, req: ImageRequest, b64: bool) -> Any:
         if model.startswith("dall-e"):
-            return await self._sdk().images.generate(model=model, prompt=req.prompt, size=_dalle_size(req.size), n=1,
-                                                     quality="hd" if req.quality == "high" else "standard",
-                                                     response_format="b64_json")  # fmt: skip
-        return await self._sdk().images.generate(model=model, prompt=req.prompt, size=req.size, quality=req.quality, n=1)
+            kw: dict[str, Any] = {"size": _dalle_size(req.size), "quality": "hd" if req.quality == "high" else "standard"}
+        else:
+            kw = {"size": req.size, "quality": req.quality}
+        if b64 and model.startswith("dall-e"):
+            kw["response_format"] = "b64_json"
+        return await self._sdk().images.generate(model=model, prompt=req.prompt, n=1, **kw)
+
+    async def _download(self, url: str) -> bytes:
+        if self._fetch is not None:
+            return await self._fetch(url)
+        from connector_core.http import shared_client
+
+        resp = await shared_client().get(url, timeout=60)
+        resp.raise_for_status()
+        return resp.content
 
     async def generate(self, req: ImageRequest) -> MediaResult:
-        models = [self.model] + ([self.FALLBACK] if self.model != self.FALLBACK else [])
-        last = ""
-        for model in models:
-            try:
-                resp = await self._call(model, req)
-            except Exception as exc:  # noqa: BLE001
-                last = _safe_error(exc)
-                if model != models[-1] and _UNAVAILABLE.search(str(exc)):
-                    log.info("image model %s unavailable, trying %s", model, models[-1])
-                    continue
-                raise MediaError(last) from None
+        tried: list[str] = []
+        for model in self.models():
+            resp, b64 = None, True
+            for _ in range(2):
+                try:
+                    resp = await self._call(model, req, b64)
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    text = str(exc)
+                    if b64 and "response_format" in text:
+                        b64 = False  # this model only answers with a URL now
+                        continue
+                    if _UNAVAILABLE.search(text) or "response_format" in text:
+                        tried.append(f"{model}: {_safe_error(exc)[:160]}")
+                        log.info("image model %s unavailable: %s", model, type(exc).__name__)
+                        break
+                    raise MediaError(_safe_error(exc)) from None
+            if resp is None:
+                continue
             row = (getattr(resp, "data", None) or [None])[0]
-            b64 = getattr(row, "b64_json", None) if row is not None else None
-            if not b64:
+            data = b""
+            if row is not None and getattr(row, "b64_json", None):
+                data = base64.b64decode(row.b64_json)
+            elif row is not None and getattr(row, "url", None):
+                data = await self._download(row.url)
+            if not data:
                 raise MediaError("The image service returned no image.")
-            return MediaResult(data=base64.b64decode(b64), content_type="image/png", model=model,
-                               cost_usd=image_price(model, req), revised_prompt=str(getattr(row, "revised_prompt", "") or ""))  # fmt: skip
-        raise MediaError(last or "The image service failed.")
+            return MediaResult(data=data, content_type="image/png", model=model, cost_usd=image_price(model, req),
+                               revised_prompt=str(getattr(row, "revised_prompt", "") or ""))  # fmt: skip
+        raise MediaError("No image model is available to this OpenAI key.", reasons=tried, hint=refusal_hint(tried))
 
 
 def _safe_error(exc: Exception) -> str:

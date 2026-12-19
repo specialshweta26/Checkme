@@ -128,3 +128,13 @@ def test_transform_and_merge_helpers():
     assert blocks.merge({"how": "zip", "from": ["a", "b"]}, {"a": {"name": "A", "data": [1, 2]}, "b": {"name": "B", "data": ["x", "y"]}}, []) == [
         {"A": 1, "B": "x"}, {"A": 2, "B": "y"}]  # fmt: skip
     assert blocks.merge({"how": "concat"}, {"a": {"data": [1]}, "b": {"data": [2, 3]}}, ["a", "b"]) == [1, 2, 3]
+
+
+def test_canvas_layout_is_kept_clamped_and_optional():
+    out = service.clean_options({"layout": {"trigger": {"x": 10, "y": 20.6}, "s1": {"x": -5, "y": 99999}, "bad": "x", "": {"x": 1, "y": 1}}})
+    assert out["layout"] == {"trigger": {"x": 10, "y": 21}, "s1": {"x": 0, "y": service.CANVAS_MAX}}
+    assert "layout" not in service.clean_options({"layout": {}}, {"layout": {"a": {"x": 1, "y": 1}}})
+    with pytest.raises(service.WorkflowError):
+        service.clean_options({"layout": [1, 2]})
+    # Other options keep the saved layout.
+    assert service.clean_options({"memory": True}, {"layout": {"a": {"x": 1, "y": 1}}})["layout"] == {"a": {"x": 1, "y": 1}}

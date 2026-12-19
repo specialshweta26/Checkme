@@ -5,6 +5,7 @@ import { AppShell } from "../components/AppShell";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { AgentSelect, Select } from "../components/Select";
 import { Markdown } from "../components/Markdown";
+import { WorkflowCanvas } from "./Canvas";
 import {
   apiConnectionsApi,
   chatHref,
@@ -444,6 +445,7 @@ function sessionStorageSet(key: string, value: string) {
 /** Options as the server takes them: deliver sends slack_url only when typed, so a saved URL is kept. */
 function saveOptions(o: Workflow["options"]) {
   const opts: Record<string, any> = { memory: !!o?.memory, approve_before_run: !!o?.approve_before_run, budget: o?.budget || {} };
+  if (o && "layout" in o) opts.layout = o.layout || {};
   if (o?.deliver) {
     const d = o.deliver;
     const out: Record<string, any> = { on: d.on || "always", email: !!d.email, webhook_url: d.webhook_url || "" };
@@ -681,6 +683,12 @@ function Editor({
   }
 
   const agentById = (id?: string | null) => agents.find((a) => a.id === id) || chief;
+  const agentName = useCallback((id?: string | null) => (agents.find((a) => a.id === id) || chief)?.name || "Chief", [agents, chief]);
+  const [view, setView] = useState<"canvas" | "list">(() => {
+    if (typeof window === "undefined") return "canvas";
+    const kept = window.localStorage.getItem("wf-view");
+    return kept === "list" || kept === "canvas" ? kept : window.innerWidth < 768 ? "list" : "canvas";
+  });
   const sel = draft.steps.findIndex((s) => s.id === selected);
   const mergeSelected = selected === "merge";
 
@@ -731,13 +739,48 @@ function Editor({
           ))}
         </div>
 
-        <FlowCanvas
-          draft={draft}
-          agentById={agentById}
-          selected={selected}
-          onSelect={(id) => setSelected((cur) => (cur === id ? "" : id))}
-          onAdd={draft.steps.length < 8 ? addStep : undefined}
-        />
+        <div className="wf-view-toggle" role="radiogroup" aria-label="View">
+          {(["canvas", "list"] as const).map((v) => (
+            <button
+              key={v}
+              type="button"
+              role="radio"
+              aria-checked={view === v}
+              className={`wf-view-btn${view === v ? " on" : ""}`}
+              onClick={() => {
+                setView(v);
+                window.localStorage.setItem("wf-view", v);
+              }}
+            >
+              {v === "canvas" ? "Canvas" : "List"}
+            </button>
+          ))}
+          {view === "canvas" && draft.steps.length < 8 ? (
+            <button type="button" className="btn small secondary" onClick={addStep}>
+              + Add {draft.mode === "parallel" ? "branch" : draft.mode === "supervisor" ? "worker" : "step"}
+            </button>
+          ) : null}
+        </div>
+        {view === "canvas" ? (
+          <WorkflowCanvas
+            draft={draft}
+            agentName={agentName}
+            run={runs && runs.length ? runs[0] : null}
+            selected={selected}
+            onSelect={(id) => setSelected((cur) => (cur === id ? "" : id))}
+            onLayout={(layout) => {
+              change({ options: { ...(draft.options || {}), layout: layout || {} } });
+            }}
+          />
+        ) : (
+          <FlowCanvas
+            draft={draft}
+            agentById={agentById}
+            selected={selected}
+            onSelect={(id) => setSelected((cur) => (cur === id ? "" : id))}
+            onAdd={draft.steps.length < 8 ? addStep : undefined}
+          />
+        )}
 
         {sel >= 0 ? (
           <StepForm

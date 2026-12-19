@@ -20,7 +20,10 @@ of the chat and shown inline, open, under the reply. Code: `apps/api/app/media/`
   and `generate(request)`, returning the bytes and the cost.
 - **OpenAI Images** is the image provider (the user's choice, December 2026):
   - The model is `IMAGE_MODEL`, `gpt-image-1` by default.
-  - GPT Image needs a verified OpenAI organization. If the key can't use the model, the call falls back to DALL-E 3.
+  - Which models a key can use depends on the account: GPT Image needs a verified organization, and older models get
+    retired. If the key can't use the configured model, the call tries `gpt-image-1.5`, `gpt-image-1`,
+    `gpt-image-1-mini` and `dall-e-3` in turn. A model that only answers with a link is downloaded. If none works,
+    the error names each model's refusal.
 - **Video**: none yet. To add one (OpenAI Sora, Google Veo, fal.ai, Runway), write a class with `estimate` and
   `generate`, and return it from `video_provider()`. The tools, approval, metering and attachments stay the same.
 
@@ -29,6 +32,8 @@ of the chat and shown inline, open, under the reply. Code: `apps/api/app/media/`
 - If the user saved an OpenAI key on the Models page (`app/model_keys`), that key pays. The newest key that hasn't
   failed its check is used.
 - Otherwise Lumio's `OPENAI_API_KEY` pays.
+- If the user's key can't use any image model (its project has no image access), Lumio's key pays instead, and the
+  reply says so.
 - The approval card says which one is paying.
 
 ## Cost, budget and approval
