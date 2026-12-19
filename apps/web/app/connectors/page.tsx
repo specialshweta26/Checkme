@@ -100,6 +100,19 @@ export default function ConnectorsPage() {
     loadWhatsapp();
   }, [loadWhatsapp]);
 
+  useEffect(() => {
+    // Back from a channel app install (e.g. "Add to Slack"): open Messaging channels and say how it went.
+    const q = new URLSearchParams(window.location.search);
+    const channel = q.get("channels");
+    if (!channel) return;
+    setSelected("channels");
+    const result = q.get("result");
+    const name = channel.charAt(0).toUpperCase() + channel.slice(1);
+    if (result === "installed") setNotice(`${name} is installed and connected to your account.`);
+    else if (result === "failed") setError(`${name} couldn't be installed. Try again.`);
+    window.history.replaceState(null, "", window.location.pathname);
+  }, []);
+
   async function loadGithub() {
     const res = await fetch("/api/connectors/github/status", { credentials: "include" });
     if (res.ok) setGithub(await res.json());

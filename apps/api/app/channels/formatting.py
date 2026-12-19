@@ -124,3 +124,33 @@ def to_telegram_html(md: str) -> str:
     text = re.sub(r"\x00(\d+)\x00", lambda m: keep[int(m.group(1))], text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
+
+
+def to_slack(md: str) -> str:
+    """Markdown -> Slack mrkdwn: *bold*, _italic_, ~strike~, `code`, ```code```, <url|label>; & < > escaped."""
+    text = (md or "").replace("\r\n", "\n")
+    keep: list[str] = []
+
+    def stash(value: str) -> str:
+        keep.append(value)
+        return f"\x00{len(keep) - 1}\x00"
+
+    text = _FENCE.sub(lambda m: stash("```" + _esc(m.group(1).strip("\n")) + "```"), text)
+    text = _INLINE.sub(lambda m: stash("`" + _esc(m.group(1)) + "`"), text)
+
+    def link(m: re.Match) -> str:
+        label, url = m.group(1).strip(), m.group(2)
+        return f"<{url}|{_esc(label)}>" if label and label != url else f"<{url}>"
+
+    text = _LINK.sub(lambda m: stash(link(m)), text)
+    text = _esc(text)
+    text = _RULE.sub("", text)
+    text = _HEADING.sub(lambda m: f"{B}{m.group(1).strip().strip('*_')}{B}", text)
+    text = _BOLD.sub(lambda m: f"{B}{m.group(2)}{B}", text)
+    text = _BULLET.sub(lambda m: f"{m.group(1)}• ", text)
+    text = _ITALIC_STAR.sub(lambda m: f"_{m.group(1)}_", text)
+    text = _STRIKE.sub(lambda m: f"~{m.group(1)}~", text)
+    text = text.replace(B, "*")
+    text = re.sub(r"\x00(\d+)\x00", lambda m: keep[int(m.group(1))], text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()

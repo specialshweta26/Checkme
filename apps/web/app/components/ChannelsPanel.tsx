@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
+  channelInstallUrl,
   channelLinkCode,
   channelsOverview,
   channelUnlink,
@@ -153,6 +154,18 @@ export function ChannelConnect({ channel, onChange }: { channel: ChannelInfo; on
     }
   }
 
+  async function install() {
+    setBusy("install");
+    setError("");
+    try {
+      const url = await channelInstallUrl(channel.id);
+      if (url) window.location.href = url;
+    } catch (err: any) {
+      setError(err.message || "Could not start the install");
+      setBusy("");
+    }
+  }
+
   async function unlink(id: string) {
     setBusy(id);
     setError("");
@@ -176,8 +189,17 @@ export function ChannelConnect({ channel, onChange }: { channel: ChannelInfo; on
         </span>
       </header>
       <p className="muted" style={{ margin: 0 }}>
-        Message your agents from {channel.label}. Same commands as WhatsApp: <code>tony: …</code>, <code>/use tony</code>,{" "}
-        <code>/agents</code>, <code>/stop</code>.{channel.capabilities.buttons ? " Approvals arrive as buttons." : " Approve with YES / NO."}
+        {channel.id === "discord" ? (
+          <>
+            Ask your agents from Discord with <code>/ask</code> in a DM with the Checkme app; <code>/use</code>,{" "}
+            <code>/agents</code>, <code>/new</code> and <code>/stop</code> work too.
+          </>
+        ) : (
+          <>
+            Message your agents from {channel.label}. Same commands as WhatsApp: <code>tony: …</code>,{" "}
+            <code>/use tony</code>, <code>/agents</code>, <code>/stop</code>.
+          </>
+        )}{channel.capabilities.buttons ? " Approvals arrive as buttons." : " Approve with YES / NO."}
       </p>
       {!channel.enabled ? (
         <p className="muted" style={{ margin: 0, fontSize: 13 }}>
@@ -216,8 +238,13 @@ export function ChannelConnect({ channel, onChange }: { channel: ChannelInfo; on
       {error ? <p className="err" style={{ margin: 0 }}>{error}</p> : null}
       {channel.enabled && !(code && left > 0) ? (
         <div className="conn-actions">
-          <button className="btn" disabled={busy === "code"} onClick={connect}>
-            {busy === "code" ? "Creating code…" : links.length ? "Connect another account" : `Connect ${channel.label}`}
+          {channel.install ? (
+            <button className="btn" disabled={busy === "install"} onClick={install}>
+              {busy === "install" ? "Opening…" : `Add to ${channel.label}`}
+            </button>
+          ) : null}
+          <button className={channel.install ? "btn secondary" : "btn"} disabled={busy === "code"} onClick={connect}>
+            {busy === "code" ? "Creating code…" : links.length ? "Connect another account" : channel.install ? "Use a link code" : `Connect ${channel.label}`}
           </button>
         </div>
       ) : null}

@@ -1299,6 +1299,7 @@ export type ChannelInfo = {
   default: boolean;
   capabilities: ChannelCapabilities;
   links: WhatsAppLink[];
+  install?: boolean; // the platform has an "Add to <app>" install that links you in one step
 };
 
 export type ChannelsOverview = { default_channel: string; channels: ChannelInfo[] };
@@ -1352,4 +1353,11 @@ export async function channelUnlink(channel: string, id: string) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(apiError(data, "Could not disconnect"));
   return true;
+}
+
+export async function channelInstallUrl(channel: string): Promise<string> {
+  const res = await fetch(`/api/channels/${encodeURIComponent(channel)}/install`, { credentials: "include" });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(apiError(data, "Could not start the install"));
+  return String(data.url || "");
 }

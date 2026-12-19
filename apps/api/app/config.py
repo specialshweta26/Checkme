@@ -341,6 +341,46 @@ class Settings(BaseSettings):
     telegram_webhook_secret: str = ""
     telegram_bot_username: str = ""  # for the t.me deep link; looked up with getMe when empty
 
+    # Slack: a Slack app with a bot user. Events (message.im) go to PUBLIC_WEB_URL/api/channels/slack/events and
+    # interactivity to .../slack/interactions, both signed with SLACK_SIGNING_SECRET. SLACK_BOT_TOKEN serves one
+    # workspace; with SLACK_CLIENT_ID/SECRET any workspace can install it ("Add to Slack"), tokens stored encrypted.
+    slack_signing_secret: str = ""
+    slack_bot_token: str = ""
+    slack_client_id: str = ""
+    slack_client_secret: str = ""
+    slack_app_id: str = ""  # for the "open the app" link
+
+    # Discord: an application with a bot. Interactions (slash commands, buttons) go to PUBLIC_WEB_URL/api/channels/
+    # discord/interactions, signed with the app's Ed25519 public key. Commands are registered on startup.
+    discord_application_id: str = ""
+    discord_public_key: str = ""
+    discord_bot_token: str = ""
+
+    # Native email channel: a dedicated Checkme mailbox (IMAP IDLE in, SMTP out). CHANNEL_EMAIL_ALLOWED_SENDERS is
+    # required: addresses, "@domain" or "*"; empty drops every message. Senders must pass DKIM/DMARC unless
+    # CHANNEL_EMAIL_REQUIRE_AUTH is false. Separate from SMTP_* (the mail Checkme itself sends).
+    channel_email_address: str = ""
+    channel_email_username: str = ""  # empty = the address
+    channel_email_password: str = ""  # an app password for the mailbox
+    channel_email_imap_host: str = ""
+    channel_email_imap_port: int = 993
+    channel_email_smtp_host: str = ""
+    channel_email_smtp_port: int = 587  # 465 = implicit TLS, else STARTTLS
+    channel_email_allowed_senders: str = ""
+    channel_email_require_auth: bool = True
+    channel_email_poll_s: int = 60  # only when the server has no IMAP IDLE
+
+    # Microsoft Teams: an Azure Bot registration (Bot Framework). Messaging endpoint:
+    # PUBLIC_WEB_URL/api/channels/teams/messages. TEAMS_TENANT_ID: single-tenant bots, and only that tenant may write.
+    teams_app_id: str = ""
+    teams_app_password: str = ""
+    teams_tenant_id: str = ""
+
+    # Signal: only through a signal-cli-rest-api the operator hosts and registers (normal or native mode).
+    signal_api_url: str = ""
+    signal_number: str = ""  # the registered number, E.164
+    signal_api_token: str = ""  # optional bearer token for an API behind an authenticating proxy
+
     # Routing knobs, tuned by the routing eval.
     route_margin: float = 0.08
     max_tool_schemas: int = 12

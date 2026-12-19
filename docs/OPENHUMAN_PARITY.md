@@ -339,7 +339,7 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 | 1.4 Background loop | Live (tested 19 Dec on cb2d787); an escalation on production not yet seen | [#364](https://github.com/specialshweta26/Checkme/pull/364) |
 | 1.5 Morning briefing | Live (tested 19 Dec on cb2d787); WhatsApp delivery not tested | [#365](https://github.com/specialshweta26/Checkme/pull/365) |
 | 1.6 Goal reflect | Live (tested 19 Dec on cb2d787); no-op and overflow fixes in the follow-up fix | [#366](https://github.com/specialshweta26/Checkme/pull/366) |
-| 5 | Planned | |
+| 5 Messaging channels | Built, all 7 phases: registry, default channel and Telegram (merged); Slack, Discord, email, Teams, Signal (docs/CHANNELS.md). Each channel stays off until its bot credentials are set | [#346](https://github.com/specialshweta26/Checkme/pull/346) [#351](https://github.com/specialshweta26/Checkme/pull/351) [#354](https://github.com/specialshweta26/Checkme/pull/354) [#357](https://github.com/specialshweta26/Checkme/pull/357) [#358](https://github.com/specialshweta26/Checkme/pull/358) [#359](https://github.com/specialshweta26/Checkme/pull/359) [#361](https://github.com/specialshweta26/Checkme/pull/361) |
 | 6 Images (OpenAI, BYOK + platform) | Deployed. Live test, 19 Dec (retested): still "model does not exist" for every image model on the keys Lumio uses; account-side, not code | PRs 336, 349, 356, 360 |
 | 6 Video | No provider chosen | |
 | 7 Meeting bot (self-hosted, E2B) | Deployed. Live test, 19 Dec (after the E2B top-up): the sandbox starts, the bot installs, opens the link and reports back (starting → joining → failed on a fake Meet code). Capturing captions in a real call is not yet verified | PRs 343, 349 |

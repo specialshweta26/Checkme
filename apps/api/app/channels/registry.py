@@ -37,6 +37,8 @@ class Channel:
     label = ""
     capabilities = Capabilities()
     setup_doc = "docs/CHANNELS.md"
+    # Every inbound expects an answer (Discord shows "thinking…" until one comes), so unknown senders are not throttled.
+    always_answer = False
 
     def enabled(self) -> bool:  # pragma: no cover - every adapter overrides
         return False
@@ -114,7 +116,13 @@ def _load() -> None:
     if _loaded:
         return
     _loaded = True
-    from app.channels import telegram, whatsapp  # noqa: F401
+    from app.channels import whatsapp  # noqa: F401  (registration order = display order)
+    from app.channels import telegram  # noqa: F401
+    from app.channels import slack  # noqa: F401
+    from app.channels import discord  # noqa: F401
+    from app.channels import mail  # noqa: F401
+    from app.channels import teams  # noqa: F401
+    from app.channels import signal  # noqa: F401
 
 
 async def startup() -> None:

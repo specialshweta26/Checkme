@@ -87,7 +87,7 @@ def _ch(channel: str) -> registry.Channel:
 
 
 def _thing(channel: str) -> str:
-    return "number" if channel in {"whatsapp", "signal"} else "account"
+    return "number" if channel in {"whatsapp", "signal"} else "address" if channel == "email" else "account"
 
 
 def help_text(channel: str = CHANNEL) -> str:
@@ -310,19 +310,27 @@ async def redeem(db: AsyncSession, address: str, code: str, name: str = "", chan
     if (_aware(row.expires_at) or _now()) < _now():
         await db.delete(row)
         return None
+    link = await attach(db, row.user_id, address, name, channel)
+    await db.delete(row)
+    await db.flush()
+    return link
+
+
+async def attach(db: AsyncSession, user_id, address: str, name: str = "", channel: str = CHANNEL) -> ChannelLink:
+    """Link (or move) an address to a user. Used by a redeemed code, and by an app install that already proved who
+    the person is (Slack "Add to Slack" returns the installing user's id)."""
     link = await find_link(db, address, channel)
     if link is None:
-        link = ChannelLink(user_id=row.user_id, channel=channel, address=address, display_name=name[:120], outbox=[])
+        link = ChannelLink(user_id=user_id, channel=channel, address=address, display_name=(name or "")[:120], outbox=[])
         db.add(link)
     else:
-        if link.user_id != row.user_id:
+        if link.user_id != user_id:
             link.sticky_agent_id = None
             link.room_id = None
             link.outbox = []
-        link.user_id = row.user_id
+        link.user_id = user_id
         link.display_name = (name or link.display_name or "")[:120]
     link.last_inbound_at = _now()
-    await db.delete(row)
     await db.flush()
     return link
 
@@ -544,7 +552,7 @@ async def _handle(db: AsyncSession, msg: Inbound) -> str:
                 return "link_invalid"
             await reply(link, f"✅ {label} is connected to your Checkme account.\n\n" + help_text(channel))
             return "linked"
-        if not await _limited(_rl(channel, "unknown", msg.address), 1, 3600):
+        if _ch(channel).always_answer or not await _limited(_rl(channel, "unknown", msg.address), 1, 3600):
             await reply(msg.address, unknown_text(channel), channel)
         return "unknown"
 
