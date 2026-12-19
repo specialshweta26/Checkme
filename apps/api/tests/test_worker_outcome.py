@@ -205,15 +205,20 @@ async def test_infer_incomplete_writes_the_report(monkeypatch, gave_up_on):
     seen = []
     _fake_llm(monkeypatch, '{"finished": false, "root_cause": "The browser quota is used up", '
                            '"tried": ["opened the page twice"], "next_step": "Top up the browser credit"}', seen)
-    r = await outcome.infer_incomplete("Read example.invalid", "I couldn't read the page: quota exceeded.",
-                                       [{"text": "Opening example.invalid"}])
+    r, verdict = await outcome.infer_incomplete("Read example.invalid", "I couldn't read the page: quota exceeded.",
+                                                [{"text": "Opening example.invalid"}, {"text": "Plan: 2/2 done"}])
+    assert verdict == "unfinished"
     assert r == {"root_cause": "The browser quota is used up", "tried": ["opened the page twice"], "next_step": "Top up the browser credit"}
     messages, kw = seen[0]
     assert "json" in messages[1]["content"].lower() and kw["response_format"] == {"type": "json_object"}
-    assert "Opening example.invalid" in messages[1]["content"]
+    assert "Opening example.invalid" in messages[1]["content"] and "Plan: 2/2" not in messages[1]["content"]
 
 
 @pytest.mark.parametrize("answer", ['{"finished": true}', "not json", '{"finished": false}', RuntimeError("no key")])
 async def test_infer_incomplete_keeps_the_reply_when_finished_or_unsure(monkeypatch, gave_up_on, answer):
     _fake_llm(monkeypatch, answer)
-    assert await outcome.infer_incomplete("t", "I couldn't find a 2nd source, but here is the answer: 42.") is None
+    report, verdict = await outcome.infer_incomplete("t", "I couldn't find a 2nd source, but here is the answer: 42.")
+    assert report is None
+    assert verdict == ("finished" if answer == '{"finished": true}' else verdict) and verdict != "unfinished"
+    if isinstance(answer, RuntimeError):
+        assert verdict == "skipped: RuntimeError"
