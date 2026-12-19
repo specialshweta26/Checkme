@@ -151,6 +151,7 @@ class RunContext:
     check_attempts: dict = field(default_factory=dict)
     toolkit_assignments: dict = field(default_factory=dict)
     api_connections: dict = field(default_factory=dict)  # saved HTTP APIs this agent may call (app/api_connections)
+    org_knowledge: dict = field(default_factory=dict)  # linked Memoryx knowledge bases (app/org_knowledge)
     scratchpad: list = field(default_factory=list)  # this-chat checklist (scratchpad_*)
     active_skills: list = field(default_factory=list)  # skills routed to / loaded by this task
     task_key: str = ""  # isolates this task's skill state (app/skills/task_state.py)
@@ -168,6 +169,7 @@ class RunContext:
     turn_context: str = ""  # the per-turn part of the prompt, sent as a context message (agent/turn_context.py)
     # Tool output compressed this turn (agent/compress): events, chars before/after, tokens and dollars saved, by kind.
     compression: dict = field(default_factory=dict)
+    scout: dict = field(default_factory=dict)  # first-turn scout: sources found, characters, condensed (agent/scout.py)
 
     def __post_init__(self) -> None:
         # Tool calls in one step run at the same time and all use this session: its statements take turns
@@ -3730,6 +3732,9 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
     from app.api_connections import tool as api_tool
 
     tools.extend(api_tool.tools(ctx))
+    from app.org_knowledge import tool as knowledge_tool
+
+    tools.extend(knowledge_tool.tools(ctx))
     tools.extend(
         [
         StructuredTool.from_function(
@@ -5408,6 +5413,12 @@ async def _run_deep_agent(
         job=job,
         toolkit_assignments=toolkits,
     )
+    from app.agent import scout as _scout
+
+    scout_task = None
+    if _scout.wanted(history, teammate_depth=teammate_depth, job=job, quick=simple_turn or plan.kind == fast_path.QUICK_WEB):
+        # A new chat's first turn: gather account context while the rest of the turn loads (docs/LLD.md "First-turn scout").
+        scout_task = asyncio.create_task(_scout.prepare(db, user, query, session_id, ctx.connectors, ctx))
     if db is not None:
         try:
             from app.api_connections.service import for_agent as _apis_for
@@ -5416,12 +5427,19 @@ async def _run_deep_agent(
         except Exception:  # noqa: BLE001 - a turn without API connections still works
             log.info("api connections not loaded", exc_info=True)
             await db.rollback()
+        try:
+            from app.org_knowledge.service import for_user as _knowledge_for
+
+            ctx.org_knowledge = await _knowledge_for(db, user)
+        except Exception:  # noqa: BLE001 - a turn without organisation knowledge still works
+            log.info("knowledge bases not loaded", exc_info=True)
+            await db.rollback()
     from app.agent import cancel as _turn_run
 
     _run = _turn_run.current.get()
     if _run is not None and not teammate_depth and job is None:
         # A turn that is stopped or fails still saves where its time went (app/chat/routes.py, docs/ADMIN.md).
-        _run.timing = lambda: {**timer.summary(), "calls": ctx.call_timings[:30], "compression": ctx.compression}
+        _run.timing = lambda: {**timer.summary(), "calls": ctx.call_timings[:30], "compression": ctx.compression, "scout": ctx.scout}
     if plan.kind == fast_path.COMPUTER and not fast_path.is_computer_file_query(query.split("\n\n", 1)[0]):
         # Start the browser (and restore saved sign-ins) while the model plans its first step. Files don't need it.
         try:
@@ -5612,6 +5630,13 @@ async def _run_deep_agent(
         ctx.turn_context = (ctx.turn_context + "\n\n" + action_memory.block(remembered)).strip()
     if ctx.hidden_tools:
         ctx.turn_context = (ctx.turn_context + "\n\n" + tool_scope.context_note(ctx.hidden_tools)).strip()
+    if scout_task is not None:
+        try:
+            block, ctx.scout = await asyncio.wait_for(scout_task, _scout.CONDENSE_TIMEOUT_S + _scout.SOURCE_TIMEOUT_S)
+        except Exception:  # noqa: BLE001 - a cold start beats a broken one
+            block = ""
+        if block:
+            ctx.turn_context = (ctx.turn_context + "\n\n" + block).strip()
     graph = build_agent(ctx, prompt)
     timer.mark("build", _t)
     _t = _time.monotonic()
@@ -5783,7 +5808,7 @@ async def _run_deep_agent(
         "repo": ctx.repo,
         "thread": list(ctx.thread),
         "files_seen": list(ctx.files_seen),
-        "timing": {**timer.summary(), "calls": ctx.call_timings[:30], "compression": ctx.compression, "remembered": [e.get("action") for e in remembered]},
+        "timing": {**timer.summary(), "calls": ctx.call_timings[:30], "compression": ctx.compression, "scout": ctx.scout, "remembered": [e.get("action") for e in remembered]},
         "tool_digest": digest,
         "fact_check": ctx.fact_report or None,
     }
