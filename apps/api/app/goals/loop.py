@@ -372,6 +372,12 @@ async def tick_all(session_factory: Callable, now: datetime | None = None) -> in
         await briefing.run_due(session_factory, now, calendar=calendar_next_day)
     except Exception:  # noqa: BLE001
         log.exception("morning briefings failed")
+    try:
+        from app.goals import reflect
+
+        await reflect.run_due(session_factory, now)
+    except Exception:  # noqa: BLE001
+        log.exception("goal reflect failed")
     return ran
 
 

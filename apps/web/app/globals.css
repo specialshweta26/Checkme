@@ -3755,6 +3755,8 @@ body.app-dark .att-preview-scroll {
 .loop-actions > button:not(.loop-switch):hover { background: var(--lift); }
 .loop-switch { position: relative; width: 40px; height: 24px; border: 0; border-radius: 99px; background: var(--lift); padding: 0; flex: none; }
 .loop-switch span { position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 99px; background: #fff; transition: transform 160ms ease; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); }
+/* A 44px touch target around the small switch. */
+.loop-switch::before { content: ""; position: absolute; inset: -10px -2px; }
 .loop-switch.on { background: #3b82f6; }
 .loop-switch.on span { transform: translateX(16px); }
 .loop-error { color: #f0a8b0; font-size: 12.5px; margin: 0 8px 6px; }
@@ -3878,10 +3880,14 @@ body.app-dark .att-preview-scroll {
   .cgoal-budget { flex: 1 1 120px; }
 }
 /* Today: the wide row under the four columns (goals, briefing). */
-.today-wide { display: grid; gap: 14px; margin-top: 14px; }
+.today-wide { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; margin-top: 14px; }
+/* Reasons under goal suggestions and loop notes wrap; the Today row rule would keep them on one line and widen the page. */
+.today-card .goals-text small, .today-card .loop-text small { white-space: normal; }
 .today-wide .today-card { min-height: 0; max-height: none; }
 .today-mark.goal { color: #fbbf24; }
 .goals-hint { margin-left: auto; color: var(--faint); font-size: 12px; text-align: right; }
+.goals-suggest { flex: none; min-height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: var(--text); font-size: 12.5px; font-weight: 600; }
+.goals-suggest:hover { background: var(--lift); }
 .goals-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
 .goals-list li {
   display: flex;
@@ -5595,3 +5601,23 @@ button.wf-card:hover { border-color: var(--line-strong); background: var(--lift)
 .wf-cv-st-skipped { opacity: 0.6; }
 .wf-status-skipped, .wf-status-pending { background: var(--lift); color: var(--muted); }
 .wf-status-retrying { background: var(--accent-soft); color: var(--accent); }
+
+/* Brain view of a Memoryx project (knowledge/Brain.tsx) */
+.kb-brain { display: grid; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line, rgba(127,127,127,.25)); }
+.kb-brain-head { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; align-items: center; }
+.kb-brain-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.kb-legend { display: inline-flex; gap: 6px; align-items: center; margin-left: 10px; }
+.kb-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; }
+.kb-graph-wrap { position: relative; border-radius: 12px; overflow: hidden; background: #0f1320; color: #cfd6e6; }
+.kb-graph { display: block; width: 100%; height: auto; min-height: 320px; cursor: grab; touch-action: none; user-select: none; }
+.kb-graph:active { cursor: grabbing; }
+.kb-edge { stroke: rgba(160,175,210,.28); stroke-width: .8; }
+.kb-edge.lit { stroke: rgba(200,215,255,.9); stroke-width: 1.4; }
+.kb-edge.dim { stroke: rgba(160,175,210,.08); }
+.kb-node { cursor: pointer; }
+.kb-node text { font-size: 10px; fill: #cfd6e6; pointer-events: none; }
+.kb-node.dim { opacity: .18; }
+.kb-node-card { position: absolute; top: 10px; right: 10px; width: min(320px, calc(100% - 20px)); max-height: calc(100% - 20px); overflow: auto; display: grid; gap: 6px; padding: 12px; border-radius: 10px; background: rgba(20,25,40,.94); color: #e6ebf5; font-size: 13px; overflow-wrap: anywhere; }
+.kb-node-card p { margin: 0; }
+.kb-memory { display: flex; gap: 10px; justify-content: space-between; align-items: flex-start; }
+@media (max-width: 560px) { .kb-node-card { position: static; width: auto; max-height: none; border-radius: 0; } }

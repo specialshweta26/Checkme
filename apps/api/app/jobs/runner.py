@@ -70,6 +70,15 @@ ROLE_BRIEF = {
 }
 
 
+# How every background job ends (app/agent/outcome.py). Without it, a worker asked its question in plain text and
+# finished "done", so nothing waited for the answer.
+WORKER_CONTRACT = (
+    "How to end this job: finish with the result; or, if only the user can unblock it, call ask_user (the job pauses "
+    "and continues with their answer; never ask in plain text and end); or, if it can't be finished, call "
+    "report_incomplete with the root cause, what you tried and the next step."
+)
+
+
 def client_args(meta: dict) -> dict:
     """A job started from the desktop app runs as a desktop turn, so files, shell and the browser stay on that computer
     and never fall back to the cloud one. Older jobs and website jobs pass nothing (the website default)."""
@@ -92,7 +101,7 @@ def job_query(job: AgentJob) -> str:
     head = f"[Background job · {job.role} · depth {job.depth}] "
     if job.kind == "scheduled":
         head += "This is a scheduled run. "
-    return f"{head}{brief}\n\nTask:\n{query}"
+    return f"{head}{brief} {WORKER_CONTRACT}\n\nTask:\n{query}"
 
 
 class JobProgress:
@@ -270,6 +279,8 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
         if isinstance(result, dict):
             tracer.reply(str(result.get("text") or ""))
         await tracer.flush()
+        if isinstance(result, dict):
+            result = await _gave_up_check(job, query, result, progress.steps, db, user, agent)
         await db.refresh(job)  # picks up a cancel (and heartbeats) written by other sessions
         if job.status == "cancelled":
             await db.commit()
@@ -314,6 +325,28 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
             log.warning("memory extract enqueue skipped for job %s: %s", job.id, mem_exc)
         await _notify_channel(db, job, result.get("attachments") if isinstance(result, dict) else None)
         return job.status
+
+
+async def _gave_up_check(job: AgentJob, query: str, result: dict, steps: list, db, user, agent) -> dict:
+    """A worker that couldn't finish but said so only in prose (no ask_user, no report_incomplete) still ends
+    incomplete, with a root cause, what it tried and the next step (app/agent/outcome.py)."""
+    from app.agent import outcome
+
+    text = str(result.get("text") or "")
+    if (
+        outcome.state_of(result) != outcome.DONE
+        or result.get("pending_confirms")
+        or result.get("jobs_started")
+        or not outcome.looks_unfinished(text)
+    ):
+        return result
+    report, verdict = await outcome.infer_incomplete(job.prompt or query, text, steps, db=db, user=user, agent=agent)
+    label = {
+        "unfinished": "The task wasn't finished: writing an incomplete report",
+        "finished": "Checked the ending: the task was finished",
+    }.get(verdict, f"Couldn't check the ending ({verdict})")
+    db.add(service.event(job, "step", label, {"step": "gave_up_check", "verdict": verdict}))
+    return {**result, "incomplete": report} if report else result
 
 
 async def _triage_event(db, job: AgentJob, user, agent) -> str | None:

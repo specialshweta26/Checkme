@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { apiError, getMe, type Me } from "../lib";
+import { Brain } from "./Brain";
 
 // Organisation knowledge from a linked Memoryx project (docs/ORG_KNOWLEDGE.md). Agents search it with org_knowledge.
 
@@ -153,6 +154,7 @@ function KBCard({ row, onEdit, onToggle, onDelete }: { row: KB; onEdit: () => vo
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [hit, setHit] = useState<Hit | null>(null);
+  const [brain, setBrain] = useState(false);
   async function check() {
     setBusy(true);
     setMsg("");
@@ -216,7 +218,11 @@ function KBCard({ row, onEdit, onToggle, onDelete }: { row: KB; onEdit: () => vo
         <button className="btn small secondary" type="button" onClick={check} disabled={busy}>
           {busy ? "Checking…" : "Check connection"}
         </button>
+        <button className="btn small" type="button" onClick={() => setBrain((b) => !b)} aria-expanded={brain}>
+          {brain ? "Hide brain" : "Open brain"}
+        </button>
       </div>
+      {brain ? <Brain kbId={row.id} kbName={row.name} onClose={() => setBrain(false)} /> : null}
       {msg ? <p className={msg.startsWith("Failed") ? "err" : "muted"}>{msg}</p> : null}
       {nothing ? <p className="muted">Nothing matched in this knowledge base.</p> : null}
       {hit && !nothing ? (

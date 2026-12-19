@@ -152,7 +152,7 @@ async def _quiet(coro, what: str) -> None:
     try:
         await coro
     except Exception as exc:  # noqa: BLE001 - a background write is best effort; Lumio's own copy is kept
-        log.info("memoryx %s skipped: %s", what, exc)
+        log.warning("memoryx %s skipped: %s", what, exc)
 
 
 async def recall(db: AsyncSession, user: User, agent_id: Any, query: str, *, kb: KnowledgeBase | None = None, transport=None) -> str:
@@ -183,7 +183,8 @@ def merge(local: str, remote: str, name: str) -> str:
     return ((local + "\n\n") if local else "") + f"From {name} (Memoryx)\n" + "\n".join(lines)
 
 
-async def capture_turn(db: AsyncSession, user: User, agent_id: Any, user_text: str, reply: str, session_id: Any = None) -> None:
+async def capture_turn(db: AsyncSession, user: User, agent_id: Any, user_text: str, reply: str, session_id: Any = None, *,
+                       wait: bool = False, transport=None) -> None:
     """Send one finished turn to Memoryx to extract memories from, in the background."""
     kb = await _safe(db, user, agent_id)
     if kb is None or not (user_text or "").strip() or not (reply or "").strip():
@@ -193,7 +194,11 @@ async def capture_turn(db: AsyncSession, user: User, agent_id: Any, user_text: s
             "infer": True, "async": True, "metadata": {"source": "lumio"}}  # fmt: skip
     if session_id:
         body["conversationId"] = str(session_id)
-    _spawn(_quiet(_post(kb, "/memories", body), "capture"))
+    work = _quiet(_post(kb, "/memories", body, transport=transport), "capture")
+    if wait:
+        await work
+    else:
+        _spawn(work)
 
 
 async def save(db: AsyncSession, user: User, agent_id: Any, text: str) -> None:

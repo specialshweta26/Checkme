@@ -22,6 +22,7 @@ def _no_catalog_cache_across_tests(monkeypatch):
     # Inbound triage makes a model call; tests that exercise it turn it on and fake the model.
     monkeypatch.setattr(get_settings(), "inbound_triage", False)
     monkeypatch.setattr(get_settings(), "thread_summary", False)
+    monkeypatch.setattr(get_settings(), "worker_gave_up_check", False)
 
 
 @pytest.fixture(autouse=True)

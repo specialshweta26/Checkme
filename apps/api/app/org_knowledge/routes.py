@@ -92,6 +92,31 @@ async def search_base(kb_id: str, body: dict = Body(...), user: User = Depends(c
     return out
 
 
+@router.get("/{kb_id}/brain")
+async def brain_view(kb_id: str, q: str = "", user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """What Memoryx remembers about you, the graph facts around those topics (or `q`), and wiki pages about them."""
+    from app.org_knowledge import brain
+
+    try:
+        row = await service.get_visible(db, user, kb_id)
+    except LookupError as exc:
+        _fail(exc)
+    return await brain.brain(row, user, q)
+
+
+@router.delete("/{kb_id}/memories/{memory_id}")
+async def delete_memory(kb_id: str, memory_id: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Delete one of your own memories in this Memoryx project."""
+    from app.org_knowledge import brain
+
+    try:
+        row = await service.get_visible(db, user, kb_id)
+        await brain.delete_memory(row, user, memory_id)
+    except (LookupError, service.KnowledgeError) as exc:
+        _fail(exc)
+    return {"ok": True}
+
+
 providers_router = APIRouter(prefix="/memory-providers", tags=["memory-providers"])
 
 

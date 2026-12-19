@@ -1244,16 +1244,18 @@ async def forget_memory(ctx, memory_id: str = "", label: str = "", text: str = "
     snippet = (text or "").strip()
     if snippet and not memory_id and not tag:
         removed += await _forget_everywhere(ctx.db, ctx.user, owner, snippet)
-    if not removed:
-        return {"error": "Nothing matched to forget. Pass memory_id, label, or text."}
-    await ctx.db.commit()
+    if removed:
+        await ctx.db.commit()
     if snippet:
+        # Memoryx may hold it even when Lumio's copy is gone (it extracts its own memories from each conversation).
         try:
             from app.org_knowledge import agent_memory
 
             await agent_memory.forget(ctx.db, ctx.user, getattr(owner, "id", None), snippet)
         except Exception:  # noqa: BLE001
             log.info("memoryx forget skipped", exc_info=True)
+    if not removed:
+        return {"error": "Nothing matched to forget. Pass memory_id, label, or text."}
     return {"ok": True, "removed": removed}
 
 
@@ -1323,6 +1325,13 @@ async def learn_for_agent(db: AsyncSession, user: User, agent, category: str, fa
 
     if blocked(clean_fact):
         return {"saved": False, "error": "Not saved: a rule that changes, hides or invents figures can't be remembered. Figures are always reported as the data has them; tell the user so."}
+    try:
+        from app.org_knowledge import agent_memory
+
+        # "Remember that …" is the main way users add memory: an agent on Memoryx keeps a copy there too.
+        await agent_memory.save(db, user, agent.id, clean_fact)
+    except Exception:  # noqa: BLE001 - Lumio's own copy below is what counts
+        log.info("memoryx save skipped", exc_info=True)
     prior = await read_core(db, user, "learned", agent)
     # Rewritten like the other core blocks: "moved to Pune" replaces "lives in Bangalore" instead of sitting next to it.
     value, changed = await merge_block("learned", prior or "", f"{clean_category}: {clean_fact}")

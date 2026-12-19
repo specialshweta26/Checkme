@@ -3,6 +3,7 @@ by every member and changed only by team owners and admins, and the key never co
 
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
 
@@ -210,3 +211,60 @@ async def test_recall_never_waits_long_or_fails_the_reply(env, monkeypatch):
         assert await agent_memory.recall(ses, env["people"]["ana"], None, "hello") == ""
         monkeypatch.setattr(service, "call", broken)
         assert await agent_memory.recall(ses, env["people"]["ana"], None, "hello") == ""
+
+
+async def test_remember_for_me_and_finished_turns_reach_memoryx(env, monkeypatch):
+    """The chat's own "remember" tool, and each finished turn even when Lumio's extraction fails, go to Memoryx."""
+    from app.agent import memory, memory_extract
+    from app.agents.service import ensure_default_agent
+    from app.models import MemoryExtractJob
+    from app.org_knowledge import service
+
+    ana = env["c"]["ana"]
+    kb = (await ana.post("/api/knowledge-bases", json=BODY)).json()
+    await ana.put("/api/memory-providers", json={"default": kb["id"]})
+    calls: list[tuple] = []
+
+    async def fake_call(row, method, path, body=None, *, transport=None):
+        calls.append((method, path, body))
+        if path.endswith("/projects"):
+            return {"projects": [{"id": BODY["project_id"], "name": "x"}]}
+        return {"ok": True}
+
+    async def no_merge(label, existing, body):
+        return existing, False
+
+    async def broken_extract(*a, **kw):
+        raise RuntimeError("model down")
+
+    monkeypatch.setattr(service, "call", fake_call)
+    monkeypatch.setattr(memory, "merge_block", no_merge)
+    monkeypatch.setattr(memory_extract, "_extract_json", broken_extract)
+    async with env["factory"]() as ses:
+        user = env["people"]["ana"]
+        chief = await ensure_default_agent(ses, user)
+        out = await memory.learn_for_agent(ses, user, chief, "goal", "Lose 10 kg in 3 months")
+        assert out["saved"] is True
+        await asyncio.sleep(0.05)
+        saved = [c for c in calls if c[0] == "POST" and c[1].endswith("/memories")]
+        assert saved and saved[-1][2]["content"] == "Lose 10 kg in 3 months" and saved[-1][2]["userId"] == str(user.id)
+
+        job = MemoryExtractJob(user_id=user.id, agent_id=chief.id, session_id=None, request_id="r1", status="running",
+                               payload={"user_text": "I want to get fit", "assistant_text": "Here is a plan."})  # fmt: skip
+        ses.add(job)
+        await ses.commit()
+        calls.clear()
+        with pytest.raises(RuntimeError):
+            await memory_extract.process_job(ses, job)
+        captured = [c for c in calls if c[0] == "POST" and c[1].endswith("/memories")]
+        assert len(captured) == 1 and captured[0][2]["messages"][0]["content"] == "I want to get fit"
+        assert job.payload["memoryx_sent"] is True  # a retry doesn't send it twice
+        calls.clear()
+        with pytest.raises(RuntimeError):
+            await memory_extract.process_job(ses, job)
+        assert not [c for c in calls if c[1].endswith("/memories")]
+
+    # The Brain view and deleting a memory go through the user's own knowledge base only.
+    assert (await ana.get(f"/api/knowledge-bases/{kb['id']}/brain")).status_code == 200
+    assert (await env["c"]["cy"].get(f"/api/knowledge-bases/{kb['id']}/brain")).status_code == 404
+    assert (await ana.delete(f"/api/knowledge-bases/{kb['id']}/memories/5")).json() == {"ok": True}

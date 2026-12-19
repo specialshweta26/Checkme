@@ -168,3 +168,65 @@ def test_merge_adds_only_new_memoryx_lines():
     out = merge("Likes tea", "Likes tea\nWorks from Pune", "KB")
     assert out.endswith("From KB (Memoryx)\nWorks from Pune")
     assert merge("", "Works from Pune", "KB") == "From KB (Memoryx)\nWorks from Pune"
+
+
+MEMORY = {"id": 11, "content": "Wants to lose 10 kg in 3 months", "kind": "commitment", "entities": ["Fitness", "Weight loss"], "createdAt": "2026-12-19T08:00:00Z"}
+GRAPH_FACT = {"subject": "Employee", "subjectType": "Role", "predicate": "gets", "object": "Parental leave", "objectType": "Policy",
+              "statement": "Employees get parental leave.", "evidence": [{"sourcePath": "hr/leave.pdf", "page": 3}]}  # fmt: skip
+
+
+def _brain_transport(seen, *, memories=(MEMORY,), write_status=200):
+    def handler(request: httpx.Request):
+        seen.append(request)
+        path = request.url.path
+        if path.endswith("/memories") and request.method == "GET":
+            return httpx.Response(200, json={"ok": True, "memories": list(memories)})
+        if "/memories" in path and request.method in ("POST", "DELETE"):
+            return httpx.Response(write_status, json={"error": "key lacks memory:write"} if write_status != 200 else {"ok": True})
+        if path.endswith("/kg/search"):
+            return httpx.Response(200, json={"facts": [GRAPH_FACT, GRAPH_FACT]})
+        if path.endswith("/search"):
+            return httpx.Response(200, json={"results": [WIKI]})
+        return httpx.Response(404)
+
+    return httpx.MockTransport(handler)
+
+
+async def test_brain_shows_your_memories_and_the_graph_around_them():
+    from app.org_knowledge import brain
+
+    seen: list[httpx.Request] = []
+    out = await brain.brain(_kb(), SimpleNamespace(id="u-1"), transport=_brain_transport(seen))
+    listed = next(r for r in seen if r.method == "GET")
+    assert listed.url.params["userId"] == "u-1"  # only the signed-in user's memories
+    assert out["memories"][0]["content"] == MEMORY["content"] and out["memories"][0]["entities"] == ["Fitness", "Weight loss"]
+    assert out["topics"] == ["Fitness", "Weight loss"]  # starts from the names in the user's memories
+    assert sorted(json.loads(r.content)["query"] for r in seen if r.url.path.endswith("/kg/search")) == ["Fitness", "Weight loss"]
+    assert len(out["facts"]) == 1 and out["facts"][0]["object_type"] == "Policy"  # duplicates dropped
+    assert out["wiki"][0]["title"] == "Parental leave" and out["errors"] == []
+
+
+async def test_brain_without_memories_starts_from_the_description_or_the_given_topic():
+    from app.org_knowledge import brain
+
+    seen: list[httpx.Request] = []
+    out = await brain.brain(_kb(), SimpleNamespace(id="u-1"), transport=_brain_transport(seen, memories=()))
+    assert out["topics"] == ["HR policies"]
+    seen.clear()
+    out = await brain.brain(_kb(), SimpleNamespace(id="u-1"), "leave", transport=_brain_transport(seen))
+    assert out["topics"] == ["leave"] and json.loads(next(r for r in seen if r.url.path.endswith("/kg/search")).content)["maxFacts"] == 100
+
+
+async def test_deleting_a_memory_is_scoped_to_the_user_and_checks_the_id():
+    from app.org_knowledge import brain
+
+    seen: list[httpx.Request] = []
+    await brain.delete_memory(_kb(), SimpleNamespace(id="u-1"), "11", transport=_brain_transport(seen))
+    assert seen[0].method == "DELETE" and seen[0].url.path.endswith("/projects/ws_1/memories/11") and seen[0].url.params["userId"] == "u-1"
+    with pytest.raises(service.KnowledgeError):
+        await brain.delete_memory(_kb(), SimpleNamespace(id="u-1"), "../projects", transport=_brain_transport(seen))
+
+
+async def test_a_key_without_write_memory_says_so():
+    with pytest.raises(service.KnowledgeError, match="Write memory"):
+        await service.call(_kb(), "POST", "/projects/ws_1/memories", {"content": "x"}, transport=_brain_transport([], write_status=403))

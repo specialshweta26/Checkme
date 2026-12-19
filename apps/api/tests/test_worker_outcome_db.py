@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from app.jobs import service as jobs
+from app.models import JobEvent
 from tests.test_jobs_db import URL, _user_and_agent, factory  # noqa: F401 - the fixture is used by name
 
 pytestmark = pytest.mark.skipif(not URL, reason="CHECKME_TEST_DATABASE_URL not set")
@@ -167,3 +168,44 @@ async def test_question_with_no_waiting_root_ends_incomplete(factory):
     async with factory() as db:
         k = await db.get(AgentJob, kid.id)
         assert k.status == "failed" and "Which file?" in k.error
+
+
+@pytest.mark.parametrize("finished", [False, True])
+async def test_prose_give_up_becomes_an_incomplete_report(factory, monkeypatch, finished):
+    from types import SimpleNamespace
+
+    from app import llm
+    from app.config import get_settings
+    from app.jobs.runner import run_job
+    from app.models import AgentJob
+
+    monkeypatch.setattr(get_settings(), "worker_gave_up_check", True)
+    answer = '{"finished": true}' if finished else (
+        '{"finished": false, "root_cause": "The page host does not resolve", "tried": ["opened the link twice"], '
+        '"next_step": "Send a working link"}')
+
+    async def fake(messages, **kw):
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=answer))])
+
+    monkeypatch.setattr(llm, "chat_complete", fake)
+    user, agent = await _user_and_agent(factory, "Reader")
+    async with factory() as db:
+        job = jobs.new_job(user.id, agent=agent, prompt="Read https://nope.invalid and quote it", role="worker")
+        db.add(job)
+        await db.commit()
+
+    async def gives_up(db, user_, session_id, request_id, history, query, confirmations, **kw):
+        return {"text": "I couldn't read the page: the host could not be reached."}
+
+    await _start(factory, job.id)
+    status = await run_job(job.id, factory, gives_up)
+    async with factory() as db:
+        j = await db.get(AgentJob, job.id)
+        steps = [e.data.get("verdict") for e in (await db.execute(select(JobEvent).where(JobEvent.job_id == job.id))).scalars()
+                 if (e.data or {}).get("step") == "gave_up_check"]
+        assert steps == ["finished" if finished else "unfinished"]
+        if finished:
+            assert status == "done" and j.meta["outcome"] == {"state": "done"}
+        else:
+            assert status == "failed" and j.meta["outcome"]["root_cause"] == "The page host does not resolve"
+            assert j.result.startswith("I couldn't read the page") and "Next step: Send a working link" in j.result

@@ -760,6 +760,9 @@ export default function ChatPage() {
   const activeAgent = roster.agents.find((a) => a.id === agentId) || roster.agents[0];
   const activeGroup = roster.groups.find((g) => g.id === groupId) || null;
   const board = useBoard(activeGroup ? null : sessionId, messages.length + (busyHere ? 0.5 : 0));
+  const boardOpenCount = board.cards.filter((c) => c.status !== "done" && c.status !== "rejected").length;
+  const boardLabel = `Task board${board.cards.length ? `, ${boardOpenCount} open` : ""}`;
+  const boardAlert = board.cards.some((c) => c.status === "awaiting_approval");
   const screenName = activeGroup?.name || activeAgent?.name || "Chief";
   const screenColor = activeGroup?.members[0]?.color || activeAgent?.color || "#f97316";
   const screenAvatar = activeGroup?.members[0]?.avatar || activeAgent?.avatar || "";
@@ -882,6 +885,7 @@ export default function ChatPage() {
       computerOpen={screenOpen}
       computerLive={Boolean(watching || controlling || computer?.live)}
       onToggleComputer={() => setScreenOpen((open) => !open)}
+      board={activeGroup ? null : { open: boardOpen, label: boardLabel, alert: boardAlert, onToggle: () => setBoardOpen((v) => !v) }}
       onNewChat={newChat}
       onOpenChat={openSession}
       onDeleteChat={removeChat}
@@ -953,13 +957,13 @@ export default function ChatPage() {
             <button
               type="button"
               className={`chat-task-btn chat-board-btn${boardOpen ? " on" : ""}`}
-              aria-label={`Task board${board.cards.length ? `, ${board.cards.filter((c) => c.status !== "done" && c.status !== "rejected").length} open` : ""}`}
+              aria-label={boardLabel}
               aria-pressed={boardOpen}
               title="Task board"
               onClick={() => setBoardOpen((v) => !v)}
             >
               <BoardIcon />
-              {board.cards.some((c) => c.status === "awaiting_approval") ? <span className="chat-board-dot" aria-hidden /> : null}
+              {boardAlert ? <span className="chat-board-dot" aria-hidden /> : null}
             </button>
           )}
           <button
