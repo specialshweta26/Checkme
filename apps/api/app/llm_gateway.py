@@ -146,6 +146,17 @@ def resolve(ctx: Any = None, purpose: str = "agent", model: str | None = None) -
 _CLIENTS: dict[tuple[str, str], Any] = {}
 
 
+def address(spec: ModelSpec) -> str:
+    """Where ``spec``'s calls go. A user's or agent's own OpenAI key with no saved address goes to OpenAI itself: left
+    empty, the OpenAI SDK and ChatOpenAI would follow the OPENAI_BASE_URL env var, which points at Lumio's own proxy
+    on production, and the user's key would be sent there. Lumio's own key keeps the env's address."""
+    if spec.base_url or spec.is_platform or not spec.is_openai:
+        return spec.base_url
+    from app.model_keys.providers import PROVIDERS
+
+    return PROVIDERS["openai"].base_url
+
+
 def openai_client(spec: ModelSpec | None = None) -> Any:
     """An OpenAI SDK client for ``spec``: Lumio's shared one for its own key, otherwise one per key and address."""
     from app import llm
@@ -156,10 +167,11 @@ def openai_client(spec: ModelSpec | None = None) -> Any:
         raise UnsupportedProvider(f"{spec.provider} has no OpenAI-compatible client")
     from openai import AsyncOpenAI
 
-    key = (spec.api_key, spec.base_url)
+    base_url = address(spec)
+    key = (spec.api_key, base_url)
     client = _CLIENTS.get(key)
     if client is None:
-        client = AsyncOpenAI(api_key=spec.api_key, base_url=spec.base_url or None, timeout=60, max_retries=1)
+        client = AsyncOpenAI(api_key=spec.api_key, base_url=base_url or None, timeout=60, max_retries=1)
         _CLIENTS[key] = client
     return client
 
@@ -310,8 +322,8 @@ def chat_model(spec: ModelSpec, *, cache_key: str = "", streaming: bool = False,
         effort = picked
         reasoning = {"effort": "none"} if picked == "none" else {"effort": picked, "summary": "auto"}
     base: dict[str, Any] = {"model": spec.model, "api_key": spec.api_key, "timeout": timeout, "max_retries": 1}
-    if spec.base_url:
-        base["base_url"] = spec.base_url
+    if address(spec):
+        base["base_url"] = address(spec)
     if max_tokens:
         base["max_tokens"] = max_tokens
     if cache_key:
