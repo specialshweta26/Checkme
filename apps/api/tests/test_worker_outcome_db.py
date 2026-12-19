@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from app.jobs import service as jobs
+from app.models import JobEvent
 from tests.test_jobs_db import URL, _user_and_agent, factory  # noqa: F401 - the fixture is used by name
 
 pytestmark = pytest.mark.skipif(not URL, reason="CHECKME_TEST_DATABASE_URL not set")
@@ -200,6 +201,9 @@ async def test_prose_give_up_becomes_an_incomplete_report(factory, monkeypatch, 
     status = await run_job(job.id, factory, gives_up)
     async with factory() as db:
         j = await db.get(AgentJob, job.id)
+        steps = [e.data.get("verdict") for e in (await db.execute(select(JobEvent).where(JobEvent.job_id == job.id))).scalars()
+                 if (e.data or {}).get("step") == "gave_up_check"]
+        assert steps == ["finished" if finished else "unfinished"]
         if finished:
             assert status == "done" and j.meta["outcome"] == {"state": "done"}
         else:

@@ -340,11 +340,13 @@ async def _gave_up_check(job: AgentJob, query: str, result: dict, steps: list, d
         or not outcome.looks_unfinished(text)
     ):
         return result
-    report = await outcome.infer_incomplete(job.prompt or query, text, steps, db=db, user=user, agent=agent)
-    if report is None:
-        return result
-    db.add(service.event(job, "step", "The task wasn't finished: writing an incomplete report", {"step": "gave_up_check"}))
-    return {**result, "incomplete": report}
+    report, verdict = await outcome.infer_incomplete(job.prompt or query, text, steps, db=db, user=user, agent=agent)
+    label = {
+        "unfinished": "The task wasn't finished: writing an incomplete report",
+        "finished": "Checked the ending: the task was finished",
+    }.get(verdict, f"Couldn't check the ending ({verdict})")
+    db.add(service.event(job, "step", label, {"step": "gave_up_check", "verdict": verdict}))
+    return {**result, "incomplete": report} if report else result
 
 
 async def _triage_event(db, job: AgentJob, user, agent) -> str | None:

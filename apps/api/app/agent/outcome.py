@@ -126,7 +126,10 @@ decide whether the task was finished. Return JSON only:
 {"finished": true} when the reply delivers what the task asked for (even with caveats), or
 {"finished": false, "root_cause": str, "tried": [str], "next_step": str} when it did not: root_cause is the real
 blocker in one sentence, tried lists what the worker attempted (from the reply and steps), next_step is the one thing
-that would unblock it. Use only what the reply and steps say; never invent."""
+that would unblock it. A reply that only explains why it couldn't do the task is not finished, even when the worker
+re-planned its work into "report the failure". Use only what the reply and steps say; never invent."""
+
+_PLAN_STEP = re.compile(r"^(plan:|going over what write.todos|writing the reply|finishing what)", re.I)
 
 
 def looks_unfinished(text: str) -> bool:
@@ -139,8 +142,9 @@ def looks_unfinished(text: str) -> bool:
 
 
 async def infer_incomplete(task: str, reply: str, steps: list[dict] | None = None, *, db: Any = None, user: Any = None,
-                           agent: Any = None, timeout_s: float = 15.0) -> dict | None:  # fmt: skip
-    """The incomplete report for a reply that gave up in prose, or None (finished, or the check couldn't run)."""
+                           agent: Any = None, timeout_s: float = 15.0) -> tuple[dict | None, str]:  # fmt: skip
+    """(the incomplete report, or None; what the check decided) for a reply that may have given up in prose. The
+    second value is "unfinished", "finished" or "skipped: <why>" and is shown in the job's timeline."""
     import asyncio
     import json
     import logging
@@ -149,10 +153,8 @@ async def infer_incomplete(task: str, reply: str, steps: list[dict] | None = Non
     from app.inbox.service import parse_json_object
     from app.llm import chat_complete, small_model
 
-    body = json.dumps(
-        {"task": _line(task, 3000), "final_reply": _line(reply, 3000), "steps": tried_from_steps(steps)},
-        ensure_ascii=False,
-    )
+    tried = [t for t in tried_from_steps(steps) if not _PLAN_STEP.search(t)]
+    body = json.dumps({"task": _line(task, 3000), "final_reply": _line(reply, 3000), "steps": tried}, ensure_ascii=False)
     messages = [
         {"role": "system", "content": _CHECK},
         # JSON mode needs the word "json" in the input messages; the system prompt doesn't count.
@@ -170,8 +172,9 @@ async def infer_incomplete(task: str, reply: str, steps: list[dict] | None = Non
     try:
         data = parse_json_object(await asyncio.wait_for(call(), timeout_s))
     except Exception as exc:  # noqa: BLE001 - the job keeps its reply as it was
-        logging.getLogger(__name__).info("give-up check skipped: %s", type(exc).__name__)
-        return None
+        logging.getLogger(__name__).warning("give-up check skipped: %s", type(exc).__name__)
+        return None, f"skipped: {type(exc).__name__}"
     if data.get("finished") is not False:
-        return None
-    return clean(data)
+        return None, "finished"
+    report = clean(data)
+    return (report, "unfinished") if report else (None, "skipped: no report")
