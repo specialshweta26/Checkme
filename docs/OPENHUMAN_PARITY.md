@@ -331,7 +331,7 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 | 2b First-turn scout | Live (tested 19 Dec on 5885fd2) | [#338](https://github.com/specialshweta26/Checkme/pull/338) |
 | 3 Workflows (resume, blocks, proposal card, canvas) | Live (tested 19 Dec on bdf1663). Composio triggers dropped | [#339](https://github.com/specialshweta26/Checkme/pull/339), [#344](https://github.com/specialshweta26/Checkme/pull/344), [#350](https://github.com/specialshweta26/Checkme/pull/350), [#355](https://github.com/specialshweta26/Checkme/pull/355) |
 | 4.1 Triage (channels, webhooks, mail and meeting triggers) | Live for webhook events (tested 19 Dec); channel messages not live-tested (no WhatsApp sender here) | [#342](https://github.com/specialshweta26/Checkme/pull/342), [#369](https://github.com/specialshweta26/Checkme/pull/369) |
-| 4.2 Worker contract and no-progress breaker | Live: child questions round trip (tested 19 Dec); a worker that can't finish still answers in prose | [#352](https://github.com/specialshweta26/Checkme/pull/352), [#372](https://github.com/specialshweta26/Checkme/pull/372) |
+| 4.2 Worker contract and no-progress breaker | Live: child questions round trip; a prose give-up ends as an incomplete report (tested 19 Dec) | [#352](https://github.com/specialshweta26/Checkme/pull/352), [#372](https://github.com/specialshweta26/Checkme/pull/372), [#378](https://github.com/specialshweta26/Checkme/pull/378), [#380](https://github.com/specialshweta26/Checkme/pull/380) |
 | 4.3 Rolling summary for long channel threads | Deployed; not live-tested (needs a real channel thread) | [#353](https://github.com/specialshweta26/Checkme/pull/353) |
 | 1.1 Goals | Live (tested 19 Dec on cb2d787) | [#341](https://github.com/specialshweta26/Checkme/pull/341) |
 | 1.2 Conversation goal and token budget | Live (tested 19 Dec on cb2d787) | [#347](https://github.com/specialshweta26/Checkme/pull/347) |
@@ -438,8 +438,12 @@ started from new Chief chats through the app's own chat API.
   - The root then asked the second child's queued question. Answering "Mountains" resumed that child, and the task
     finished.
 - A task told to read an unreachable page couldn't: the cloud browser's E2B account answered "credit_exhausted". The
-  worker said so clearly, but in prose ending `done`, not through `report_incomplete`. The crash, stall and restart
-  reports are covered by tests only.
+  worker said so clearly, but in prose ending `done`, not through `report_incomplete`.
+- Fixed in #378 and #380: a final reply with give-up wording gets one small-model check, and the decision is written
+  to the timeline. Retest on production: the task ended `failed` with "Couldn't finish: … the domain could not be
+  resolved", a Tried list and a next step. Its timeline shows "The task wasn't finished: writing an incomplete
+  report". The Tried list still starts with generic steps ("Reading your message").
+- The crash, stall and restart reports are covered by tests only.
 
 **Not covered:**
 - Channel-message triage and the rolling thread summary: there is no WhatsApp (or other channel) sender in this test
