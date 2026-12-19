@@ -183,7 +183,20 @@ async def test_openai_provider_names_every_refusal_when_nothing_works():
     p = providers.OpenAIImages("sk-test", client=SimpleNamespace(images=images))
     with pytest.raises(providers.MediaError) as err:
         await p.generate(providers.ImageRequest("fox"))
-    assert "gpt-image-1:" in str(err.value) and "dall-e-3:" in str(err.value)
+    reasons = " ".join(err.value.reasons)
+    assert "gpt-image-1:" in reasons and "dall-e-3:" in reasons
+    assert "verified OpenAI organization" in err.value.hint
+
+
+async def test_tool_returns_each_refusal_and_the_fix():
+    out = await tools.generate_image(_ctx(), "a cat", provider=_Refusing())
+    assert out["reasons"] == ["gpt-image-1: Your organization must be verified"] and "platform.openai.com" in out["fix"]
+
+
+class _Refusing(FakeProvider):
+    async def generate(self, req):
+        reasons = ["gpt-image-1: Your organization must be verified"]
+        raise providers.MediaError("No image model is available to this OpenAI key.", reasons, providers.refusal_hint(reasons))
 
 
 async def test_openai_provider_hides_keys_in_errors():
@@ -216,3 +229,34 @@ async def test_user_cap_counts_only_media_lumio_paid(monkeypatch):
 
     monkeypatch.setattr(meter, "usage_rows", rows)
     assert (await meter.day_spend(None, "u1"))["cost_usd"] == pytest.approx(0.04)
+
+
+async def test_own_key_without_image_access_falls_back_to_lumios(monkeypatch):
+    made = []
+
+    async def own_key(db, user_id):
+        return "sk-own", "", "user"
+
+    def fake_provider(api_key, model="", base_url=""):
+        made.append(api_key)
+        return _Refusing() if api_key == "sk-own" else FakeProvider(price=0.04)
+
+    monkeypatch.setattr(tools, "image_key", own_key)
+    monkeypatch.setattr(tools.providers, "image_provider", fake_provider)
+    monkeypatch.setattr(tools.get_settings(), "openai_api_key", "sk-lumio")
+    with meter.metered("u1", "chat"):
+        out = await tools.generate_image(_ctx(), "a cat")
+    assert out["ok"] and out["paid_by"] == "Lumio" and "can't make images" in out["note"]
+    assert made == ["sk-own", "sk-lumio"]
+    assert {k[3] for k in meter._pending} == {"media:usd"}  # Lumio's spend, so it counts toward the daily cap
+
+
+async def test_own_key_refusal_without_a_platform_key_reports_it(monkeypatch):
+    async def own_key(db, user_id):
+        return "sk-own", "", "user"
+
+    monkeypatch.setattr(tools, "image_key", own_key)
+    monkeypatch.setattr(tools.providers, "image_provider", lambda *a, **k: _Refusing())
+    monkeypatch.setattr(tools.get_settings(), "openai_api_key", "")
+    out = await tools.generate_image(_ctx(), "a cat")
+    assert out["reasons"] and "fix" in out

@@ -1142,7 +1142,7 @@ export type WorkflowRun = {
   id: string;
   workflow_id: string;
   trigger: "manual" | "schedule" | "webhook" | "mail" | "meeting" | "page";
-  status: "queued" | "running" | "succeeded" | "failed" | "needs_approval" | "awaiting_approval" | "declined" | "expired";
+  status: "queued" | "running" | "succeeded" | "failed" | "needs_approval" | "awaiting_approval" | "waiting_approval" | "declined" | "expired";
   deliveries?: { to: string; ok: boolean; detail: string; at?: string }[];
   input: string;
   output: string;

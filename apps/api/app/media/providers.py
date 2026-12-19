@@ -34,7 +34,25 @@ _UNAVAILABLE = re.compile(r"model.*(not found|does not exist|not available|must 
 
 
 class MediaError(RuntimeError):
-    """A provider refused or failed; the message is safe to show."""
+    """A provider refused or failed; the message is safe to show. ``reasons`` lists each model's refusal."""
+
+    def __init__(self, message: str, reasons: list[str] | None = None, hint: str = ""):
+        super().__init__(message)
+        self.reasons = list(reasons or [])
+        self.hint = hint
+
+
+def refusal_hint(reasons: list[str]) -> str:
+    """What the user can do about the usual refusals."""
+    text = " ".join(reasons).lower()
+    if "verif" in text:
+        return ("GPT Image needs a verified OpenAI organization: verify it at platform.openai.com → Settings → "
+                "Organization → General, or add an OpenAI key from a verified organization on the Models page.")  # fmt: skip
+    if "billing" in text or "quota" in text or "insufficient" in text:
+        return "The OpenAI account is out of credit or over its limit: check billing at platform.openai.com."
+    if "does not exist" in text or "not found" in text or "access" in text:
+        return "This OpenAI key can't use any image model. Add a key from an account with image access on the Models page."
+    return ""
 
 
 @dataclass(frozen=True)
@@ -165,7 +183,7 @@ class OpenAIImages:
                 raise MediaError("The image service returned no image.")
             return MediaResult(data=data, content_type="image/png", model=model, cost_usd=image_price(model, req),
                                revised_prompt=str(getattr(row, "revised_prompt", "") or ""))  # fmt: skip
-        raise MediaError("No image model is available to this OpenAI key. " + " | ".join(tried)[:600])
+        raise MediaError("No image model is available to this OpenAI key.", reasons=tried, hint=refusal_hint(tried))
 
 
 def _safe_error(exc: Exception) -> str:

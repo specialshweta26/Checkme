@@ -329,9 +329,9 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 | 4.2 Worker contract and no-progress breaker | Built | [#352](https://github.com/specialshweta26/Checkme/pull/352) |
 | 4.3 Rolling summary for long channel threads | Built | [#353](https://github.com/specialshweta26/Checkme/pull/353) |
 | 1, 5 | Planned | |
-| 6 Images (OpenAI, BYOK + platform) | Built, deployed | PR 336 |
+| 6 Images (OpenAI, BYOK + platform) | Deployed. Live test, 19 Dec: the tool runs and reports clearly, but both OpenAI keys answer "model does not exist" for every image model; that is an account setting, not code | PRs 336, 349, 356, 360 |
 | 6 Video | No provider chosen | |
-| 7 Meeting bot (self-hosted, E2B) | Built | (this PR) |
+| 7 Meeting bot (self-hosted, E2B) | Deployed. Live test, 19 Dec: UI, scheduling, cancel and ingest work; sandbox start refused by E2B "credit_exhausted", so in-call capture is not yet verified | PRs 343, 349 |
 
 ## Live test: group 2 (19 December 2026, production `5885fd2`)
 
