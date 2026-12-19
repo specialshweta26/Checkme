@@ -68,6 +68,7 @@ const STATUS_LABEL: Record<string, string> = {
   skipped: "Skipped",
   needs_approval: "Needs approval",
   awaiting_approval: "Waiting for your OK",
+  waiting_approval: "Paused for approval",
   declined: "Declined",
   expired: "Expired",
 };
@@ -407,8 +408,8 @@ export default function WorkflowsPage() {
                       {counts[w.id] ? (
                         <span className="faint wf-counts">
                           Last 7 days: {counts[w.id].succeeded || 0} done · {counts[w.id].failed || 0} failed
-                          {counts[w.id].needs_approval || counts[w.id].awaiting_approval
-                            ? ` · ${(counts[w.id].needs_approval || 0) + (counts[w.id].awaiting_approval || 0)} waiting for you`
+                          {counts[w.id].needs_approval || counts[w.id].awaiting_approval || counts[w.id].waiting_approval
+                            ? ` · ${(counts[w.id].needs_approval || 0) + (counts[w.id].awaiting_approval || 0) + (counts[w.id].waiting_approval || 0)} waiting for you`
                             : ""}
                         </span>
                       ) : null}
@@ -564,13 +565,14 @@ function Editor({
     loadRuns();
   }, [loadRuns]);
 
-  // Poll while a run is going.
+  // Poll while a run is going; slower while one is paused for an approval answered elsewhere (its conversation).
   const active = (runs || []).some((r) => r.status === "queued" || r.status === "running");
+  const paused = (runs || []).some((r) => r.status === "waiting_approval");
   useEffect(() => {
-    if (!active) return;
-    const t = window.setInterval(loadRuns, 2500);
+    if (!active && !paused) return;
+    const t = window.setInterval(loadRuns, active ? 2500 : 10000);
     return () => window.clearInterval(t);
-  }, [active, loadRuns]);
+  }, [active, paused, loadRuns]);
 
   function change(patch: Partial<Workflow>) {
     setDraft((d) => ({ ...d, ...patch }));
@@ -1285,7 +1287,8 @@ function RunItem({
   onToggle: () => void;
 }) {
   const [full, setFull] = useState<WorkflowRun | null>(null);
-  const live = initial.status === "queued" || initial.status === "running" || initial.status === "awaiting_approval";
+  const live =
+    initial.status === "queued" || initial.status === "running" || initial.status === "awaiting_approval" || initial.status === "waiting_approval";
   const sig = `${initial.status}:${initial.steps.map((s) => s.status).join(",")}`;
   const last = useRef("");
   useEffect(() => {
@@ -1327,6 +1330,12 @@ function RunItem({
                 Decline
               </button>
             </div>
+          ) : null}
+          {run.status === "waiting_approval" ? (
+            <p className="wf-run-row">
+              A step is waiting for your approval in its conversation (open it below). When you answer, the run carries on from
+              the next step.
+            </p>
           ) : null}
           {run.error ? <p className="err">{run.error}</p> : null}
           {run.deliveries && run.deliveries.length ? (

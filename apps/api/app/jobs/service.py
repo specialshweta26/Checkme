@@ -603,6 +603,7 @@ async def after_terminal(db: AsyncSession, job: AgentJob) -> None:
     from app.skills.task_state import finish_job
 
     await finish_job(job)  # closes its skill state; a handed-over one writes the result back to the parent task
+    await _workflow_step_ended(db, job)
     if job.parent_id:
         from app.handoffs import service as handoffs
 
@@ -622,6 +623,14 @@ async def after_terminal(db: AsyncSession, job: AgentJob) -> None:
             db.add(ev)
         return
     await post_to_chat(db, job)
+
+
+async def _workflow_step_ended(db: AsyncSession, job: AgentJob) -> None:
+    """A job holding a workflow step's approval ended: its run carries on from there (app/workflows/runner.py)."""
+    if (job.meta or {}).get("workflow_run"):
+        from app.workflows.runner import step_job_finished
+
+        await step_job_finished(db, job)
 
 
 async def post_to_chat(db: AsyncSession, job: AgentJob, text: str | None = None) -> None:
@@ -732,6 +741,7 @@ async def cancel_tree(db: AsyncSession, job: AgentJob, *, note: str | None = "Ca
         run_cancel.cancel_job(row.id)
     if changed:
         if job.parent_id is None:
+            await _workflow_step_ended(db, job)
             if note:
                 await post_to_chat(db, job, note)
         else:
