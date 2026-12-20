@@ -56,6 +56,17 @@ The user chose a self-hosted bot that runs in E2B, December 2026. Code: `app/mee
   - A meeting that starts more than 2 minutes from now is *scheduled*: a worker loop (`start_bot_scheduler`) starts
     the bot when the meeting begins.
   - At most two bots per user run at once.
+- **Auto-join** (`app/meetings/autojoin.py`):
+  - Off by default. Turning it on (the switch above "Coming up", `PUT /api/meetings/bot/auto` with `on` and
+    `consent`) means Lumio's bot joins every calendar meeting that has a Meet, Zoom, Teams or Webex link, with no
+    click per meeting. The setting and its consent time are kept in `users.meeting_prefs`.
+  - Every 2 minutes the worker reads the calendars of the users who turned it on. Each meeting that starts within 10
+    minutes, or started less than 15 minutes ago, gets a scheduled bot. The usual scheduler then starts it when the
+    meeting begins.
+  - It never doubles a bot: a meeting that already has or had one, from auto-join or **Send Lumio bot**, is left
+    alone. The usual limits apply: two bots at once, and the user's daily cap.
+  - **Skip** on a calendar meeting (`POST /api/meetings/bot/skip`), cancelling its scheduled bot, or deleting its
+    meeting leaves it out for good. **Include** brings it back.
 - **Where it runs:**
   - Each bot gets its own short-lived E2B Desktop sandbox, never the user's computer.
   - Chromium runs headed on the sandbox's display with no microphone or camera permission.

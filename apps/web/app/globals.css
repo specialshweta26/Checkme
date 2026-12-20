@@ -5337,6 +5337,8 @@ button.routine-tile:hover { border-color: var(--line-strong); }
 .meet-ask-form input { flex: 1; min-width: 0; }
 .meet-badge { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); flex-shrink: 0; }
 .meet-badge.live { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
+.meet-auto { padding: 12px 14px; margin-bottom: 12px; }
+.meet-auto-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .meet-actions { list-style: none; padding: 0 !important; }
 .meet-actions li { display: flex; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) 0; border-bottom: 1px solid var(--line); }
 .meet-actions li:last-child { border-bottom: 0; }

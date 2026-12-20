@@ -27,6 +27,10 @@ export type CalendarEvent = {
   join_url?: string | null;
   start_iso?: string;
   end_iso?: string | null;
+  key?: string; // the calendar meeting, as auto-join knows it
+  skipped?: boolean; // auto-join leaves it out
+  bot?: Bot | null; // its scheduled or live bot
+  bot_meeting_id?: string | null;
 };
 export type CalendarSource = { name: string; ok: boolean; count?: number; error?: string };
 export type Bot = {
@@ -39,6 +43,7 @@ export type Bot = {
   started_at: string | null;
   ended_at: string | null;
   minutes?: number;
+  auto?: boolean; // sent by auto-join
 };
 export const BOT_LIVE = ["starting", "joining", "waiting_admission", "in_call"];
 export function botLabel(b: Bot | null | undefined): string {
@@ -95,12 +100,15 @@ async function call<T>(path: string, method = "GET", body?: unknown, fallback = 
 }
 
 export const meetingsStatus = () => call<{ enabled: boolean; bot?: boolean }>("/status").catch(() => ({ enabled: false, bot: false }));
-export const sendBot = (body: { join_url: string; consent: boolean; title?: string; meeting_id?: string; at?: string }) =>
+export const sendBot = (body: { join_url: string; consent: boolean; title?: string; meeting_id?: string; at?: string; event_key?: string }) =>
   call<Meeting>("/bot", "POST", body, "Couldn't send the bot");
 export const stopBot = (id: string) => call<Meeting>(`/${encodeURIComponent(id)}/bot/stop`, "POST", undefined, "Couldn't stop the bot");
 export const listMeetings = () => call<{ meetings: MeetingRow[] }>("");
 export const getMeeting = (id: string) => call<Meeting>(`/${encodeURIComponent(id)}`, "GET", undefined, "Couldn't load the meeting");
-export const upcomingMeetings = () => call<{ events: CalendarEvent[]; calendar_connected: boolean; sources?: CalendarSource[] }>("/upcoming");
+export const upcomingMeetings = () =>
+  call<{ events: CalendarEvent[]; calendar_connected: boolean; sources?: CalendarSource[]; auto_join?: boolean }>("/upcoming");
+export const setAutoJoin = (on: boolean, consent = false) => call<{ on: boolean }>("/bot/auto", "PUT", { on, consent }, "Couldn't change auto-join");
+export const skipAutoJoin = (key: string, skip: boolean) => call<{ ok: boolean }>("/bot/skip", "POST", { key, skip }, "Couldn't change that meeting");
 export const prepareBrief = (event: CalendarEvent) => call<Meeting>("/prepare", "POST", { event }, "Couldn't prepare the brief");
 export const startMeeting = (body: { title: string; source: string; consent: boolean; meeting_id?: string }) =>
   call<Meeting>("", "POST", body, "Couldn't start the meeting");

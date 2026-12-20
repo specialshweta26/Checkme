@@ -19,6 +19,8 @@ import {
   prepareBrief,
   renameMeeting,
   rewriteNotes,
+  setAutoJoin,
+  skipAutoJoin,
   startMeeting,
   upcomingMeetings,
   uploadClip,
@@ -311,6 +313,8 @@ export default function MeetingsPage() {
   const [rows, setRows] = useState<MeetingRow[]>([]);
   const [events, setEvents] = useState<CalendarEvent[] | null>(null);
   const [calendar, setCalendar] = useState(true);
+  const [autoJoin, setAutoJoinOn] = useState(false);
+  const [autoConsent, setAutoConsent] = useState(false);
   const [sources, setSources] = useState<CalendarSource[]>([]);
   const [open, setOpen] = useState<Meeting | null>(null);
   const [error, setError] = useState("");
@@ -331,6 +335,7 @@ export default function MeetingsPage() {
       setEvents(out.events);
       setCalendar(out.calendar_connected);
       setSources(out.sources || []);
+      setAutoJoinOn(!!out.auto_join);
     } catch {
       setEvents([]);
     }
@@ -394,6 +399,7 @@ export default function MeetingsPage() {
         title: e.title,
         meeting_id: e.meeting_id || undefined,
         at: isNow(e) ? undefined : e.start_iso || undefined,
+        event_key: e.key || undefined,
       });
       setBotFor("");
       if (m.bot?.state === "scheduled") {
@@ -404,6 +410,36 @@ export default function MeetingsPage() {
         setOpen(m);
         window.history.replaceState(null, "", `/meetings?m=${m.id}`);
       }
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function changeAutoJoin(on: boolean) {
+    setBusy("auto");
+    setError("");
+    try {
+      setAutoJoinOn((await setAutoJoin(on, on)).on);
+      setAutoConsent(false);
+      setNotice(on ? "Lumio's bot will join every calendar meeting that has a call link." : "Auto-join is off.");
+      void loadUpcoming();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function eventBot(e: CalendarEvent, action: "skip" | "include" | "cancel") {
+    setBusy(`auto:${e.key}`);
+    setError("");
+    try {
+      if (action === "cancel" && e.bot_meeting_id) await stopBot(e.bot_meeting_id);
+      else await skipAutoJoin(e.key as string, action === "skip");
+      void refresh();
+      void loadUpcoming();
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -474,6 +510,37 @@ export default function MeetingsPage() {
                   <h2 id="meet-upcoming">Coming up</h2>
                   <span className="muted">Next 36 hours</span>
                 </div>
+                {botOk && calendar ? (
+                  <div className="card meet-auto">
+                    <div className="meet-auto-row">
+                      <span>
+                        <strong>Auto-join {autoJoin ? "is on" : "is off"}</strong>
+                        <span className="muted">
+                          {autoJoin
+                            ? " · Lumio's bot joins every meeting below that has a call link, when it starts. Skip any you don't want."
+                            : " · Turn it on and Lumio's bot joins every calendar meeting that has a Meet, Zoom, Teams or Webex link."}
+                        </span>
+                      </span>
+                      {autoJoin ? (
+                        <button type="button" className="btn secondary small" disabled={!!busy} onClick={() => void changeAutoJoin(false)}>
+                          Turn off
+                        </button>
+                      ) : !autoConsent ? (
+                        <button type="button" className="btn secondary small" disabled={!!busy} onClick={() => setAutoConsent(true)}>
+                          Turn on
+                        </button>
+                      ) : null}
+                    </div>
+                    {autoConsent && !autoJoin ? (
+                      <BotConsent
+                        busy={busy === "auto"}
+                        label="Turn on auto-join"
+                        onCancel={() => setAutoConsent(false)}
+                        onSend={() => void changeAutoJoin(true)}
+                      />
+                    ) : null}
+                  </div>
+                ) : null}
                 {sources
                   .filter((x) => !x.ok)
                   .map((x) => (
@@ -500,6 +567,11 @@ export default function MeetingsPage() {
                           <span className="meet-row-title">
                             {e.title}
                             {isNow(e) ? <span className="meet-badge live">Now</span> : null}
+                            {e.bot ? (
+                              <span className="meet-badge">{e.bot.state === "scheduled" ? "Bot scheduled" : botLabel(e.bot)}</span>
+                            ) : autoJoin && e.join_url && botOk ? (
+                              <span className="meet-badge">{e.skipped ? "Skipped" : "Bot will join"}</span>
+                            ) : null}
                           </span>
                           <span className="muted meet-row-sub">
                             {e.start}
@@ -513,7 +585,20 @@ export default function MeetingsPage() {
                               Join call
                             </a>
                           ) : null}
-                          {e.join_url && botOk ? (
+                          {e.join_url && botOk && e.bot?.state === "scheduled" && e.bot_meeting_id ? (
+                            <button type="button" className="btn secondary small" disabled={!!busy} onClick={() => void eventBot(e, "cancel")}>
+                              Cancel bot
+                            </button>
+                          ) : e.join_url && botOk && !e.bot && autoJoin && e.key ? (
+                            <button
+                              type="button"
+                              className="btn secondary small"
+                              disabled={!!busy}
+                              onClick={() => void eventBot(e, e.skipped ? "include" : "skip")}
+                            >
+                              {e.skipped ? "Include" : "Skip"}
+                            </button>
+                          ) : e.join_url && botOk && !e.bot ? (
                             <button
                               type="button"
                               className="btn secondary small"

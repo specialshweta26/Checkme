@@ -106,9 +106,9 @@ def now_iso() -> str:
 
 def public(bot: dict | None) -> dict | None:
     """What the page sees: no handle."""
-    if not bot:
+    if not bot or not bot.get("state"):
         return None
-    out = {k: bot.get(k) for k in ("state", "platform", "join_url", "at", "note", "started_at", "ended_at", "minutes")}
+    out = {k: bot.get(k) for k in ("state", "platform", "join_url", "at", "note", "started_at", "ended_at", "minutes", "auto")}
     out["platform_name"] = PLATFORM_NAMES.get(str(bot.get("platform") or ""), "")
     return out
 
@@ -461,8 +461,15 @@ async def scheduler_tick() -> int:
 
 
 async def scheduler_loop(every: float = 30.0) -> None:
+    from app.meetings import autojoin
+
+    last_auto = 0.0
     while True:
         try:
+            now = asyncio.get_running_loop().time()
+            if now - last_auto >= autojoin.EVERY_S:
+                last_auto = now
+                await autojoin.tick()  # bots for the calendars of users who turned auto-join on
             await scheduler_tick()
         except asyncio.CancelledError:
             raise
