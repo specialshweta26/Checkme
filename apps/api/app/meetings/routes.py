@@ -148,13 +148,24 @@ async def upcoming(db: AsyncSession = Depends(get_db), user: User = Depends(curr
         prepared = {str((m.event or {}).get("event_id")): str(m.id) for m in rows if (m.event or {}).get("event_id")}
     from app.meetings import autojoin, bot
 
-    # Each event's bot (a scheduled or live one), and whether auto-join would send one.
+    # Each event's bot: a scheduled or live one, else the latest one that failed (so the page says it couldn't join and
+    # offers to send it again instead of still promising "Bot will join").
+    from datetime import datetime, timedelta, timezone
+
+    since = datetime.now(timezone.utc) - timedelta(days=2)
     with_bot = (
-        await db.execute(select(Meeting).where(Meeting.user_id == user.id, Meeting.bot["state"].astext.in_(("scheduled", *bot.LIVE))))
-    ).scalars().all()
+        await db.execute(
+            select(Meeting)
+            .where(Meeting.user_id == user.id, Meeting.bot["state"].astext.in_(("scheduled", *bot.LIVE, "failed")),
+                   Meeting.created_at >= since)
+            .order_by(Meeting.created_at)
+        )
+    ).scalars().all()  # fmt: skip
     bots: dict[str, Meeting] = {}
     for m in with_bot:
         for k in {str((m.bot or {}).get("event_key") or ""), autojoin.event_key(m.event) if (m.event or {}).get("event_id") else ""} - {""}:
+            if (m.bot or {}).get("state") == "failed" and (bots.get(k) is not None and (bots[k].bot or {}).get("state") != "failed"):
+                continue  # a scheduled or live bot wins over an older failure
             bots[k] = m
     me = await db.get(User, user.id) or user
     skipped = set(autojoin.prefs(me).get("bot_skip") or [])
