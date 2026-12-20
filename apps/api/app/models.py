@@ -50,6 +50,8 @@ class User(Base):
     suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Meeting settings (app/meetings/autojoin.py): bot_auto_join, its consent time, and calendar meetings skipped.
     meeting_prefs: Mapped[dict] = mapped_column(JSONB, default=dict)
+    # Look of the app (app/account/appearance.py): text size, corners, borders, theme colours, fonts, background.
+    appearance: Mapped[dict] = mapped_column(JSONB, default=dict)
 
 
 class BrowserProfile(Base):
