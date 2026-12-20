@@ -562,8 +562,8 @@ export default function MeetingsPage() {
                           <span className="meet-row-title">
                             {e.title}
                             {isNow(e) ? <span className="meet-badge live">Now</span> : null}
-                            {e.bot?.state === "failed" ? (
-                              <span className="meet-badge">Bot couldn't join</span>
+                            {e.bot?.state === "failed" || e.bot?.state === "needs_signin" ? (
+                              <span className="meet-badge">{botLabel(e.bot)}</span>
                             ) : e.bot ? (
                               <span className="meet-badge">{e.bot.state === "scheduled" ? "Bot scheduled" : botLabel(e.bot)}</span>
                             ) : autoJoin && e.join_url && botOk ? (
@@ -575,7 +575,7 @@ export default function MeetingsPage() {
                             {e.attendee_count ? ` · ${e.attendee_count} invited` : ""}
                             {e.calendar ? ` · ${e.calendar}` : ""}
                           </span>
-                          {e.bot?.state === "failed" && e.bot.note ? <span className="error meet-row-sub">{e.bot.note}</span> : null}
+                          {(e.bot?.state === "failed" || e.bot?.state === "needs_signin") && e.bot.note ? <span className="error meet-row-sub">{e.bot.note}</span> : null}
                         </div>
                         <div className="meet-row-actions">
                           {e.join_url ? (
@@ -596,7 +596,7 @@ export default function MeetingsPage() {
                             >
                               {e.skipped ? "Include" : "Skip"}
                             </button>
-                          ) : e.join_url && botOk && (!e.bot || e.bot.state === "failed") ? (
+                          ) : e.join_url && botOk && (!e.bot || e.bot.state === "failed" || e.bot.state === "needs_signin") ? (
                             <button
                               type="button"
                               className="btn secondary small"
@@ -605,7 +605,7 @@ export default function MeetingsPage() {
                             >
                               {busy === `bot:${e.event_id || e.title}`
                                 ? "Sending…"
-                                : e.bot?.state === "failed"
+                                : e.bot?.state === "failed" || e.bot?.state === "needs_signin"
                                   ? "Send bot again"
                                   : isNow(e)
                                     ? "Send Lumio bot"
@@ -826,12 +826,14 @@ function BotGoogleSignin() {
         <span>
           <strong>Google Meet sign-in</strong>
           <span className="muted">
-            {g.signed_in
-              ? " · The bot joins Meet calls signed in to its own Google account."
+            {g.signed_in && g.needs_signin
+              ? " · Google signed the bot out, so it can't join Meet calls. Sign it in again."
+              : g.signed_in
+              ? ` · Bot signed in as ${g.account || "its own Google account"}. It stays signed in for every Meet call.`
               : " · Meet calls from personal Google accounts only let signed-in guests in. Sign the bot in to a Google account of its own (not yours)."}
           </span>
         </span>
-        {screen ? null : g.signed_in ? (
+        {screen ? null : g.signed_in && !g.needs_signin ? (
           <span className="meet-start-actions">
             <button type="button" className="btn secondary small" disabled={!!busy} onClick={() => void act("start", botGoogleStart)}>
               Sign in again
@@ -1164,8 +1166,8 @@ function LiveMeeting({ meeting, enabled, onBack, onDone }: { meeting: Meeting; e
       </div>
 
       {error ? <p className="error">{error}</p> : null}
-      {isBot && m.bot?.note ? <p className={m.bot.state === "failed" ? "error" : "notice"}>{m.bot.note}</p> : null}
-      {isBot && m.bot?.state === "failed" ? (
+      {isBot && m.bot?.note ? <p className={m.bot.state === "failed" || m.bot.state === "needs_signin" ? "error" : "notice"}>{m.bot.note}</p> : null}
+      {isBot && (m.bot?.state === "failed" || m.bot?.state === "needs_signin") ? (
         <div className="meet-start-actions">
           <button
             type="button"

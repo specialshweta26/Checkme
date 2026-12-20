@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 
 TOKEN_KIND = "meetbot"
 LIVE = ("starting", "joining", "waiting_admission", "in_call")
-FINAL = ("ended", "failed", "stopped")
+FINAL = ("ended", "failed", "stopped", "needs_signin")  # needs_signin: Google signed the bot out
 BOT_STATES = ("scheduled", *LIVE, *FINAL)
 SCRIPT = Path(__file__).with_name("meetbot.py")
 REMOTE_DIR = "/home/user/meetbot"

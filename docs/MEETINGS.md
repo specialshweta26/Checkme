@@ -115,8 +115,17 @@ The user chose a self-hosted bot that runs in E2B, December 2026. Code: `app/mee
   - **Done** (`POST /api/meetings/bot/google/finish`) reads the profile's cookies (`meetbot.py export`), keeps only the
     google.com ones, checks they hold a sign-in (`SID`), saves them encrypted in `users.meeting_prefs.bot_google`,
     and kills the sandbox. **Cancel** kills it; the sandbox dies after 30 minutes anyway.
-  - A Meet bot then starts signed in (`GOOGLE_STATE`), so Meet shows the account's own name and no name box. If the
-    sign-in has expired, the bot says to sign it in again.
+  - A Meet bot then starts signed in (`GOOGLE_STATE`), so Meet shows the account's own name and no name box. One
+    sign-in serves every meeting, and the page shows "Bot signed in as <account>" (read from Google's ListAccounts at
+    Done).
+  - **Staying signed in:** Google rotates sign-in cookies as they're used. At the end of each call the bot sends the
+    fresh google.com cookies back with its last report (`google_state` on `/bot/ingest`). Lumio keeps them, encrypted,
+    only if they still hold a sign-in. They are never logged. No sandbox runs between meetings just to refresh them,
+    because each one costs E2B time.
+  - **Signed out:** before joining, the bot checks ListAccounts. If Google signed the account out, or the join lands on
+    a Google sign-in page, the bot ends as `needs_signin` instead of failing silently. The meeting and the calendar
+    event show "Bot needs a new Google sign-in", the Meetings page asks for a new sign-in, and the user gets one nudge a
+    day ("Lumio's meeting bot needs a new Google sign-in", linking to Meetings). Signing in again clears it.
 - **Limits:**
   - A call with no captions gives no transcript, because the bot doesn't record audio.
   - Meet's sign-in-only meetings can't be joined by a guest.

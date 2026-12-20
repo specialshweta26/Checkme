@@ -216,8 +216,11 @@ class Bot:
         self.stop = False
         self.state = ""
 
-    def post(self, status: str = "", note: str = "", lines: list | None = None) -> None:
-        body = json.dumps({"status": status, "note": note[:300], "lines": lines or []}).encode()
+    def post(self, status: str = "", note: str = "", lines: list | None = None, google_state: dict | None = None) -> None:
+        msg: dict = {"status": status, "note": note[:300], "lines": lines or []}
+        if google_state:
+            msg["google_state"] = google_state  # refreshed sign-in cookies, back to Lumio (stored encrypted, never logged)
+        body = json.dumps(msg).encode()
         req = urllib.request.Request(self.ingest, data=body, method="POST",
                                      headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.token}"})
         for attempt in range(3):
@@ -300,6 +303,10 @@ class Bot:
             ctx = browser.new_context(viewport={"width": 1280, "height": 860}, permissions=[], locale="en-US",
                                       storage_state=self.google_state or None)  # signed in to the bot's Google account
             page = ctx.new_page()
+            if self.google_state and not self._google_ok(page):
+                self.report("needs_signin", "Google signed the bot out: sign it in again on the Meetings page")
+                browser.close()
+                return
             url = zoom_web_url(self.url) if self.platform == "zoom" else self.url
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
             try:
@@ -312,12 +319,31 @@ class Bot:
                 lines = self.tracker.flush()
                 if lines:
                     self.post("", "", lines)
+                if self.google_state and self.state != "needs_signin":
+                    self._send_fresh_cookies(ctx)
                 if self.state not in ("failed", "ended"):
                     self.report("ended", "left the call")
                 try:
                     browser.close()
                 except Exception:  # noqa: BLE001
                     pass
+
+    def _google_ok(self, page) -> bool:
+        """Before joining: is the saved sign-in still good? Google lists the signed-in accounts at ListAccounts."""
+        try:
+            page.goto(LIST_ACCOUNTS, wait_until="domcontentloaded", timeout=30000)
+            return bool(account_of(page.inner_text("body", timeout=5000)))
+        except Exception:  # noqa: BLE001 - can't tell: try to join anyway, the join flow reports a sign-in page
+            return True
+
+    def _send_fresh_cookies(self, ctx) -> None:
+        """Google rotates sign-in cookies as they are used; sending the fresh ones back keeps the saved sign-in alive."""
+        try:
+            state = google_cookies(ctx.storage_state())
+        except Exception:  # noqa: BLE001
+            return
+        if signed_in(state):
+            self.post("", "", None, state)
 
     def _join(self, page, started: float) -> None:
         deadline = time.monotonic() + 90
@@ -339,7 +365,7 @@ class Bot:
             time.sleep(1.5)
         if not joined:
             if "accounts.google.com" in (page.url or ""):
-                self.report("failed", "the bot's Google sign-in has expired: sign it in again on the Meetings page")
+                self.report("needs_signin", "Google wants the bot to sign in again: do it on the Meetings page")
             elif self.platform == "meet" and not self.google_state:
                 self.report("failed", "Meet wants a signed-in guest: sign in the bot's Google account on the Meetings page")
             else:
@@ -399,6 +425,14 @@ class Bot:
 
 PROFILE = "/home/user/meetbot/google-profile"
 SIGNIN_URL = "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmeet.google.com%2F"
+LIST_ACCOUNTS = "https://accounts.google.com/ListAccounts?gpsia=1&source=ogb&json=standard"
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+
+def account_of(list_accounts: str) -> str:
+    """The first signed-in account in Google's ListAccounts reply, or "" when nobody is signed in."""
+    m = _EMAIL.search(list_accounts or "")
+    return m.group(0) if m else ""
 
 
 def google_cookies(state: dict) -> dict:
@@ -435,9 +469,16 @@ def export(out: str) -> None:  # pragma: no cover - runs in the sandbox
     with sync_playwright() as pw:
         ctx = pw.chromium.launch_persistent_context(PROFILE, headless=False, args=["--password-store=basic", "--no-first-run"])
         state = ctx.storage_state()
+        account = ""
+        try:
+            page = ctx.new_page()
+            page.goto(LIST_ACCOUNTS, wait_until="domcontentloaded", timeout=30000)
+            account = account_of(page.inner_text("body", timeout=5000))
+        except Exception:  # noqa: BLE001
+            pass
         ctx.close()
     with open(out, "w") as fh:
-        json.dump(google_cookies(state), fh)
+        json.dump({**google_cookies(state), "account": account}, fh)
 
 
 if __name__ == "__main__":  # pragma: no cover - runs in the sandbox
