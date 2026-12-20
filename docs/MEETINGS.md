@@ -50,16 +50,16 @@ The user chose a self-hosted bot that runs in E2B, December 2026. Code: `app/mee
 
 - **Sending it:**
   - On the Meetings page, use **Send Lumio bot** on a calendar meeting that has a Meet, Zoom, Teams or Webex link, or
-    paste any meeting link into "Send a bot to a call". Either way, `POST /api/meetings/bot` with `join_url`,
-    `consent`, and the optional `title`, `meeting_id` and `at`.
-  - The user confirms that everyone will see "Lumio notetaker (first name)" join and knows it's transcribing.
+    paste any meeting link into "Send a bot to a call". Either way, `POST /api/meetings/bot` with `join_url`, and the
+    optional `title`, `meeting_id`, `at` and `event_key`.
+  - There is no consent checkbox (the user's choice, December 2026): the bot shows in the call's participant list as
+    "Lumio notetaker (first name)", so everyone in the call sees it. Recording with the microphone still asks.
   - A meeting that starts more than 2 minutes from now is *scheduled*: a worker loop (`start_bot_scheduler`) starts
     the bot when the meeting begins.
   - At most two bots per user run at once.
 - **Auto-join** (`app/meetings/autojoin.py`):
-  - Off by default. Turning it on (the switch above "Coming up", `PUT /api/meetings/bot/auto` with `on` and
-    `consent`) means Lumio's bot joins every calendar meeting that has a Meet, Zoom, Teams or Webex link, with no
-    click per meeting. The setting and its consent time are kept in `users.meeting_prefs`.
+  - Off by default. Turning it on (the switch above "Coming up", `PUT /api/meetings/bot/auto` with `on`) means Lumio's bot joins every calendar meeting that has a Meet, Zoom, Teams or Webex link, with no
+    click per meeting. The setting is kept in `users.meeting_prefs`.
   - Every 2 minutes the worker reads the calendars of the users who turned it on. Each meeting that starts within 10
     minutes, or started less than 15 minutes ago, gets a scheduled bot. The usual scheduler then starts it when the
     meeting begins.

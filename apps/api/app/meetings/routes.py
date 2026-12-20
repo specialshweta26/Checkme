@@ -161,7 +161,7 @@ async def auto_join_set(body: AutoJoinIn, db: AsyncSession = Depends(get_db), us
         raise HTTPException(503, "Meeting bots aren't set up on this server.")
     u = await db.get(User, user.id)
     try:
-        u.meeting_prefs = autojoin.with_auto(u, body.on, body.consent)
+        u.meeting_prefs = autojoin.with_auto(u, body.on)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     await db.commit()
@@ -266,8 +266,6 @@ async def send_bot(body: BotIn, db: AsyncSession = Depends(get_db), user: User =
     """Send Lumio's bot to a call now, or when a calendar meeting starts."""
     from app.meetings import bot
 
-    if not body.consent:
-        raise HTTPException(400, "Confirm that everyone in the meeting will know a notetaker bot is recording it.")
     if bot.provider() is None:
         raise HTTPException(503, "Meeting bots aren't set up on this server.")
     try:

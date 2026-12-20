@@ -1,4 +1,4 @@
-"""Auto-join (docs/MEETINGS.md "Bot"): once the user turns it on (and confirms people will know a bot records), Lumio's
+"""Auto-join (docs/MEETINGS.md "Bot"): once the user turns it on, Lumio's
 bot joins every calendar meeting that has a Meet, Zoom, Teams or Webex link, without a click per meeting.
 
 Every couple of minutes the worker reads the calendars of the users who turned it on and gives each meeting that
@@ -31,14 +31,13 @@ def is_on(user: Any) -> bool:
     return bool(prefs(user).get("bot_auto_join"))
 
 
-def with_auto(user: Any, on: bool, consent: bool = False) -> dict:
-    """The user's meeting prefs with auto-join turned on or off. Turning it on needs the recording consent."""
+def with_auto(user: Any, on: bool) -> dict:
+    """The user's meeting prefs with auto-join turned on or off. No consent box: the bot shows in the call's
+    participant list as "Lumio notetaker", so everyone sees it (the user's choice, December 2026)."""
     p = prefs(user)
-    if on and not consent:
-        raise ValueError("Confirm that everyone in your meetings will know a notetaker bot is recording them.")
     p["bot_auto_join"] = bool(on)
     if on:
-        p["bot_auto_join_consent_at"] = bot.now_iso()
+        p["bot_auto_join_at"] = bot.now_iso()
     return p
 
 

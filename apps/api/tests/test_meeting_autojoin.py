@@ -5,8 +5,6 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-import pytest
-
 from app.meetings import autojoin
 
 NOW = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
@@ -42,12 +40,10 @@ def test_event_key_falls_back_to_title_and_start():
     assert autojoin.event_key({"title": " Sync ", "start_iso": "2026-12-20T10:00:00+00:00"}) == "sync|2026-12-20T10:00:00+00:00"
 
 
-def test_turning_on_needs_consent_and_skips_are_remembered():
+def test_turning_on_and_skips_are_remembered():
     user = SimpleNamespace(meeting_prefs={})
-    with pytest.raises(ValueError):
-        autojoin.with_auto(user, True)
-    user.meeting_prefs = autojoin.with_auto(user, True, consent=True)
-    assert autojoin.is_on(user) and user.meeting_prefs["bot_auto_join_consent_at"]
+    user.meeting_prefs = autojoin.with_auto(user, True)
+    assert autojoin.is_on(user) and user.meeting_prefs["bot_auto_join_at"]
     user.meeting_prefs = autojoin.with_skip(user, "e1")
     user.meeting_prefs = autojoin.with_skip(user, "e1")
     assert user.meeting_prefs["bot_skip"] == ["e1"]

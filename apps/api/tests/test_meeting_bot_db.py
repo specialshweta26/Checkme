@@ -93,7 +93,6 @@ async def test_bot_joins_listens_answers_and_writes_notes(factory, runner, monke
     user, _ = await _user_with_agents(factory)
     async with _client(factory, user, monkeypatch) as c:
         body = {"join_url": "https://meet.google.com/abc-defg-hij", "title": "QBR"}
-        assert (await c.post("/api/meetings/bot", json=body)).status_code == 400  # no consent
         assert (await c.post("/api/meetings/bot", json={**body, "join_url": "https://x.test/a", "consent": True})).status_code == 400
         m = (await c.post("/api/meetings/bot", json={**body, "consent": True})).json()
         mid = m["id"]
