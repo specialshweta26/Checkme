@@ -891,6 +891,8 @@ input[type="search"]::-webkit-search-cancel-button { cursor: pointer; }
   gap: 10px;
   align-items: end;
 }
+/* With the voice button the row has four controls: give it its own column so Send stays on the same line. */
+.composer-row:has(.voice-btn) { grid-template-columns: 40px minmax(0, 1fr) 40px 44px; }
 .composer textarea {
   border: 0;
   border-radius: 0;
@@ -2583,10 +2585,10 @@ body.lumio-desktop .screen-rail.overlay.fullscreen {
     overflow: hidden;
   }
   .conn-catalog {
-    flex: 0 0 80px;
-    width: 80px;
-    min-width: 80px;
-    max-width: 80px;
+    flex: 0 0 84px;
+    width: 84px;
+    min-width: 84px;
+    max-width: 84px;
     min-height: 0;
     overflow: hidden;
   }
@@ -2606,27 +2608,28 @@ body.lumio-desktop .screen-rail.overlay.fullscreen {
     -webkit-overflow-scrolling: touch;
   }
   .conn-icon {
-    flex: 0 0 64px;
-    width: 64px;
-    height: 64px;
-    min-width: 64px;
-    min-height: 64px;
-    max-width: 64px;
-    max-height: 64px;
-    padding: 8px;
-    gap: 0;
+    flex: 0 0 76px;
+    width: 76px;
+    height: 76px;
+    min-width: 76px;
+    min-height: 76px;
+    max-width: 76px;
+    max-height: 76px;
+    padding: 8px 4px 6px;
+    gap: 4px;
     aspect-ratio: auto;
     border-radius: calc(16px * var(--radius-k, 1));
     overflow: hidden;
-    contain-intrinsic-size: 64px 64px;
+    contain-intrinsic-size: 76px 76px;
   }
   .conn-icon img, .conn-icon-mark, .conn-icon svg {
-    width: 40px;
-    height: 40px;
-    max-width: 40px;
-    max-height: 40px;
+    width: 34px;
+    height: 34px;
+    max-width: 34px;
+    max-height: 34px;
   }
-  .conn-icon-name { display: none; }
+  /* Letter marks alone don't say which app it is: keep a short name under each icon. */
+  .conn-icon-name { display: block; width: 100%; font-size: 0.625rem; white-space: nowrap; }
   .conn-icon.live::after {
     top: 6px;
     right: 6px;
@@ -2918,7 +2921,9 @@ body.lumio-desktop .screen-rail.overlay.fullscreen {
 .prose pre code { white-space: pre; overflow-wrap: normal; }
 .md-table-wrap { max-width: 100%; overscroll-behavior-x: contain; }
 .composer-wrap { padding-bottom: calc(22px + env(safe-area-inset-bottom)); }
-.topbar { backdrop-filter: blur(16px); }
+/* The blur makes the top bar its own stacking context; lift it above the page (which has blurred cards too) but under
+   the menu scrim and drawer, so the notifications panel opens on top of the page on phones. */
+.topbar { backdrop-filter: blur(16px); position: relative; z-index: 24; }
 .profile-menu, .notify-panel, .panel, .screen-rail { animation: panel-enter var(--motion-standard) var(--ease-standard) both; }
 
 @keyframes message-enter {
@@ -2941,6 +2946,10 @@ body.lumio-desktop .screen-rail.overlay.fullscreen {
   .composer-wrap { padding: 6px 10px calc(8px + env(safe-area-inset-bottom)); }
   .composer { padding: 7px; border-radius: calc(18px * var(--radius-k, 1)); }
   .composer-row { grid-template-columns: 36px minmax(0, 1fr) 42px; gap: 6px; }
+  .composer-row:has(.voice-btn) { grid-template-columns: 36px minmax(0, 1fr) 36px 42px; }
+  /* Task card header: let the buttons drop under the title instead of running off the screen. */
+  .job-head { flex-wrap: wrap; row-gap: 6px; }
+  .job-title { flex: 1 1 calc(100% - 70px); }
   .composer textarea { min-height: 44px; max-height: 140px; font-size: 1rem; }
   .send { width: 42px; height: 42px; }
   .attach-icon { width: 36px; height: 42px; }
