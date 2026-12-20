@@ -74,6 +74,12 @@ CATALOG: list[dict[str, Any]] = [
         "args": {},
     },
     {
+        "name": "set_reminder",
+        "kind": "staff",
+        "blurb": "Remind the user at a time (a notification in the app, on the desktop and their default channel). Nothing runs.",
+        "args": {"text": "what to remind them about", "when": "ISO time with offset", "in_minutes": "or minutes from now"},
+    },
+    {
         "name": "learn_voice",
         "kind": "staff",
         "blurb": "Learn how this user writes from sent mail.",

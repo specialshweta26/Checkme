@@ -142,6 +142,7 @@ async def lifespan(_app: FastAPI):
     from app.tasks.scheduler import start_scheduler
     from app.workflows.runner import start_workflow_scheduler
     from app.goals.loop import start_loop as start_goals_loop
+    from app.nudges.engine import start_nudges
 
     # PROCESS_ROLE: "all" (one service does everything, the default), "web" (HTTP only) or "worker" (background
     # loops only; a Render background worker running the same image). Every loop is safe to run in several worker
@@ -179,6 +180,7 @@ async def lifespan(_app: FastAPI):
             await start_memory_learner(),
             await start_memory_consolidator(),
             await start_goals_loop(),
+            await start_nudges(),
         ]
         if role == "worker":
             workers.append(await start_wake_listener())
@@ -299,6 +301,9 @@ app.include_router(memory_providers_router, prefix="/api")
 from app.goals.routes import router as goals_router  # noqa: E402
 
 app.include_router(goals_router, prefix="/api")
+from app.nudges.routes import router as nudges_router  # noqa: E402
+
+app.include_router(nudges_router, prefix="/api")
 
 
 @app.get("/health")

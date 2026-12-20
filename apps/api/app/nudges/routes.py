@@ -1,0 +1,138 @@
+"""/api/nudges: the reminders Lumio sends by itself (docs/NUDGES.md)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.cache import rate_limited
+from app.db import get_db
+from app.deps import current_user
+from app.models import User
+from app.nudges import service
+
+router = APIRouter(prefix="/nudges", tags=["nudges"])
+
+
+class SettingsPatch(BaseModel):
+    on: bool | None = None
+    kinds: dict[str, bool] | None = None
+    quiet: bool | None = None
+    quiet_start: str | None = None
+    quiet_end: str | None = None
+    desktop: bool | None = None
+    channel: bool | None = None
+    meeting_lead: int | None = None
+    brief_lead: int | None = None
+
+
+class SnoozeIn(BaseModel):
+    until: str = "1h"  # 1h | 3h | tomorrow | an ISO time
+
+
+class ReminderIn(BaseModel):
+    text: str
+    when: str | None = None  # ISO time; local to the user when it has no offset
+    in_minutes: int | None = None
+
+
+async def _extras(db: AsyncSession, user: User) -> dict:
+    from app.channels.service import get_default
+    from app.desktop.agent import is_online
+
+    return {"default_channel": await get_default(db, user.id), "desktop_online": await is_online(user.id)}
+
+
+@router.get("")
+async def list_nudges(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    state = await service.get_state(db, user.id)
+    await db.commit()
+    return {
+        **await service.listing(db, user.id),
+        "settings": service.settings_of(state),
+        "kinds": service.KIND_LABELS,
+        "timezone": user.timezone or "Asia/Kolkata",
+        **await _extras(db, user),
+    }
+
+
+@router.patch("/settings")
+async def save_settings(body: SettingsPatch, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        return {"settings": await service.save_settings(db, user.id, body.model_dump(exclude_none=True))}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/seen")
+async def seen(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    return {"marked": await service.mark_seen(db, user.id)}
+
+
+@router.post("/{nudge_id}/snooze")
+async def snooze(nudge_id: int, body: SnoozeIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        return {"nudge": service.serialize(await service.snooze(db, user, nudge_id, body.until))}
+    except KeyError as exc:
+        raise HTTPException(404, "Nudge not found.") from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/{nudge_id}/dismiss")
+async def dismiss(nudge_id: int, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        return {"nudge": service.serialize(await service.close(db, user, nudge_id, "dismissed"))}
+    except KeyError as exc:
+        raise HTTPException(404, "Nudge not found.") from exc
+
+
+@router.post("/{nudge_id}/done")
+async def done(nudge_id: int, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        return {"nudge": service.serialize(await service.close(db, user, nudge_id, "done"))}
+    except KeyError as exc:
+        raise HTTPException(404, "Nudge not found.") from exc
+
+
+def reminder_time(user: User, when: str | None, in_minutes: int | None, now: datetime) -> datetime:
+    if in_minutes is not None:
+        if not 1 <= int(in_minutes) <= 60 * 24 * 365:
+            raise ValueError("Pick between 1 minute and a year.")
+        return now + timedelta(minutes=int(in_minutes))
+    if not when:
+        raise ValueError("Say when: a time, or in how many minutes.")
+    try:
+        at = datetime.fromisoformat(str(when).strip().replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("Give the time like 2026-12-21T09:30.") from exc
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=service.zone(user.timezone or ""))
+    if at <= now - timedelta(minutes=1):
+        raise ValueError("That time has passed.")
+    return at
+
+
+@router.post("/reminders")
+async def add_reminder(body: ReminderIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    if await rate_limited(f"nudge-reminder:{user.id}", 30):
+        raise HTTPException(429, "Too many reminders at once. Wait a minute.")
+    try:
+        at = reminder_time(user, body.when, body.in_minutes, service.now_utc())
+        return {"nudge": service.serialize(await service.set_reminder(db, user, body.text, at))}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/check")
+async def check_now(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Scan for this user now (calendar included) and send what is due."""
+    from app.db import SessionLocal
+    from app.nudges import engine
+
+    if await rate_limited(f"nudge-check:{user.id}", 2):
+        raise HTTPException(429, "Checked just now. Wait a minute.")
+    return await engine.check_now(db, SessionLocal, user)

@@ -720,6 +720,56 @@ class LoopNote(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class Nudge(Base):
+    """A reminder Lumio sends the user by itself (docs/NUDGES.md): a commitment or bill coming due, a meeting soon,
+    a goal that needs a check-in, work waiting for the user, or a reminder they set. One row per thing to say, so
+    ``(user_id, dedupe_key)`` makes every nudge happen once however many workers scan."""
+
+    __tablename__ = "nudges"
+    __table_args__ = (
+        UniqueConstraint("user_id", "dedupe_key", name="uq_nudges_user_key"),
+        Index("ix_nudges_due", "status", "notify_at"),
+        Index("ix_nudges_push", "push_state", "push_at"),
+        Index("ix_nudges_user_sent", "user_id", "sent_at"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(20))  # commitment | bill | meeting | brief | goal | task | reminder
+    dedupe_key: Mapped[str] = mapped_column(String(300))
+    title: Mapped[str] = mapped_column(String(300))
+    body: Mapped[str] = mapped_column(Text, default="")
+    href: Mapped[str] = mapped_column(String(500), default="")  # where the user acts on it, an app path
+    action: Mapped[str] = mapped_column(String(40), default="Open")  # the link's label
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # when the thing itself is due
+    notify_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)  # when to tell the user
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # after this, telling is pointless
+    status: Mapped[str] = mapped_column(String(12), default="pending")  # pending | sent | done | dismissed | expired
+    seen: Mapped[bool] = mapped_column(Boolean, default=False)
+    snoozes: Mapped[int] = mapped_column(Integer, default=0)
+    # Notifications outside the app (desktop, the default channel): '' | due | held (quiet hours) | done | skipped
+    push_state: Mapped[str] = mapped_column(String(10), default="")
+    push_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    pushed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    delivered: Mapped[dict] = mapped_column(JSONB, default=dict)  # {"desktop": "sent", "channel": "sent", "skip": why}
+    source: Mapped[dict] = mapped_column(JSONB, default=dict)  # {"commitment_id": 3} and the like
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class NudgeState(Base):
+    """Per-user nudge settings (kinds on/off, quiet hours, where to push) and the scan lease (docs/NUDGES.md)."""
+
+    __tablename__ = "nudge_states"
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    settings: Mapped[dict] = mapped_column(JSONB, default=dict)
+    scanned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    calendar_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
 class AdminItem(Base):
     __tablename__ = "admin_items"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
