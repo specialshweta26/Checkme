@@ -11,6 +11,7 @@ import {
   botGoogleFinish,
   botGoogleForget,
   botGoogleType,
+  botGoogleAutoFinish,
   botGoogleStart,
   botLabel,
   sendBot,
@@ -819,6 +820,28 @@ function BotGoogleSignin() {
       setBusy("");
     }
   }
+  // While the sign-in screen is open, check every few seconds and save the sign-in as soon as Google has signed the bot
+  // in, so a forgotten Done can't lose it.
+  useEffect(() => {
+    if (!screen) return;
+    let stop = false;
+    const timer = window.setInterval(async () => {
+      if (stop || busy) return;
+      try {
+        const out = await botGoogleAutoFinish();
+        if (!stop && !out.waiting && out.signed_in) {
+          setG(out);
+          setScreen("");
+        }
+      } catch {
+        /* a failed check: the next one tries again, and Done still works */
+      }
+    }, 8000);
+    return () => {
+      stop = true;
+      window.clearInterval(timer);
+    };
+  }, [screen, busy]);
   if (!g) return null;
   return (
     <div className="meet-google">
@@ -850,7 +873,10 @@ function BotGoogleSignin() {
       </div>
       {screen ? (
         <>
-          <p className="muted">Sign in to the bot's Google account below, then press Done. Lumio keeps only the sign-in, encrypted.</p>
+          <p className="muted">
+            Sign in to the bot's Google account below. Lumio saves the sign-in by itself as soon as Google accepts it (or press
+            Done), and keeps only the sign-in, encrypted, for every meeting.
+          </p>
           <iframe className="meet-google-screen" src={screen} title="Sign-in browser" allow="clipboard-read; clipboard-write" />
           <SigninTyper />
           <div className="meet-start-actions">

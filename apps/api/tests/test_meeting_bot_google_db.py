@@ -31,6 +31,11 @@ class SigninRunner(FakeRunner):
     async def signin_read(self, handle):
         return json.dumps({**self.state, "account": "notetaker.bot@example.com"})
 
+    async def signin_check(self, handle):
+        from app.meetings import meetbot
+
+        return meetbot.signed_in(self.state)
+
     async def signin_type(self, handle, text, enter=False):
         self.typed.append((handle, text, enter))
 
@@ -165,3 +170,14 @@ async def test_a_signed_out_bot_asks_for_a_new_sign_in_and_nudges_once(factory, 
         async with factory() as db:
             rows = (await db.execute(select(Nudge).where(Nudge.user_id == user.id))).scalars().all()
         assert len(rows) == 1 and rows[0].href == "/meetings" and "sign-in" in rows[0].title  # once a day
+
+
+async def test_the_page_saves_the_sign_in_by_itself_once_google_accepts_it(factory, runner, monkeypatch):  # noqa: F811
+    user, _ = await _user_with_agents(factory)
+    async with _client(factory, user, monkeypatch) as c:
+        await c.post("/api/meetings/bot/google/start")
+        r = (await c.post("/api/meetings/bot/google/finish?auto=true")).json()
+        assert r["waiting"] and not r["signed_in"] and r["signing_in"] and "sbx-signin" not in runner.stopped
+        runner.state = {"cookies": [{"name": "SID", "domain": ".google.com", "value": "v"}]}
+        r = (await c.post("/api/meetings/bot/google/finish?auto=true")).json()
+        assert r["signed_in"] and not r.get("waiting") and "sbx-signin" in runner.stopped

@@ -49,3 +49,87 @@ def test_account_of_reads_google_list_accounts():
     body = '["gaia.l.a.r",[["gaia.l.a",1,"Note Taker","notetaker.bot@example.com","https://lh3/x",1,1,0]]]'
     assert account_of(body) == "notetaker.bot@example.com"
     assert account_of('["gaia.l.a.r",[]]') == ""
+
+
+def test_has_signin_reads_cookie_names_only(tmp_path):
+    import sqlite3
+
+    from app.meetings.meetbot import has_signin
+
+    (tmp_path / "Default" / "Network").mkdir(parents=True)
+    con = sqlite3.connect(tmp_path / "Default" / "Network" / "Cookies")
+    con.execute("CREATE TABLE cookies (host_key TEXT, name TEXT, encrypted_value BLOB)")
+    con.execute("INSERT INTO cookies VALUES ('.google.com', 'NID', x'00')")
+    con.commit()
+    assert not has_signin(str(tmp_path))
+    con.execute("INSERT INTO cookies VALUES ('.youtube.com', 'SID', x'00')")
+    con.commit()
+    assert not has_signin(str(tmp_path))  # only google.com counts
+    con.execute("INSERT INTO cookies VALUES ('.google.com', '__Secure-1PSID', x'00')")
+    con.commit()
+    con.close()
+    assert has_signin(str(tmp_path))
+
+
+class _FakePage:
+    """Just enough of a Playwright page for the bot's call-ended and captions logic."""
+
+    def __init__(self, present=True, captions_off=False):
+        self.present, self.captions_off, self.keys, self.clicks = present, captions_off, [], []
+        page = self
+
+        class Kb:
+            def press(self, k):
+                page.keys.append(k)
+
+        class Mouse:
+            def move(self, *a):
+                pass
+
+        self.keyboard, self.mouse = Kb(), Mouse()
+
+    def locator(self, sel):
+        page = self
+
+        class L:
+            first = None
+
+            def count(self):
+                if "turn off captions" in sel:
+                    return 1 if page.captions_off else 0
+                return 1 if page.present else 0
+
+            def is_visible(self, timeout=0):
+                return False  # Meet hides its toolbar while the mouse is still
+
+        loc = L()
+        loc.first = loc
+        return loc
+
+    def get_by_role(self, role, name=None):
+        return self.locator(f"{role}:{name.pattern if name else ''}")
+
+
+def _bot(platform="meet"):
+    from app.meetings.meetbot import Bot
+
+    return Bot({"JOIN_URL": "https://meet.google.com/abc-defg-hij", "PLATFORM": platform, "INGEST_URL": "http://x", "TOKEN": "t"})
+
+
+def test_captions_key_is_never_pressed_when_captions_are_already_on():
+    b = _bot()
+    on = _FakePage(captions_off=True)
+    assert b._turn_on_captions(on) and on.keys == []
+    off = _FakePage(captions_off=False)
+    assert b._turn_on_captions(off) and off.keys == ["c"]
+
+
+def test_a_hidden_toolbar_still_counts_as_in_the_call():
+    b = _bot()
+    assert b._present(_FakePage(present=True), b.flow["in_call"])
+    assert not b._present(_FakePage(present=False), b.flow["in_call"])
+
+
+def test_meet_refusal_without_sign_in_says_how_to_fix_it():
+    assert "Sign in the bot's Google account" in _bot()._refusal("You can't join this video call")
+    assert _bot("zoom")._refusal("meeting has ended") == "meeting has ended"

@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 SETTLE_S = 2.5  # a caption line that hasn't changed for this long is final
 POLL_S = 1.0
 HEARTBEAT_S = 30.0
+ENDED_CHECKS = 15  # about 15 s of no call controls at all before deciding the call is over
 
 
 # --- caption tracking (pure; tested in tests/test_meeting_bot.py) ---------------------------------------------------
@@ -121,7 +122,8 @@ FLOWS: dict[str, dict] = {
         "name": ['input[aria-label="Your name"]', 'input[placeholder*="name" i]', 'input[type="text"]'],
         "join": [("button", r"^ask to join$"), ("button", r"^join now$"), ("button", r"^join$")],
         "in_call": ['button[aria-label*="Leave call" i]', '[aria-label*="leave call" i]'],
-        "captions_on": ["key:c", ('button', r"turn on captions")],
+        "captions_on": [("button", r"turn on captions"), "key:c"],  # "c" toggles: only pressed when captions are off
+        "captions_off": [("button", r"turn off captions")],
         "captions": ['div[role="region"][aria-label*="aption" i]', '[jsname="dsyhDe"]'],
         "lobby": r"asking to be let in|someone will let you in|you'll join the call when someone lets you in|waiting for the host",
         "refused": r"you can't join this video call|check your meeting code|your request to join was denied|"
@@ -133,8 +135,10 @@ FLOWS: dict[str, dict] = {
         "name": ['input[placeholder*="name" i]', 'input[data-tid="prejoin-display-name-input"]', 'input[type="text"]'],
         "join": [("button", r"^join now$"), ("button", r"^join$")],
         "in_call": ['#hangup-button', 'button[aria-label*="Leave" i]', '[data-tid="hangup-main-btn"]'],
-        "captions_on": [("button", r"^more$"), ("menuitem", r"language and speech"), ("menuitem", r"turn on live captions"),
-                        ("menuitem", r"show live captions")],
+        "captions_on": [("button", r"turn on live captions")],
+        "captions_menu": [[("button", r"^more$")], [("menuitem", r"language and speech")],
+                          [("menuitem", r"turn on live captions"), ("menuitem", r"show live captions")]],
+        "captions_off": [("menuitem", r"turn off live captions"), ("button", r"turn off live captions")],
         "captions": ['[data-tid="closed-caption-renderer-wrapper"]', '[data-tid="closed-captions-renderer"]',
                      '[aria-label*="aption" i][role="log"]'],
         "lobby": r"someone in the meeting should let you in soon|waiting to be admitted|we've let people in the meeting know",
@@ -280,6 +284,35 @@ class Bot:
                 continue
         return False
 
+    def _present(self, page, selectors) -> bool:
+        """In the page at all, shown or not (Meet hides its toolbar while the mouse is still)."""
+        for sel in selectors:
+            try:
+                if page.locator(sel).count() > 0:
+                    return True
+            except Exception:  # noqa: BLE001
+                continue
+        return False
+
+    def _turn_on_captions(self, page) -> bool:
+        """Turn captions on, never off: keys that toggle are pressed only when captions are known to be off."""
+        try:
+            page.mouse.move(640, 760)  # bring back a hidden toolbar
+        except Exception:  # noqa: BLE001
+            pass
+        off = self.flow.get("captions_off") or []
+        if off and self._present(page, [f"role={r}[name=/{n}/i]" for r, n in off]):
+            return True
+        if self._click_any(page, [o for o in self.flow["captions_on"] if not str(o).startswith("key:")], 1500):
+            return True
+        menu = self.flow.get("captions_menu") or []
+        if menu and all(self._click_any(page, step, 2000) for step in menu):
+            return True
+        keys = [o for o in self.flow["captions_on"] if str(o).startswith("key:")]
+        if keys and off and not self._present(page, [f"role={r}[name=/{n}/i]" for r, n in off]):
+            return self._click_any(page, keys[:1])
+        return False
+
     def _says(self, page, pattern: str) -> str:
         try:
             text = page.inner_text("body", timeout=2000)
@@ -352,7 +385,7 @@ class Bot:
         while time.monotonic() < deadline and not self.stop:
             refused = self._says(page, self.flow["refused"])
             if refused:
-                self.report("failed", refused)
+                self.report("failed", self._refusal(refused))
                 return
             self._click_any(page, self.flow["pre"], 800)
             if not named and self._fill_any(page, self.flow["name"], self.name):
@@ -374,32 +407,37 @@ class Bot:
         self.report("waiting_admission")
         admit_by = time.monotonic() + self.admit_s
         while time.monotonic() < admit_by and not self.stop:
-            if self._visible(page, self.flow["in_call"]):
+            if self._present(page, self.flow["in_call"]):
                 self.report("in_call")
                 time.sleep(3)
-                if not self._click_any(page, self.flow["captions_on"], 2000):
+                if not self._turn_on_captions(page):
                     self.post("", "couldn't turn captions on by itself; turn on captions for the meeting")
                 return
             refused = self._says(page, self.flow["refused"])
             if refused:
-                self.report("failed", refused)
+                self.report("failed", self._refusal(refused))
                 return
             self._click_any(page, self.flow["join"], 500)  # some lobbies ask again
             time.sleep(2)
         if not self.stop:
-            self.report("failed", "nobody let the bot in")
+            self.report("failed", f"left: nobody let the bot in within {int(self.admit_s // 60)} minutes")
+
+    def _refusal(self, text: str) -> str:
+        if self.platform == "meet" and not self.google_state and re.search(r"can't join", text, re.I):
+            return f"{text}: Meet admits only signed-in guests here. Sign in the bot's Google account on the Meetings page"
+        return text
 
     def _listen(self, page, started: float) -> None:
         beat = time.monotonic()
         captions_seen = False
         retry_captions = time.monotonic() + 30
+        gone = 0  # checks in a row with no call controls in the page at all
         while not self.stop and time.monotonic() - started < self.max_s:
             ended = self._says(page, self.flow["ended"])
-            if ended or not self._visible(page, self.flow["in_call"]):
-                time.sleep(3)
-                if ended or not self._visible(page, self.flow["in_call"]):
-                    self.report("ended", ended or "the call ended")
-                    return
+            gone = 0 if self._present(page, self.flow["in_call"]) else gone + 1
+            if ended or gone >= ENDED_CHECKS:
+                self.report("ended", f"left: {ended}" if ended else "left: the call ended")
+                return
             try:
                 blocks = page.evaluate(READ_JS, self.flow["captions"])
             except Exception:  # noqa: BLE001
@@ -410,14 +448,14 @@ class Bot:
                 self.post("", "", done)
                 beat = time.monotonic()
             if not captions_seen and time.monotonic() > retry_captions:
-                self._click_any(page, self.flow["captions_on"], 1000)
+                self._turn_on_captions(page)
                 retry_captions = time.monotonic() + 60
             if time.monotonic() - beat > HEARTBEAT_S:
                 self.post("in_call")
                 beat = time.monotonic()
             time.sleep(POLL_S)
         if time.monotonic() - started >= self.max_s:
-            self.report("ended", "reached the time limit")
+            self.report("ended", "left: reached the time limit")
         self._click_any(page, self.flow["in_call"], 1000)  # leave politely
 
 
@@ -461,6 +499,31 @@ def signin() -> None:  # pragma: no cover - runs in the sandbox
                      env=dict(os.environ), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # fmt: skip
 
 
+def has_signin(profile: str = PROFILE) -> bool:
+    """Whether the sign-in browser holds a Google sign-in yet, read from its cookie names without stopping it.
+    Chromium writes cookies to disk every few seconds; the values stay encrypted and unread."""
+    import glob
+    import shutil
+    import sqlite3
+    import tempfile
+
+    for path in glob.glob(f"{profile}/Default/Cookies") + glob.glob(f"{profile}/Default/Network/Cookies"):
+        tmp = tempfile.mktemp()
+        try:
+            shutil.copy(path, tmp)
+            con = sqlite3.connect(tmp)
+            rows = con.execute("SELECT host_key, name FROM cookies").fetchall()
+            con.close()
+        except Exception:  # noqa: BLE001
+            continue
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        if signed_in({"cookies": [{"name": n, "domain": h} for h, n in rows if re.search(r"(^|\.)google\.com$", h.lstrip("."))]}):
+            return True
+    return False
+
+
 def export(out: str) -> None:  # pragma: no cover - runs in the sandbox
     from playwright.sync_api import sync_playwright
 
@@ -485,6 +548,9 @@ if __name__ == "__main__":  # pragma: no cover - runs in the sandbox
     os.environ.setdefault("DISPLAY", ":0")
     if len(sys.argv) > 1 and sys.argv[1] == "signin":
         signin()
+        sys.exit(0)
+    if len(sys.argv) > 1 and sys.argv[1] == "check":
+        print("signed-in" if has_signin() else "not-yet")
         sys.exit(0)
     if len(sys.argv) > 2 and sys.argv[1] == "export":
         export(sys.argv[2])
