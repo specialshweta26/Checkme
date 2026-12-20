@@ -107,7 +107,7 @@ export const listMeetings = () => call<{ meetings: MeetingRow[] }>("");
 export const getMeeting = (id: string) => call<Meeting>(`/${encodeURIComponent(id)}`, "GET", undefined, "Couldn't load the meeting");
 export const upcomingMeetings = () =>
   call<{ events: CalendarEvent[]; calendar_connected: boolean; sources?: CalendarSource[]; auto_join?: boolean }>("/upcoming");
-export const setAutoJoin = (on: boolean, consent = false) => call<{ on: boolean }>("/bot/auto", "PUT", { on, consent }, "Couldn't change auto-join");
+export const setAutoJoin = (on: boolean) => call<{ on: boolean }>("/bot/auto", "PUT", { on }, "Couldn't change auto-join");
 export const skipAutoJoin = (key: string, skip: boolean) => call<{ ok: boolean }>("/bot/skip", "POST", { key, skip }, "Couldn't change that meeting");
 export const prepareBrief = (event: CalendarEvent) => call<Meeting>("/prepare", "POST", { event }, "Couldn't prepare the brief");
 export const startMeeting = (body: { title: string; source: string; consent: boolean; meeting_id?: string }) =>

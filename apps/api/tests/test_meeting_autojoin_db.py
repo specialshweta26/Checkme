@@ -42,8 +42,6 @@ async def test_auto_join_plans_a_bot_once_and_respects_a_cancel(factory, runner,
     _calendar(monkeypatch)
     async with _client(factory, user, monkeypatch) as c:
         r = await c.put("/api/meetings/bot/auto", json={"on": True})
-        assert r.status_code == 400  # needs consent
-        r = await c.put("/api/meetings/bot/auto", json={"on": True, "consent": True})
         assert r.json() == {"on": True}
 
         assert await autojoin.tick() == 1

@@ -309,12 +309,10 @@ export default function MeetingsPage() {
   const [me, setMe] = useState<Me | null>(null);
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [botOk, setBotOk] = useState(false);
-  const [botFor, setBotFor] = useState("");
   const [rows, setRows] = useState<MeetingRow[]>([]);
   const [events, setEvents] = useState<CalendarEvent[] | null>(null);
   const [calendar, setCalendar] = useState(true);
   const [autoJoin, setAutoJoinOn] = useState(false);
-  const [autoConsent, setAutoConsent] = useState(false);
   const [sources, setSources] = useState<CalendarSource[]>([]);
   const [open, setOpen] = useState<Meeting | null>(null);
   const [error, setError] = useState("");
@@ -401,7 +399,6 @@ export default function MeetingsPage() {
         at: isNow(e) ? undefined : e.start_iso || undefined,
         event_key: e.key || undefined,
       });
-      setBotFor("");
       if (m.bot?.state === "scheduled") {
         setNotice(`Lumio's bot will join “${m.title}” when it starts.`);
         void refresh();
@@ -421,8 +418,7 @@ export default function MeetingsPage() {
     setBusy("auto");
     setError("");
     try {
-      setAutoJoinOn((await setAutoJoin(on, on)).on);
-      setAutoConsent(false);
+      setAutoJoinOn((await setAutoJoin(on)).on);
       setNotice(on ? "Lumio's bot will join every calendar meeting that has a call link." : "Auto-join is off.");
       void loadUpcoming();
     } catch (err: any) {
@@ -525,20 +521,12 @@ export default function MeetingsPage() {
                         <button type="button" className="btn secondary small" disabled={!!busy} onClick={() => void changeAutoJoin(false)}>
                           Turn off
                         </button>
-                      ) : !autoConsent ? (
-                        <button type="button" className="btn secondary small" disabled={!!busy} onClick={() => setAutoConsent(true)}>
-                          Turn on
+                      ) : (
+                        <button type="button" className="btn secondary small" disabled={!!busy} onClick={() => void changeAutoJoin(true)}>
+                          {busy === "auto" ? "Turning on…" : "Turn on"}
                         </button>
-                      ) : null}
+                      )}
                     </div>
-                    {autoConsent && !autoJoin ? (
-                      <BotConsent
-                        busy={busy === "auto"}
-                        label="Turn on auto-join"
-                        onCancel={() => setAutoConsent(false)}
-                        onSend={() => void changeAutoJoin(true)}
-                      />
-                    ) : null}
                   </div>
                 ) : null}
                 {sources
@@ -603,10 +591,9 @@ export default function MeetingsPage() {
                               type="button"
                               className="btn secondary small"
                               disabled={!!busy}
-                              aria-expanded={botFor === (e.event_id || e.title)}
-                              onClick={() => setBotFor(botFor === (e.event_id || e.title) ? "" : e.event_id || e.title)}
+                              onClick={() => void botToEvent(e)}
                             >
-                              Send Lumio bot
+                              {busy === `bot:${e.event_id || e.title}` ? "Sending…" : isNow(e) ? "Send Lumio bot" : "Send bot when it starts"}
                             </button>
                           ) : null}
                           {e.meeting_id ? (
@@ -619,14 +606,6 @@ export default function MeetingsPage() {
                             </button>
                           )}
                         </div>
-                        {botFor === (e.event_id || e.title) ? (
-                          <BotConsent
-                            busy={busy === `bot:${e.event_id || e.title}`}
-                            label={isNow(e) ? "Send bot now" : "Send bot when it starts"}
-                            onCancel={() => setBotFor("")}
-                            onSend={() => void botToEvent(e)}
-                          />
-                        ) : null}
                       </li>
                     ))}
                   </ul>
@@ -738,15 +717,11 @@ function StartCard({ enabled, onStarted }: { enabled: boolean | null; onStarted:
 
 /** Consent for the bot: everyone in the call will see "Lumio notetaker" join and should know it's recording. */
 function BotConsent({ busy, label, onSend, onCancel }: { busy: boolean; label: string; onSend: () => void; onCancel?: () => void }) {
-  const [consent, setConsent] = useState(false);
   return (
     <div className="meet-bot-consent">
-      <label className="meet-consent">
-        <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
-        <span>Everyone in the call will see “Lumio notetaker” join and knows it's transcribing. Someone may need to let it in.</span>
-      </label>
+      <p className="muted">It joins as “Lumio notetaker”. The host may need to let it in.</p>
       <div className="meet-start-actions">
-        <button type="button" className="btn small" disabled={!consent || busy} onClick={onSend}>
+        <button type="button" className="btn small" disabled={busy} onClick={onSend}>
           {busy ? "Sending…" : label}
         </button>
         {onCancel ? (

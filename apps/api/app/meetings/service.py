@@ -477,7 +477,8 @@ async def upcoming(db, user, hours: int = 36) -> tuple[list[dict], bool, list[di
             sources.append({"name": rt.name, "ok": False, "error": str(exc)[:160] or type(exc).__name__})
             continue
         for e in found:
-            events.append({**e, "start_iso": e.get("start_iso") or "", "connector_id": str(rt.id), "calendar": rt.name})
+            events.append({**e, "start_iso": e.get("start_iso") or "", "connector_id": str(rt.id), "calendar": rt.name,
+                           "join_url": _join_url(e) or None})  # fmt: skip
     more, more_sources = await _composio_calendars(user, start, end)
     events.extend(more)
     sources.extend(more_sources)

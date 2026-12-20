@@ -282,3 +282,27 @@ def test_gmail_connectors_meeting_link_is_the_join_url():
 
     e = service.normalize_event({"summary": "Sync", "start": "2026-12-20T09:00:00Z", "meeting_link": "https://meet.google.com/abc-defg-hij"})
     assert e["join_url"] == "https://meet.google.com/abc-defg-hij"
+
+
+async def test_calendar_connector_events_get_their_join_url(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.meetings import service
+
+    class Rt:
+        id, name, provider = "c1", "Gmail", "gmail"
+
+        async def call(self, tool, args):
+            return {"events": [{"event_id": "e1", "title": "Sync", "start_iso": "2099-01-01T10:00:00+00:00",
+                                "meeting_link": "https://meet.google.com/abc-defg-hij"}]}  # fmt: skip
+
+    async def connectors(db, user):
+        return [Rt()]
+
+    async def none(user, start, end):
+        return [], []
+
+    monkeypatch.setattr("app.inbox.service.mail_connectors", connectors)
+    monkeypatch.setattr(service, "_composio_calendars", none)
+    events, _, _ = await service.upcoming(None, SimpleNamespace(id="u"))
+    assert events[0]["join_url"] == "https://meet.google.com/abc-defg-hij"
