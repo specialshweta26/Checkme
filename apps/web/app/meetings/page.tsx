@@ -6,6 +6,11 @@ import { Markdown } from "../components/Markdown";
 import { getMe, isLumioDesktop, relativeTime, type Me } from "../lib";
 import {
   BOT_LIVE,
+  botGoogle,
+  botGoogleCancel,
+  botGoogleFinish,
+  botGoogleForget,
+  botGoogleStart,
   botLabel,
   sendBot,
   stopBot,
@@ -25,6 +30,7 @@ import {
   upcomingMeetings,
   uploadClip,
   type Asked,
+  type BotGoogle,
   type CalendarEvent,
   type CalendarSource,
   type Meeting,
@@ -773,7 +779,79 @@ function BotCard({ onSent }: { onSent: (m: Meeting) => void }) {
           }}
         />
       ) : null}
+      <BotGoogleSignin />
     </section>
+  );
+}
+
+/** The bot's own Google account: meetings made by personal Google accounts admit only signed-in guests. The user signs
+ * in on a live screen of a short-lived browser; Lumio keeps only the Google sign-in cookies, encrypted. */
+function BotGoogleSignin() {
+  const [g, setG] = useState<BotGoogle | null>(null);
+  const [screen, setScreen] = useState("");
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  useEffect(() => {
+    botGoogle()
+      .then(setG)
+      .catch(() => setG(null));
+  }, []);
+  async function act(name: string, fn: () => Promise<BotGoogle>) {
+    setBusy(name);
+    setError("");
+    try {
+      const out = await fn();
+      setG(out);
+      setScreen(name === "start" ? out.control_url || "" : "");
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy("");
+    }
+  }
+  if (!g) return null;
+  return (
+    <div className="meet-google">
+      <div className="meet-auto-row">
+        <span>
+          <strong>Google Meet sign-in</strong>
+          <span className="muted">
+            {g.signed_in
+              ? " · The bot joins Meet calls signed in to its own Google account."
+              : " · Meet calls from personal Google accounts only let signed-in guests in. Sign the bot in to a Google account of its own (not yours)."}
+          </span>
+        </span>
+        {screen ? null : g.signed_in ? (
+          <span className="meet-start-actions">
+            <button type="button" className="btn secondary small" disabled={!!busy} onClick={() => void act("start", botGoogleStart)}>
+              Sign in again
+            </button>
+            <button type="button" className="btn secondary small" disabled={!!busy} onClick={() => void act("forget", botGoogleForget)}>
+              Remove
+            </button>
+          </span>
+        ) : (
+          <button type="button" className="btn secondary small" disabled={!!busy} onClick={() => void act("start", botGoogleStart)}>
+            {busy === "start" ? "Opening a browser… (about a minute)" : "Sign in the bot's Google account"}
+          </button>
+        )}
+      </div>
+      {screen ? (
+        <>
+          <p className="muted">Sign in to the bot's Google account below, then press Done. Lumio keeps only the sign-in, encrypted.</p>
+          <iframe className="meet-google-screen" src={screen} title="Sign-in browser" allow="clipboard-read; clipboard-write" />
+          <div className="meet-start-actions">
+            <button type="button" className="btn small" disabled={!!busy} onClick={() => void act("finish", botGoogleFinish)}>
+              {busy === "finish" ? "Saving…" : "Done"}
+            </button>
+            <button type="button" className="btn secondary small" disabled={!!busy} onClick={() => void act("cancel", botGoogleCancel)}>
+              Cancel
+            </button>
+          </div>
+        </>
+      ) : null}
+      {error ? <p className="error">{error}</p> : null}
+    </div>
   );
 }
 
