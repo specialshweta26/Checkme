@@ -80,3 +80,29 @@ async def test_a_manual_bot_for_the_event_stops_auto_join_doubling_it(factory, r
         assert r.json()["bot"]["state"] == "scheduled"
     _calendar(monkeypatch, minutes=5)
     assert await autojoin.tick() == 0
+
+
+async def test_a_failed_bot_shows_on_the_event_and_can_be_sent_again(factory, runner, monkeypatch):  # noqa: F811
+    from sqlalchemy import select
+
+    from app.meetings import autojoin
+    from app.models import Meeting
+
+    user, _ = await _user_with_agents(factory)
+    event = _calendar(monkeypatch)
+    async with _client(factory, user, monkeypatch) as c:
+        await c.put("/api/meetings/bot/auto", json={"on": True})
+        assert await autojoin.tick() == 1
+        async with factory() as db:
+            m = (await db.execute(select(Meeting).where(Meeting.user_id == user.id))).scalar_one()
+            m.bot = {**m.bot, "state": "failed", "note": "E2B: quota exceeded."}
+            m.status = "done"
+            await db.commit()
+        up = (await c.get("/api/meetings/upcoming")).json()["events"][0]
+        assert up["bot"]["state"] == "failed" and up["bot"]["note"] == "E2B: quota exceeded."
+        assert await autojoin.tick() == 0  # no retry loop on its own
+
+        r = await c.post("/api/meetings/bot", json={"join_url": event["join_url"], "event_key": "evt-1"})
+        assert r.status_code == 200, r.text
+        up = (await c.get("/api/meetings/upcoming")).json()["events"][0]
+        assert up["bot"]["state"] != "failed" and up["bot_meeting_id"] == r.json()["id"]

@@ -562,7 +562,9 @@ export default function MeetingsPage() {
                           <span className="meet-row-title">
                             {e.title}
                             {isNow(e) ? <span className="meet-badge live">Now</span> : null}
-                            {e.bot ? (
+                            {e.bot?.state === "failed" ? (
+                              <span className="meet-badge">Bot couldn't join</span>
+                            ) : e.bot ? (
                               <span className="meet-badge">{e.bot.state === "scheduled" ? "Bot scheduled" : botLabel(e.bot)}</span>
                             ) : autoJoin && e.join_url && botOk ? (
                               <span className="meet-badge">{e.skipped ? "Skipped" : "Bot will join"}</span>
@@ -573,6 +575,7 @@ export default function MeetingsPage() {
                             {e.attendee_count ? ` · ${e.attendee_count} invited` : ""}
                             {e.calendar ? ` · ${e.calendar}` : ""}
                           </span>
+                          {e.bot?.state === "failed" && e.bot.note ? <span className="error meet-row-sub">{e.bot.note}</span> : null}
                         </div>
                         <div className="meet-row-actions">
                           {e.join_url ? (
@@ -593,14 +596,20 @@ export default function MeetingsPage() {
                             >
                               {e.skipped ? "Include" : "Skip"}
                             </button>
-                          ) : e.join_url && botOk && !e.bot ? (
+                          ) : e.join_url && botOk && (!e.bot || e.bot.state === "failed") ? (
                             <button
                               type="button"
                               className="btn secondary small"
                               disabled={!!busy}
                               onClick={() => void botToEvent(e)}
                             >
-                              {busy === `bot:${e.event_id || e.title}` ? "Sending…" : isNow(e) ? "Send Lumio bot" : "Send bot when it starts"}
+                              {busy === `bot:${e.event_id || e.title}`
+                                ? "Sending…"
+                                : e.bot?.state === "failed"
+                                  ? "Send bot again"
+                                  : isNow(e)
+                                    ? "Send Lumio bot"
+                                    : "Send bot when it starts"}
                             </button>
                           ) : null}
                           {e.meeting_id ? (
