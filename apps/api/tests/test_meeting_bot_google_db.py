@@ -23,12 +23,16 @@ class SigninRunner(FakeRunner):
     def __init__(self):
         super().__init__()
         self.state = {"cookies": [{"name": "NID", "domain": ".google.com"}]}
+        self.typed: list[tuple[str, str, bool]] = []
 
     async def signin_start(self, stream_key):
         return {"handle": "sbx-signin", "control_url": f"https://6080-sbx.e2b.app/vnc.html?password={stream_key}"}
 
     async def signin_read(self, handle):
         return json.dumps(self.state)
+
+    async def signin_type(self, handle, text, enter=False):
+        self.typed.append((handle, text, enter))
 
 
 @pytest.fixture
@@ -79,3 +83,15 @@ async def test_cancel_removes_the_sign_in_sandbox(factory, runner, monkeypatch):
         await c.post("/api/meetings/bot/google/start")
         r = (await c.post("/api/meetings/bot/google/cancel")).json()
         assert not r["signing_in"] and "sbx-signin" in runner.stopped
+
+
+async def test_typing_reaches_the_sign_in_browser_exactly(factory, runner, monkeypatch):  # noqa: F811
+    user, _ = await _user_with_agents(factory)
+    async with _client(factory, user, monkeypatch) as c:
+        assert (await c.post("/api/meetings/bot/google/type", json={"text": "x"})).status_code == 409  # not started
+        await c.post("/api/meetings/bot/google/start")
+        text = "Ab#9 $%^&*()_+{}|:\"<>?~"
+        assert (await c.post("/api/meetings/bot/google/type", json={"text": text, "enter": True})).json() == {"ok": True}
+        assert runner.typed == [("sbx-signin", text, True)]
+        assert (await c.post("/api/meetings/bot/google/type", json={"text": ""})).status_code == 422
+        assert (await c.post("/api/meetings/bot/google/type", json={"text": "a" * 501})).status_code == 422

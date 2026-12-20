@@ -235,6 +235,34 @@ async def bot_google_finish(db: AsyncSession = Depends(get_db), user: User = Dep
     return _google(u)
 
 
+class TypeIn(BaseModel):
+    text: str = Field("", max_length=500)
+    enter: bool = False
+
+
+@router.post("/bot/google/type")
+async def bot_google_type(body: TypeIn, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    """Type text into the sign-in browser exactly as written (the live screen can drop capitals and symbols).
+    The text is passed straight through: never stored or logged."""
+    from app.meetings import bot
+
+    p = bot.provider()
+    u = await db.get(User, user.id)
+    handle = ((u.meeting_prefs or {}).get("bot_signin") or {}).get("handle")
+    if p is None or not handle or not hasattr(p, "signin_type"):
+        raise HTTPException(409, "Start the sign-in first.")
+    if not body.text and not body.enter:
+        raise HTTPException(422, "Nothing to type.")
+    if await rate_limited(f"meet-bot-type:{user.id}", 30):
+        raise HTTPException(429, "Wait a minute before trying again.")
+    try:
+        await p.signin_type(handle, body.text, body.enter)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bot google sign-in typing failed: %s", type(exc).__name__)
+        raise HTTPException(502, "Couldn't type into the sign-in browser. Try again, or start over.")
+    return {"ok": True}
+
+
 @router.post("/bot/google/cancel")
 async def bot_google_cancel(db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
     from app.meetings import bot

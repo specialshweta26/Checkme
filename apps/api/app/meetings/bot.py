@@ -216,7 +216,8 @@ def keepalive_due(bot: dict, now: datetime | None = None) -> int:
     return int(min(left, sandbox_seconds(max_minutes()))) if left > 60 else 0
 
 
-SIGNIN_SECONDS = 1800  # the sign-in sandbox dies after half an hour even if nobody finishes
+SIGNIN_SECONDS = 1800
+TYPE_FILE = "/tmp/.lumio-type"  # the sign-in sandbox dies after half an hour even if nobody finishes
 
 
 def google_state(user: Any) -> str:
@@ -353,6 +354,22 @@ class E2BBotRunner:
 
     async def signin_read(self, handle: str) -> str:
         return await asyncio.to_thread(self._signin_read, handle)
+
+    def _signin_type(self, handle: str, text: str, enter: bool) -> None:
+        from app.connectors import e2b_box
+
+        sbx = e2b_box._sdk().Sandbox.connect(handle, api_key=e2b_box._api_key())
+        env = {"DISPLAY": e2b_box.DISPLAY}
+        if text:
+            # Through a file, so the text (often a password) never appears in a command line or log.
+            sbx.files.write(TYPE_FILE, text)
+            sbx.commands.run(f"xdotool type --clearmodifiers --delay 40 --file {TYPE_FILE}; rm -f {TYPE_FILE}", envs=env, timeout=60)
+        if enter:
+            sbx.commands.run("xdotool key --clearmodifiers Return", envs=env, timeout=30)
+
+    async def signin_type(self, handle: str, text: str, enter: bool = False) -> None:
+        """Type text into the sign-in browser where its cursor is. The live screen can drop capitals and symbols."""
+        await asyncio.to_thread(self._signin_type, handle, text, enter)
 
 
 _override: BotProvider | None = None
