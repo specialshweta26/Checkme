@@ -80,6 +80,11 @@ class FakeSandbox:
         self.timeouts = []
         self.running = True
         self.paused = False
+        self.traffic_access_token = None
+        self.killed = False
+
+    def kill(self):
+        self.killed = True
 
     def get_host(self, port):
         return f"{port}-{self.sandbox_id}.e2b.app"
@@ -191,6 +196,7 @@ async def test_creates_sandbox_when_none_and_persists_id(sdk):
     assert created["timeout"] == 3600
     assert created["lifecycle"] == {"on_timeout": "pause", "auto_resume": False}
     assert created["api_key"] == "test-key"
+    assert created["network"] == {"allow_public_traffic": True}  # the browser opens the live screen directly
     saved = json.loads(row.credentials_enc)
     assert saved["e2b_sandbox_id"] == "new-1"
     assert len(saved["e2b_stream_key"]) >= 16
@@ -563,3 +569,12 @@ def test_computer_missing_gives_the_real_reason(monkeypatch):
     monkeypatch.setattr("app.config.get_settings", lambda: SimpleNamespace(computer_backend="e2b"))
     msg = computer_harness.computer_missing()["error"]
     assert "not available for this agent" not in msg and "configured" in msg
+
+
+async def test_replaces_a_sandbox_that_restricts_public_traffic(sdk):
+    old = FakeSandbox("sbx-locked", running_stream=True)
+    old.traffic_access_token = "tok"  # made while the team restricted public traffic: its screen can't be shown
+    sdk.existing["sbx-locked"] = old
+    row = _row({"e2b_sandbox_id": "sbx-locked", "e2b_stream_key": "k" * 20})
+    box = await e2b_box.ensure_sandbox(row)
+    assert old.killed and box.id == "new-1"

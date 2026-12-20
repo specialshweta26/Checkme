@@ -313,6 +313,9 @@ def _create(user_key: str) -> Any:
         "metadata": {"app": "checkme", "checkme_user": user_key},
         "envs": {"CHECKME_BROWSER_HEADED": "1"},
         "api_key": _api_key(),
+        # The live screen is opened straight from the user's browser (noVNC, password protected). Teams that restrict
+        # public traffic by default would refuse it ("missing traffic access token"), which a page can't send.
+        "network": {"allow_public_traffic": True},
     }
     if (s.e2b_template or "").strip():
         kwargs["template"] = s.e2b_template.strip()
@@ -341,6 +344,14 @@ def _connect(sandbox_id: str) -> Any | None:
             log.info("e2b: sandbox %s not found", sandbox_id)
             return None
         raise
+    if getattr(sbx, "traffic_access_token", None):
+        # Made while the team restricted public traffic: its screen can never be shown. Start a fresh one.
+        log.warning("e2b: sandbox %s restricts public traffic; replacing it", sandbox_id)
+        try:
+            sbx.kill()
+        except Exception:  # noqa: BLE001
+            log.info("e2b: restricted sandbox %s not killed", sandbox_id)
+        return None
     sbx._display = DISPLAY  # connect() skips Sandbox.create's desktop setup, which is where _display is set
     return sbx
 
