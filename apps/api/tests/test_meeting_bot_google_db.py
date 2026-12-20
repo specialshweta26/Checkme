@@ -95,3 +95,19 @@ async def test_typing_reaches_the_sign_in_browser_exactly(factory, runner, monke
         assert runner.typed == [("sbx-signin", text, True)]
         assert (await c.post("/api/meetings/bot/google/type", json={"text": ""})).status_code == 422
         assert (await c.post("/api/meetings/bot/google/type", json={"text": "a" * 501})).status_code == 422
+
+
+async def test_an_expired_sign_in_says_to_start_again(factory, runner, monkeypatch):  # noqa: F811
+    from app.models import User
+
+    user, _ = await _user_with_agents(factory)
+    async with _client(factory, user, monkeypatch) as c:
+        await c.post("/api/meetings/bot/google/start")
+        async with factory() as db:
+            u = await db.get(User, user.id)
+            u.meeting_prefs = {**u.meeting_prefs, "bot_signin": {**u.meeting_prefs["bot_signin"], "at": "2020-01-01T00:00:00+00:00"}}
+            await db.commit()
+        assert not (await c.get("/api/meetings/bot/google")).json()["signing_in"]
+        r = await c.post("/api/meetings/bot/google/finish")
+        assert r.status_code == 409 and "30 minutes" in r.json()["detail"]
+        assert (await c.post("/api/meetings/bot/google/finish")).json()["detail"] == "Start the sign-in first."
