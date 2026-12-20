@@ -84,6 +84,8 @@ WhatsApp's older routes (`/api/channels/whatsapp/...`, webhooks included) are un
 
 "Code shipped" means the adapter and its tests are in place. A channel turns on only after its bot or app is
 created and its settings are added on Render. Until then, its card on the Connectors page says "not set up".
+Checked on production on 20 December 2026: every card except WhatsApp says "not set up", and none has been
+live-tested yet.
 
 ## Telegram
 

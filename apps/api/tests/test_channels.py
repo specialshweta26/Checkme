@@ -138,3 +138,13 @@ def test_workflow_deliver_channel_option():
     out = clean_deliver({"channel": True}, {})
     assert out["channel"] is True
     assert public_options({"deliver": out})["deliver"]["channel"] is True
+
+
+def test_channels_keep_their_display_order_whatever_imported_first():
+    """main.py imports the mail and Signal workers before the registry loads; the page must still list WhatsApp first."""
+    import app.channels.mail  # noqa: F401
+    import app.channels.signal  # noqa: F401
+    from app.channels import registry
+
+    ids = registry.ids()
+    assert ids[: len(registry.ORDER)] == list(registry.ORDER)
