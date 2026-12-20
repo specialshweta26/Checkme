@@ -336,7 +336,8 @@ def _person(value: Any) -> str:
 
 
 def _join_url(e: dict) -> str:
-    for key in ("hangoutLink", "join_url", "joinUrl", "onlineMeetingUrl", "meeting_url"):
+    # meeting_link: the Gmail connector's name for an event's Meet (or other conference) link.
+    for key in ("hangoutLink", "join_url", "joinUrl", "onlineMeetingUrl", "meeting_url", "meeting_link"):
         if isinstance(e.get(key), str) and e[key].startswith("http"):
             return e[key]
     online = e.get("onlineMeeting")

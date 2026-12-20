@@ -84,6 +84,7 @@ def test_public_hides_the_sandbox_handle():
 
 def test_bot_name_uses_first_name():
     assert bot.bot_name(SimpleNamespace(name="Asha Rao")) == "Lumio notetaker (Asha)"
+    assert bot.bot_name(SimpleNamespace(display_name="Priya Shah")) == "Lumio notetaker (Priya)"  # the User model's field
     assert bot.bot_name(None) == "Lumio notetaker"
 
 

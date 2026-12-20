@@ -69,7 +69,8 @@ def clean_join_url(url: str) -> tuple[str, str]:
 
 
 def bot_name(user: Any) -> str:
-    first = str(getattr(user, "name", "") or "").strip().split(" ")[0][:30]
+    name = getattr(user, "display_name", "") or getattr(user, "name", "") or ""
+    first = str(name).strip().split(" ")[0][:30]
     return f"Lumio notetaker ({first})" if first else "Lumio notetaker"
 
 
