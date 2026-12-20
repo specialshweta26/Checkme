@@ -51,6 +51,26 @@ class BotIn(BaseModel):
     consent: bool = False
     meeting_id: str | None = None  # a meeting prepared from the calendar
     at: str | None = None  # the meeting's start (ISO): a later meeting gets the bot when it starts
+    event_key: str = Field(default="", max_length=300)  # the calendar meeting (auto-join then leaves it to this bot)
+
+
+class AutoJoinIn(BaseModel):
+    on: bool
+    consent: bool = False
+
+
+class SkipIn(BaseModel):
+    key: str = Field(min_length=1, max_length=300)
+    skip: bool = True
+
+
+async def _remember_skip(db: AsyncSession, user: User, key: str, skip: bool = True) -> None:
+    """Auto-join never sends a bot to this calendar meeting (or, with skip False, may again)."""
+    from app.meetings import autojoin
+
+    u = await db.get(User, user.id)
+    if u is not None and key:
+        u.meeting_prefs = autojoin.with_skip(u, key, skip)
 
 
 class IngestIn(BaseModel):
@@ -103,9 +123,57 @@ async def upcoming(db: AsyncSession = Depends(get_db), user: User = Depends(curr
     if ids:
         rows = (await db.execute(select(Meeting).where(Meeting.user_id == user.id, Meeting.status == "planned"))).scalars().all()
         prepared = {str((m.event or {}).get("event_id")): str(m.id) for m in rows if (m.event or {}).get("event_id")}
+    from app.meetings import autojoin, bot
+
+    # Each event's bot (a scheduled or live one), and whether auto-join would send one.
+    with_bot = (
+        await db.execute(select(Meeting).where(Meeting.user_id == user.id, Meeting.bot["state"].astext.in_(("scheduled", *bot.LIVE))))
+    ).scalars().all()
+    bots: dict[str, Meeting] = {}
+    for m in with_bot:
+        for k in {str((m.bot or {}).get("event_key") or ""), autojoin.event_key(m.event) if (m.event or {}).get("event_id") else ""} - {""}:
+            bots[k] = m
+    me = await db.get(User, user.id) or user
+    skipped = set(autojoin.prefs(me).get("bot_skip") or [])
     for e in events:
         e["meeting_id"] = prepared.get(str(e.get("event_id")))
-    return {"events": events, "calendar_connected": connected, "sources": sources}
+        key = e["key"] = autojoin.event_key(e)
+        e["skipped"] = key in skipped
+        m = bots.get(key)
+        e["bot"] = bot.public(m.bot) if m else None
+        e["bot_meeting_id"] = str(m.id) if m else None
+    return {"events": events, "calendar_connected": connected, "sources": sources, "auto_join": autojoin.is_on(me)}
+
+
+@router.get("/bot/auto")
+async def auto_join_get(db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    from app.meetings import autojoin
+
+    return {"on": autojoin.is_on(await db.get(User, user.id) or user)}
+
+
+@router.put("/bot/auto")
+async def auto_join_set(body: AutoJoinIn, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    """Turn auto-join on (the bot joins every calendar meeting with a call link) or off."""
+    from app.meetings import autojoin, bot
+
+    if body.on and bot.provider() is None:
+        raise HTTPException(503, "Meeting bots aren't set up on this server.")
+    u = await db.get(User, user.id)
+    try:
+        u.meeting_prefs = autojoin.with_auto(u, body.on, body.consent)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    await db.commit()
+    return {"on": autojoin.is_on(u)}
+
+
+@router.post("/bot/skip")
+async def auto_join_skip(body: SkipIn, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    """Auto-join leaves this calendar meeting out (or, with skip false, includes it again)."""
+    await _remember_skip(db, user, body.key, body.skip)
+    await db.commit()
+    return {"ok": True, "key": body.key, "skipped": body.skip}
 
 
 @router.post("/prepare")
@@ -227,6 +295,8 @@ async def send_bot(body: BotIn, db: AsyncSession = Depends(get_db), user: User =
     m.source = "bot"
     m.bot = {"state": "scheduled" if later else "starting", "platform": platform, "join_url": url,
              "at": when.isoformat() if when else None, "note": "", "started_at": None if later else bot.now_iso()}  # fmt: skip
+    if body.event_key:
+        m.bot["event_key"] = body.event_key
     if not later:
         m.status = "recording"
         m.started_at = m.started_at or datetime.now(timezone.utc)
@@ -286,6 +356,9 @@ async def stop_bot(meeting_id: str, db: AsyncSession = Depends(get_db), user: Us
     if not state or state in bot.FINAL:
         raise HTTPException(409, "No bot is in this meeting.")
     if state == "scheduled":
+        key = str(m.bot.get("event_key") or "")
+        if key:
+            await _remember_skip(db, user, key)  # auto-join must not send it again
         m.bot, m.source = {}, "mic"  # cancelled before it left: back to a plain prepared meeting
     else:
         m.bot = {**m.bot, "state": "stopped", "note": "stopped by you", "ended_at": bot.now_iso()}
@@ -366,6 +439,8 @@ async def delete(meeting_id: str, db: AsyncSession = Depends(get_db), user: User
         from app.meetings import bot
 
         await bot.stop_handle(m.bot)
+    if (m.bot or {}).get("event_key"):
+        await _remember_skip(db, user, str(m.bot["event_key"]))  # a deleted meeting isn't joined again
     await db.delete(m)
     await db.commit()
     return {"ok": True}

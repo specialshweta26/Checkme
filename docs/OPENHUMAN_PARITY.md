@@ -28,7 +28,7 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 | 4 | Split brain | A reflex agent triages and briefs the deep core; workers return a `question` or an `Incomplete` root cause, never silence | `fast_path` picks a plan kind; teammates and handoffs; staff jobs | Triage doesn't hand a brief; a stuck worker can end silent or as a generic failure | Own session |
 | 5 | Messaging channels | 17 platforms behind one send/listen contract; native email (IMAP IDLE + SMTP) | WhatsApp (Twilio or Meta) in `app/channels` | Slack, Telegram, Discord, Teams, Signal, native email | Own session |
 | 6 | Image and video generation | `media_generation` tools via a backend provider; cost per request | `generate_image` on OpenAI Images (BYOK, platform fallback), metered, approval above a cost (`docs/MEDIA.md`) | Video: no provider chosen | Own session |
-| 7 | Meeting bot | Backend browser bot joins Meet (Recall.ai calendar option); in-call wake phrase | Self-hosted caption bot for Meet, Zoom, Teams, Webex in a per-bot E2B sandbox; calendar opt-in (`docs/MEETINGS.md` "Bot") | Auto-join rules, speaking in the call, audio capture without captions | Same session as 6 |
+| 7 | Meeting bot | Backend browser bot joins Meet (Recall.ai calendar option); in-call wake phrase | Self-hosted caption bot for Meet, Zoom, Teams, Webex in a per-bot E2B sandbox; calendar opt-in per meeting, or auto-join for every meeting with a link (`docs/MEETINGS.md` "Bot") | Speaking in the call, audio capture without captions | Same session as 6 |
 
 ## 1. Background loop and goals
 

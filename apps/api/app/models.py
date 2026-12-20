@@ -48,6 +48,8 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     # Set by an admin (docs/ADMIN.md): a suspended user can't sign in, chat or run tasks until it is cleared.
     suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Meeting settings (app/meetings/autojoin.py): bot_auto_join, its consent time, and calendar meetings skipped.
+    meeting_prefs: Mapped[dict] = mapped_column(JSONB, default=dict)
 
 
 class BrowserProfile(Base):
