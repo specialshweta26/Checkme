@@ -1,0 +1,219 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { isLumioDesktop, relativeTime } from "../lib";
+
+// Nudges (docs/NUDGES.md): reminders Lumio sends by itself, shown in the notification bell and on Today. While the
+// app is open in a browser, a new one also shows as a browser notification (the desktop app gets its own from the
+// server, so it is skipped there).
+
+export type Nudge = {
+  id: number;
+  kind: string;
+  kind_label: string;
+  title: string;
+  body: string;
+  href: string;
+  action: string;
+  status: string;
+  seen: boolean;
+  due_at: string | null;
+  notify_at: string | null;
+  sent_at: string | null;
+  snoozes: number;
+};
+
+export type NudgeSettings = {
+  on: boolean;
+  kinds: Record<string, boolean>;
+  quiet: boolean;
+  quiet_start: string;
+  quiet_end: string;
+  desktop: boolean;
+  channel: boolean;
+  meeting_lead: number;
+  brief_lead: number;
+};
+
+export type NudgeData = {
+  nudges: Nudge[];
+  upcoming: Nudge[];
+  unseen: number;
+  settings?: NudgeSettings;
+  kinds?: Record<string, string>;
+  timezone?: string;
+  default_channel?: string;
+  desktop_online?: boolean;
+};
+
+const REFRESH_MS = 60_000;
+const SHOWN_KEY = "lumio.nudges.shown";
+
+function browserNotify(n: Nudge) {
+  if (typeof window === "undefined" || !("Notification" in window) || isLumioDesktop()) return;
+  if (Notification.permission !== "granted") return;
+  try {
+    const note = new Notification(`Lumio: ${n.title}`, { body: n.body, tag: `nudge-${n.id}` });
+    note.onclick = () => {
+      window.focus();
+      if (n.href) window.location.href = n.href;
+    };
+  } catch {
+    /* some browsers only allow notifications from a service worker */
+  }
+}
+
+/** The user's nudges, refreshed every minute and on focus. New unseen ones show a browser notification once. */
+export function useNudges() {
+  const [data, setData] = useState<NudgeData>({ nudges: [], upcoming: [], unseen: 0 });
+  const first = useRef(true);
+
+  const load = useCallback(async () => {
+    const res = await fetch("/api/nudges", { credentials: "include" }).catch(() => null);
+    if (!res || !res.ok) return;
+    const next: NudgeData = await res.json().catch(() => null);
+    if (!next) return;
+    setData(next);
+    let shown: number[] = [];
+    try {
+      shown = JSON.parse(window.localStorage.getItem(SHOWN_KEY) || "[]");
+    } catch {
+      shown = [];
+    }
+    const fresh = (next.nudges || []).filter((n) => !n.seen && !shown.includes(n.id));
+    // On the first load only remember them: a page load shouldn't replay old notifications.
+    if (!first.current) fresh.slice(0, 3).forEach(browserNotify);
+    first.current = false;
+    if (fresh.length) {
+      try {
+        window.localStorage.setItem(SHOWN_KEY, JSON.stringify([...fresh.map((n) => n.id), ...shown].slice(0, 200)));
+      } catch {
+        /* private mode */
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+    const id = window.setInterval(load, REFRESH_MS);
+    const onFocus = () => load();
+    const onChange = () => load();
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("nudges-changed", onChange);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("nudges-changed", onChange);
+    };
+  }, [load]);
+
+  return { data, reload: load };
+}
+
+export async function nudgeAction(id: number, action: "snooze" | "dismiss" | "done", until?: string) {
+  const res = await fetch(`/api/nudges/${id}/${action}`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: action === "snooze" ? JSON.stringify({ until: until || "1h" }) : "{}",
+  });
+  const out = await res.json().catch(() => ({}));
+  window.dispatchEvent(new CustomEvent("nudges-changed"));
+  if (!res.ok) throw new Error(typeof out.detail === "string" ? out.detail : "That didn't work.");
+  return out;
+}
+
+export async function markNudgesSeen() {
+  await fetch("/api/nudges/seen", { method: "POST", credentials: "include" }).catch(() => null);
+}
+
+function isExternal(href: string) {
+  return /^https:\/\//.test(href);
+}
+
+/** One nudge with its link and Snooze / Done / Dismiss. */
+export function NudgeRow({ n, compact = false }: { n: Nudge; compact?: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const closable = n.kind === "commitment" || n.kind === "bill" || n.kind === "reminder";
+
+  async function act(action: "snooze" | "dismiss" | "done", until?: string) {
+    setBusy(true);
+    setError("");
+    try {
+      await nudgeAction(n.id, action, until);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className={`nudge-row kind-${n.kind}${n.seen ? "" : " unseen"}${compact ? " compact" : ""}`}>
+      <span className="nudge-kind">{n.kind_label}</span>
+      <strong className="nudge-title">{n.title}</strong>
+      {n.body && !compact ? <span className="nudge-body">{n.body}</span> : null}
+      <span className="nudge-meta">
+        {n.status === "pending" ? `Comes ${relativeTime(n.notify_at || "")}` : relativeTime(n.sent_at || "")}
+      </span>
+      <span className="nudge-actions">
+        {n.href ? (
+          <a className="nudge-go" href={n.href} target={isExternal(n.href) ? "_blank" : undefined} rel={isExternal(n.href) ? "noreferrer" : undefined}>
+            {n.action || "Open"}
+          </a>
+        ) : null}
+        {n.status === "sent" ? (
+          <>
+            <button type="button" disabled={busy} onClick={() => act("snooze", "1h")} title="Remind me again in an hour">
+              Snooze 1h
+            </button>
+            <button type="button" disabled={busy} onClick={() => act("snooze", "tomorrow")} title="Remind me tomorrow morning">
+              Tomorrow
+            </button>
+          </>
+        ) : null}
+        {closable ? (
+          <button type="button" disabled={busy} onClick={() => act("done")}>
+            Done
+          </button>
+        ) : null}
+        <button type="button" disabled={busy} onClick={() => act("dismiss")} aria-label={`Dismiss: ${n.title}`}>
+          Dismiss
+        </button>
+      </span>
+      {error ? <span className="nudge-error">{error}</span> : null}
+    </div>
+  );
+}
+
+/** The reminders part of the notification bell. */
+export function BellNudges({ nudges }: { nudges: Nudge[] }) {
+  const [perm, setPerm] = useState<string>("");
+  useEffect(() => {
+    if (typeof window !== "undefined" && "Notification" in window && !isLumioDesktop()) setPerm(Notification.permission);
+  }, []);
+  const open = nudges.slice(0, 6);
+  return (
+    <div className="notify-nudges">
+      <div className="notify-panel-head">
+        <strong>Reminders</strong>
+        <a href="/today#nudges">All reminders</a>
+      </div>
+      {open.length === 0 ? (
+        <p className="muted notify-empty">Nothing to remind you about right now.</p>
+      ) : (
+        <div className="notify-list">
+          {open.map((n) => (
+            <NudgeRow key={n.id} n={n} compact />
+          ))}
+        </div>
+      )}
+      {perm === "default" ? (
+        <button type="button" className="nudge-perm" onClick={() => Notification.requestPermission().then(setPerm)}>
+          Show reminders as browser notifications
+        </button>
+      ) : null}
+    </div>
+  );
+}

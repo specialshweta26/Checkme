@@ -120,7 +120,7 @@ export function GoalsPanel({ onActive }: { onActive?: (count: number) => void } 
   const proposed = goals.filter((g) => g.status === "proposed");
 
   return (
-    <section className="today-card goals-card" aria-labelledby="goals-title">
+    <section className="today-card goals-card" id="goals" aria-labelledby="goals-title">
       <header>
         <svg className="today-mark goal" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
           <circle cx="12" cy="12" r="8" stroke="currentColor" strokeWidth="1.8" />

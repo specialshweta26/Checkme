@@ -1,0 +1,293 @@
+"""The nudge engine against a real Postgres (docs/NUDGES.md): each nudge is made and pushed once however many workers
+run, quiet hours hold pushes, settings turn kinds off, and snooze / dismiss / done behave.
+
+Skipped unless CHECKME_TEST_DATABASE_URL is set (see tests/test_user_memory_db.py).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import func, select
+
+from tests.test_user_memory_db import _user_with_agents, factory  # noqa: F401 - the fixture is used by name
+
+URL = os.environ.get("CHECKME_TEST_DATABASE_URL", "")
+pytestmark = pytest.mark.skipif(not URL, reason="CHECKME_TEST_DATABASE_URL not set")
+
+NOON = datetime(2026, 12, 21, 6, 30, tzinfo=timezone.utc)  # 12:00 in Asia/Kolkata
+LATE = datetime(2026, 12, 21, 17, 0, tzinfo=timezone.utc)  # 22:30 in Asia/Kolkata (quiet hours)
+
+
+@pytest.fixture
+def pushes(monkeypatch):
+    """Record pushes instead of sending them."""
+    sent: list[tuple] = []
+
+    async def notify_user(db, user_id, text, *, channel="", notify=""):
+        sent.append(("channel", user_id, text))
+        return "sent"
+
+    async def online(user_id):
+        return True
+
+    async def enqueue(user_id, tool, args):
+        sent.append(("desktop", user_id, args["title"]))
+        return "job"
+
+    monkeypatch.setattr("app.channels.service.notify_user", notify_user)
+    monkeypatch.setattr("app.desktop.agent.is_online", online)
+    monkeypatch.setattr("app.desktop.agent.enqueue", enqueue)
+    return sent
+
+
+async def _user(factory, now=NOON):
+    from app.models import AuthSession
+
+    user, _ = await _user_with_agents(factory)
+    async with factory() as db:
+        db.add(AuthSession(user_id=user.id, expires_at=now + timedelta(days=60), revoked=False))
+        await db.commit()
+    return user
+
+
+async def _scan(factory, user, now, calendar=None):
+    from app.nudges import engine
+
+    async with factory() as db:
+        assert await engine.claim(db, user.id, now, force=True)
+        return await engine.scan_user(db, user, now, calendar, force=True)
+
+
+async def _mine(factory, user, **where):
+    from app.models import Nudge
+
+    async with factory() as db:
+        q = select(Nudge).where(Nudge.user_id == user.id)
+        for k, v in where.items():
+            q = q.where(getattr(Nudge, k) == v)
+        return (await db.execute(q.order_by(Nudge.id))).scalars().all()
+
+
+async def test_commitment_nudged_and_pushed_once_across_workers(factory, pushes):
+    from app.models import Commitment, InboxItem
+    from app.nudges import engine
+
+    user = await _user(factory)
+    async with factory() as db:
+        db.add(InboxItem(user_id=user.id, connector_id=uuid.uuid4(), message_id="m-77", subject="Deck"))
+        db.add(Commitment(user_id=user.id, text="Send Asha the Q4 deck", counterparty="Asha", due_at=NOON + timedelta(hours=5),
+                          status="open", message_id="m-77"))  # fmt: skip
+        await db.commit()
+    # Two workers claim at once: one wins the lease.
+    async with factory() as a, factory() as b:
+        wins = await asyncio.gather(engine.claim(a, user.id, NOON, force=True), engine.claim(b, user.id, NOON, force=True))
+    assert sorted(wins) == [False, True]
+    async with factory() as db:
+        assert await engine.scan_user(db, user, NOON, None) == 1
+    assert await _scan(factory, user, NOON + timedelta(minutes=6)) == 0  # the same key is never made twice
+    # Two workers send and push at once: one in-app nudge, one push per route.
+    await asyncio.gather(engine.send_due(factory, NOON), engine.send_due(factory, NOON))
+    await asyncio.gather(engine.push_due(factory, NOON), engine.push_due(factory, NOON))
+    rows = await _mine(factory, user)
+    assert len(rows) == 1
+    n = rows[0]
+    assert n.status == "sent" and n.push_state == "done" and n.kind == "commitment"
+    assert n.title == "Due today 5:00 PM: Send Asha the Q4 deck" and "You promised Asha." in n.body
+    assert n.href.startswith("/inbox?mail=") and n.delivered == {"desktop": "sent", "channel": "sent"}
+    mine = [p for p in pushes if p[1] == user.id]
+    assert [p[0] for p in mine] == ["desktop", "channel"]
+    assert "Open the email: " in mine[1][2]
+    await engine.push_due(factory, NOON + timedelta(minutes=1))
+    assert len([p for p in pushes if p[1] == user.id]) == 2
+
+
+async def test_quiet_hours_hold_pushes_but_not_reminders(factory, pushes):
+    from app.models import AdminItem
+    from app.nudges import engine, service
+
+    user = await _user(factory)
+    async with factory() as db:
+        db.add(AdminItem(user_id=user.id, kind="bill", vendor="Airtel", amount="₹999", due_at=LATE + timedelta(days=1)))
+        await db.commit()
+        await service.set_reminder(db, user, "Call mom", LATE)
+    await _scan(factory, user, LATE)
+    await engine.send_due(factory, LATE)
+    await engine.push_due(factory, LATE)
+    bill = (await _mine(factory, user, kind="bill"))[0]
+    reminder = (await _mine(factory, user, kind="reminder"))[0]
+    assert bill.status == "sent" and bill.push_state == "held"  # in the app now, pushed after 08:00
+    assert bill.push_at == datetime(2026, 12, 22, 2, 30, tzinfo=timezone.utc)
+    assert bill.title.startswith("Due tomorrow") and "Airtel (₹999)" in bill.title
+    assert reminder.push_state == "done"  # the user picked the time
+    assert [p[2] for p in pushes if p[1] == user.id and p[0] == "desktop"] == ["Lumio: Call mom"]
+    await engine.push_due(factory, bill.push_at + timedelta(minutes=1))
+    assert (await _mine(factory, user, kind="bill"))[0].push_state == "done"
+
+
+async def test_seen_during_quiet_hours_is_not_pushed_later(factory, pushes):
+    from app.models import AdminItem
+    from app.nudges import engine, service
+
+    user = await _user(factory)
+    async with factory() as db:
+        db.add(AdminItem(user_id=user.id, kind="invoice", vendor="AWS", due_at=LATE + timedelta(days=2)))
+        await db.commit()
+    await _scan(factory, user, LATE)
+    await engine.send_due(factory, LATE)
+    async with factory() as db:
+        assert await service.mark_seen(db, user.id) == 1
+    await engine.push_due(factory, LATE + timedelta(hours=10))
+    n = (await _mine(factory, user))[0]
+    assert n.push_state == "skipped" and n.delivered["skip"] == "seen in the app"
+    assert not [p for p in pushes if p[1] == user.id]
+
+
+async def test_kinds_off_and_all_off(factory, pushes):
+    from app.models import Commitment
+    from app.nudges import engine, service
+
+    user = await _user(factory)
+    async with factory() as db:
+        db.add(Commitment(user_id=user.id, text="Reply to legal", due_at=NOON + timedelta(hours=2), status="open"))
+        await db.commit()
+        await service.save_settings(db, user.id, {"kinds": {"commitment": False}})
+    assert await _scan(factory, user, NOON) == 0
+    async with factory() as db:
+        await service.save_settings(db, user.id, {"kinds": {"commitment": True}, "on": False})
+    assert await _scan(factory, user, NOON + timedelta(minutes=6)) == 0
+    async with factory() as db:
+        await service.save_settings(db, user.id, {"on": True, "desktop": False, "channel": False})
+    assert await _scan(factory, user, NOON + timedelta(minutes=12)) == 1
+    await engine.send_due(factory, NOON + timedelta(minutes=12))
+    await engine.push_due(factory, NOON + timedelta(minutes=12))
+    n = (await _mine(factory, user))[0]
+    assert n.status == "sent" and n.push_state == "skipped" and n.delivered["skip"] == "pushes off"
+    with pytest.raises(ValueError):
+        async with factory() as db:
+            await service.save_settings(db, user.id, {"kinds": {"nope": True}})
+
+
+async def test_snooze_dismiss_and_done(factory, pushes):
+    from app.models import Commitment
+    from app.nudges import engine, service
+
+    user = await _user(factory)
+    async with factory() as db:
+        c1 = Commitment(user_id=user.id, text="Pay the plumber", due_at=NOON - timedelta(hours=3), status="open")
+        c2 = Commitment(user_id=user.id, text="Sign the lease", due_at=NOON + timedelta(hours=3), status="open")
+        db.add_all([c1, c2])
+        await db.commit()
+    await _scan(factory, user, NOON)
+    await engine.send_due(factory, NOON)
+    await engine.push_due(factory, NOON)
+    overdue = (await _mine(factory, user, dedupe_key=f"commitment:{c1.id}:overdue:{(NOON - timedelta(hours=3)).strftime('%Y%m%dT%H%M')}"))[0]
+    soon = next(n for n in await _mine(factory, user) if n.source.get("commitment_id") == c2.id)
+    assert overdue.title == "Overdue: Pay the plumber"
+    async with factory() as db:
+        snoozed = await service.snooze(db, user, overdue.id, NOON + timedelta(hours=1))
+        assert snoozed.status == "pending" and snoozed.snoozes == 1
+        with pytest.raises(KeyError):
+            await service.snooze(db, type("U", (), {"id": uuid.uuid4(), "timezone": ""})(), overdue.id, "1h")
+    await engine.send_due(factory, NOON + timedelta(minutes=30))
+    assert (await _mine(factory, user, id=overdue.id))[0].status == "pending"  # not yet
+    await engine.send_due(factory, NOON + timedelta(hours=1, minutes=1))
+    await engine.push_due(factory, NOON + timedelta(hours=1, minutes=1))
+    again = (await _mine(factory, user, id=overdue.id))[0]
+    assert again.status == "sent" and again.push_state == "done"
+    assert len([p for p in pushes if p[1] == user.id and p[0] == "desktop"]) == 3  # both, then the snoozed one again
+    async with factory() as db:
+        await service.close(db, user, overdue.id, "done")
+        await service.close(db, user, soon.id, "dismissed")
+        assert (await db.get(Commitment, c1.id)).status == "done"
+        assert (await db.get(Commitment, c2.id)).status == "open"
+        with pytest.raises(ValueError):
+            await service.snooze(db, user, soon.id, "1h")
+    assert await _scan(factory, user, NOON + timedelta(hours=2)) == 0  # closed ones aren't made again
+
+
+async def test_meetings_ahead_moved_and_expired(factory, pushes):
+    from app.nudges import engine
+
+    user = await _user(factory)
+    start = NOON + timedelta(minutes=45)
+    events = [{"event_id": "e9", "title": "Acme sync", "start_iso": start.isoformat(), "attendees": ["Ravi"], "attendee_count": 2}]
+
+    async def calendar(db, u, hours):
+        return events, True
+
+    assert await _scan(factory, user, NOON, calendar) == 2  # "starts soon" (later) and "prepare the brief" (now)
+    await engine.send_due(factory, NOON)
+    brief, meeting = (await _mine(factory, user, kind="brief"))[0], (await _mine(factory, user, kind="meeting"))[0]
+    assert brief.status == "sent" and meeting.status == "pending" and meeting.notify_at == start - timedelta(minutes=10)
+    # The meeting moves: the pending "starts soon" expires and a new one is made for the new time.
+    events[0]["start_iso"] = (start + timedelta(minutes=30)).isoformat()
+    assert await _scan(factory, user, NOON + timedelta(minutes=11), calendar) == 2
+    assert (await _mine(factory, user, id=meeting.id))[0].status == "expired"
+    # A calendar read that failed expires nothing.
+    async def broken(db, u, hours):
+        return [], False
+
+    await _scan(factory, user, NOON + timedelta(minutes=22), broken)
+    pending = await _mine(factory, user, kind="meeting", status="pending")
+    assert len(pending) == 1
+    # Sent too late (the worker was down until after it began): expired, never pushed.
+    await engine.send_due(factory, start + timedelta(minutes=40))
+    assert (await _mine(factory, user, id=pending[0].id))[0].status == "expired"
+
+
+async def test_goal_check_in_weekly_and_waiting_work(factory, pushes):
+    from app.models import AgentJob, Goal
+
+    user = await _user(factory)
+    old = NOON - timedelta(days=10)
+    async with factory() as db:
+        db.add(Goal(user_id=user.id, short_id="g1", text="Run a half marathon", status="active", created_at=old, updated_at=old))
+        db.add(Goal(user_id=user.id, short_id="g2", text="New goal", status="active", created_at=NOON - timedelta(days=1),
+                    updated_at=NOON - timedelta(days=1)))  # fmt: skip
+        db.add(AgentJob(user_id=user.id, title="Email the landlord", prompt="x", status="waiting_approval", meta={},
+                        updated_at=NOON - timedelta(hours=1)))  # fmt: skip
+        await db.commit()
+    assert await _scan(factory, user, NOON) == 2
+    titles = sorted(n.title for n in await _mine(factory, user))
+    assert titles == ["Check in on your goal: Run a half marathon", "Waiting for your OK: Email the landlord"]
+    assert await _scan(factory, user, NOON + timedelta(days=1)) == 0  # same week
+    await _scan(factory, user, NOON + timedelta(days=7))  # next week's check-in (the job is too old now)
+    assert sum(n.source.get("goal_id") == "g1" for n in await _mine(factory, user, kind="goal")) == 2
+
+
+async def test_hourly_push_limit(factory, pushes):
+    from app.nudges import engine, service
+
+    user = await _user(factory)
+    async with factory() as db:
+        for i in range(engine.MAX_PUSH_PER_HOUR + 2):
+            await service.set_reminder(db, user, f"Reminder {i}", NOON)
+    await engine.send_due(factory, NOON)
+    await engine.push_due(factory, NOON)
+    rows = await _mine(factory, user)
+    assert sum(r.push_state == "done" for r in rows) == engine.MAX_PUSH_PER_HOUR
+    assert sum(r.push_state == "skipped" and r.delivered.get("skip") == "hourly limit" for r in rows) == 2
+    assert all(r.status == "sent" for r in rows)  # all still in the app
+
+
+async def test_run_once_scans_signed_in_users(factory, pushes):
+    from app.models import Commitment, Nudge, NudgeState
+    from app.nudges import engine
+
+    user = await _user(factory)
+    async with factory() as db:
+        db.add(Commitment(user_id=user.id, text="Book flights", due_at=NOON + timedelta(hours=1), status="open"))
+        await db.commit()
+    for _ in range(4):  # earlier tests' users may be due too; batches move on
+        await engine.run_once(factory, NOON + timedelta(days=30), calendar=None)
+        if await _mine(factory, user):
+            break
+    async with factory() as db:
+        assert (await db.get(NudgeState, user.id)) is not None
+        count = (await db.execute(select(func.count()).select_from(Nudge).where(Nudge.user_id == user.id))).scalar_one()
+    assert count == 0  # the commitment is long overdue by then: not nudged on a first scan

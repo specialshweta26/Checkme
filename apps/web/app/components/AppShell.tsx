@@ -27,6 +27,7 @@ import { IconArtifact, IconData, IconGauge, IconKnow, IconQuality, IconRoutines,
 import { BrandMark } from "./BrandMark";
 import { BoardIcon } from "./TaskBoard";
 import { AgentAvatar } from "./AgentAvatar";
+import { BellNudges, markNudgesSeen, useNudges, type Nudge } from "./Nudges";
 
 type Nav = "meetings" | "teams" | "billing" | "admin" | "today" | "chat" | "inbox" | "tasks" | "connectors" | "runs" | "memory" | "usage" | "account" | "profile" | "artifacts" | "vault" | "models" | "skills" | "routines" | "workflows" | "apis" | "knowledge" | "quality" | "approvals";
 
@@ -177,28 +178,35 @@ function NotifyBell({
   toast,
   open,
   onToggle,
+  nudges,
+  unseenNudges,
 }: {
   count: number;
   items: InboxAlert[];
   toast: string;
   open: boolean;
   onToggle: () => void;
+  nudges: Nudge[];
+  unseenNudges: number;
 }) {
+  const total = count + unseenNudges;
+  const label = [count ? `${count} emails need action` : "", unseenNudges ? `${unseenNudges} new reminders` : ""].filter(Boolean).join(", ");
   return (
     <div className="notify-wrap">
       <button
-        className={`notify-bell${count > 0 ? " live" : ""}${open ? " open" : ""}`}
+        className={`notify-bell${total > 0 ? " live" : ""}${open ? " open" : ""}`}
         type="button"
-        aria-label={count ? `${count} emails need action` : "Inbox notifications"}
+        aria-label={label || "Notifications"}
         aria-expanded={open}
         onClick={onToggle}
       >
         <IconBell />
-        {count > 0 ? <span className="notify-dot">{count > 9 ? "9+" : count}</span> : null}
+        {total > 0 ? <span className="notify-dot">{total > 9 ? "9+" : total}</span> : null}
       </button>
       {toast && !open ? <span className="notify-toast">{toast}</span> : null}
       {open ? (
         <div className="notify-panel">
+          <BellNudges nudges={nudges} />
           <div className="notify-panel-head">
             <strong>{count > 0 ? "New mail" : "Notifications"}</strong>
             <a href="/inbox">Open inbox</a>
@@ -304,6 +312,7 @@ export function AppShell({
     };
   }, [current]);
   const [alerts, setAlerts] = useState<InboxAlert[]>([]);
+  const { data: nudgeData, reload: reloadNudges } = useNudges();
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   // The right-hand panel (docs/DESIGN.md "Side panel"): an agent's Routines (the clock) or About (ⓘ, or right-click
@@ -453,6 +462,7 @@ export function AppShell({
       const nextOpen = !open;
       alertsOpenRef.current = nextOpen;
       if (nextOpen) {
+        if (nudgeData.unseen) markNudgesSeen().then(reloadNudges);
         seenGen.current += 1;
         last.current = 0;
         setBadge(0);
@@ -598,7 +608,7 @@ export function AppShell({
               <IconSidebar />
             </button>
             <ThemeToggle theme={theme} onToggle={toggleTheme} />
-            <NotifyBell count={badge} items={alerts} toast={toast} open={alertsOpen} onToggle={toggleAlerts} />
+            <NotifyBell count={badge} items={alerts} toast={toast} open={alertsOpen} onToggle={toggleAlerts} nudges={nudgeData.nudges} unseenNudges={nudgeData.unseen} />
           </div>
         </div>
         <nav className="side-nav">
@@ -761,7 +771,7 @@ export function AppShell({
                 <IconClock />
               </a>
             )}
-            <NotifyBell count={badge} items={alerts} toast={toast} open={alertsOpen} onToggle={toggleAlerts} />
+            <NotifyBell count={badge} items={alerts} toast={toast} open={alertsOpen} onToggle={toggleAlerts} nudges={nudgeData.nudges} unseenNudges={nudgeData.unseen} />
           </div>
         </header>
         <PanelContext.Provider value={{ open: openPanel, current: panel }}>{children}</PanelContext.Provider>

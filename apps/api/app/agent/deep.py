@@ -2868,11 +2868,12 @@ async def run_staff(ctx: RunContext, name: str, args: dict | None = None) -> Any
         "update_automation",
         "list_automations",
         "list_commitments",
+        "set_reminder",
     }:
         return {"error": "No mail connector is enabled for this user."}
     try:
         result = await staff_dispatch(ctx.db, ctx.user, runtime, name, as_dict(args), agent=ctx.agent, session_id=ctx.session_id)
-        if name not in {"schedule_task", "list_scheduled_tasks", "update_scheduled_task", "create_automation", "update_automation", "list_automations"}:
+        if name not in {"schedule_task", "list_scheduled_tasks", "update_scheduled_task", "create_automation", "update_automation", "list_automations", "set_reminder"}:
             note_untrusted(ctx)  # briefings and inbox answers carry mail other people wrote
         ctx.sources.append({"source_tool": name, "args": as_dict(args), "snippet": compact_payload(result, 2000)})
         from app.agent import injection
@@ -2910,7 +2911,8 @@ class StaffInput(BaseModel):
         description=(
             "today_briefing, ask_inbox, scan_commitments, list_commitments, scan_admin, "
             "schedule_task, list_scheduled_tasks, update_scheduled_task (scheduled tasks: UUID ids), create_automation, "
-            "update_automation (automations: the number ids list_automations shows), list_automations, or learn_voice."
+            "update_automation (automations: the number ids list_automations shows), list_automations, learn_voice, or "
+            "set_reminder (a plain reminder at a time, when nothing needs doing: args text plus when (ISO with offset) or in_minutes)."
         )
     )
     args: dict[str, Any] = Field(

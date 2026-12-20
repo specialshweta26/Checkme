@@ -175,6 +175,7 @@ def describe_tool(name: str, args: dict | None, connector_names: dict[str, str] 
             "update_automation": "Updating an automation",
             "list_automations": "Checking your automations",
             "learn_voice": "Learning your writing voice",
+            "set_reminder": "Setting a reminder",
         }.get(staff, f"Running {humanize_tool(staff)}")
     if n == "ask_teammate":
         return f"Handing work to a teammate: {_clip(a.get('prompt'), 60)}"

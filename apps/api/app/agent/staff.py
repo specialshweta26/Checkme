@@ -29,6 +29,7 @@ STAFF_TOOLS = {
     "update_automation",
     "list_automations",
     "learn_voice",
+    "set_reminder",
 }
 
 
@@ -50,6 +51,8 @@ async def dispatch(db: AsyncSession, user, runtime, tool: str, args: dict, agent
         return await list_commitments(db, user.id)
     if tool == "scan_admin":
         return await scan_admin(db, user, runtime)
+    if tool == "set_reminder":
+        return await set_reminder(db, user, args, session_id=session_id)
     if tool == "schedule_task":
         return await schedule_task(db, user, args, agent=agent, session_id=session_id)
     if tool == "list_scheduled_tasks":
@@ -242,7 +245,7 @@ async def scan_admin(db, user, runtime) -> dict:
     ) or []
     prompt = (
         "Extract receipts, invoices, bills, and subscription renewals. "
-        'Return JSON {"items":[{"kind":"invoice|receipt|bill|subscription","vendor":"","amount":"","due":"","message_id":"","notes":""}]}.\n'
+        'Return JSON {"items":[{"kind":"invoice|receipt|bill|subscription","vendor":"","amount":"","due":"ISO date or empty","message_id":"","notes":""}]}.\n'
         + clip(json.dumps(found, default=str), 8000)
     )
     items = _json_items(await _llm(prompt, 500, json_mode=True))
@@ -256,10 +259,35 @@ async def scan_admin(db, user, runtime) -> dict:
             message_id=item.get("message_id") or "",
             notes=(item.get("notes") or "")[:500],
         )
+        if item.get("due"):  # a due date makes the bill a nudge before it's due (docs/NUDGES.md)
+            try:
+                from connector_core.calendar import parse_iso
+
+                row.due_at = parse_iso(item["due"])
+            except Exception:  # noqa: BLE001
+                pass
         db.add(row)
         saved.append(item)
     await db.commit()
     return {"added": len(saved), "items": saved}
+
+
+async def set_reminder(db, user, args: dict, session_id=None) -> dict:
+    """A plain reminder: at the time, Lumio notifies the user (app, desktop, their default channel). No work runs."""
+    from app.nudges import service as nudges
+    from app.nudges.routes import reminder_time
+
+    try:
+        minutes = args.get("in_minutes")
+        at = reminder_time(user, args.get("when"), int(minutes) if minutes not in (None, "") else None, nudges.now_utc())
+        href = f"/chat?conversation={session_id}" if session_id else ""
+        row = await nudges.set_reminder(db, user, str(args.get("text") or ""), at, href=href,
+                                        source={"session_id": str(session_id)} if session_id else {})  # fmt: skip
+    except ValueError as exc:
+        return {"error": str(exc)}
+    local = at.astimezone(nudges.zone(user.timezone or ""))
+    return {"created": True, "reminder": {"id": row.id, "text": row.title, "at": local.isoformat()},
+            "note": "The user can see, snooze or cancel it from the bell in the app."}  # fmt: skip
 
 
 async def schedule_task(db, user, args: dict, agent=None, session_id=None) -> dict:
