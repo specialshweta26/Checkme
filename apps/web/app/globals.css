@@ -5784,7 +5784,6 @@ button.wf-card:hover { border-color: var(--line-strong); background: var(--lift)
   border-radius: calc(8px * var(--radius-k, 1));
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
-  transition: background var(--motion-fast), color var(--motion-fast);
 }
 .ap-seg button:hover { color: var(--text); background: var(--lift); }
 .ap-seg button.on { background: var(--accent); color: var(--on-accent); }
@@ -5796,7 +5795,6 @@ button.wf-card:hover { border-color: var(--line-strong); background: var(--lift)
   border: 1px solid var(--field-border);
   background: var(--lift);
   padding: 0;
-  transition: background var(--motion-fast), border-color var(--motion-fast);
 }
 .ap-switch span {
   position: absolute;
@@ -5822,7 +5820,8 @@ button.wf-card:hover { border-color: var(--line-strong); background: var(--lift)
   background: var(--surface);
   color: var(--text);
   font-size: var(--text-sm);
-  transition: border-color var(--motion-fast), background var(--motion-fast);
+  /* No background transition: on first load the page switches light to dark, and a frozen (background) tab would
+     keep the light colour. */
 }
 .ap-size:hover { border-color: var(--field-border-hover); }
 .ap-size.on { border: 2px solid var(--accent); background: var(--accent-soft); padding: calc(var(--space-5) - 1px) calc(var(--space-3) - 1px); }
