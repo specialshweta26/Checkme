@@ -113,6 +113,8 @@ export const botGoogle = () => call<BotGoogle>("/bot/google");
 export const botGoogleStart = () => call<BotGoogle>("/bot/google/start", "POST", undefined, "Couldn't open the sign-in browser");
 export const botGoogleFinish = () => call<BotGoogle>("/bot/google/finish", "POST", undefined, "Couldn't save the sign-in");
 export const botGoogleCancel = () => call<BotGoogle>("/bot/google/cancel", "POST", undefined, "Couldn't cancel");
+export const botGoogleType = (text: string, enter: boolean) =>
+  call<{ ok: boolean }>("/bot/google/type", "POST", { text, enter }, "Couldn't type into the sign-in browser");
 export const botGoogleForget = () => call<BotGoogle>("/bot/google", "DELETE", undefined, "Couldn't remove the sign-in");
 export const skipAutoJoin = (key: string, skip: boolean) => call<{ ok: boolean }>("/bot/skip", "POST", { key, skip }, "Couldn't change that meeting");
 export const prepareBrief = (event: CalendarEvent) => call<Meeting>("/prepare", "POST", { event }, "Couldn't prepare the brief");

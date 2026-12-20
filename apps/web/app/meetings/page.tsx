@@ -10,6 +10,7 @@ import {
   botGoogleCancel,
   botGoogleFinish,
   botGoogleForget,
+  botGoogleType,
   botGoogleStart,
   botLabel,
   sendBot,
@@ -840,6 +841,7 @@ function BotGoogleSignin() {
         <>
           <p className="muted">Sign in to the bot's Google account below, then press Done. Lumio keeps only the sign-in, encrypted.</p>
           <iframe className="meet-google-screen" src={screen} title="Sign-in browser" allow="clipboard-read; clipboard-write" />
+          <SigninTyper />
           <div className="meet-start-actions">
             <button type="button" className="btn small" disabled={!!busy} onClick={() => void act("finish", botGoogleFinish)}>
               {busy === "finish" ? "Saving…" : "Done"}
@@ -852,6 +854,62 @@ function BotGoogleSignin() {
       ) : null}
       {error ? <p className="error">{error}</p> : null}
     </div>
+  );
+}
+
+/** Capitals and symbols can get lost on the live screen, so text typed here is typed into the sign-in browser exactly
+ * as written. Hidden like a password field; nothing is kept. */
+function SigninTyper() {
+  const [text, setText] = useState("");
+  const [show, setShow] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  async function send(enter: boolean) {
+    setBusy(true);
+    setNote("");
+    try {
+      await botGoogleType(text, enter);
+      setText("");
+      setNote(enter ? "Typed and pressed Enter." : "Typed.");
+    } catch (e: any) {
+      setNote(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <form
+      className="meet-google-type"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void send(true);
+      }}
+    >
+      <span className="muted">
+        Capitals or symbols not coming through? Click the box in the screen above, type here, and Lumio types it there exactly.
+      </span>
+      <span className="meet-start-actions">
+        <input
+          type={show ? "text" : "password"}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder="Text to type into the screen"
+          autoComplete="off"
+          maxLength={500}
+          aria-label="Text to type into the sign-in screen"
+        />
+        <label className="muted">
+          <input type="checkbox" checked={show} onChange={(e) => setShow(e.target.checked)} /> Show
+        </label>
+        <button type="button" className="btn secondary small" disabled={busy || !text} onClick={() => void send(false)}>
+          Type
+        </button>
+        <button type="submit" className="btn secondary small" disabled={busy}>
+          {text ? "Type + Enter" : "Press Enter"}
+        </button>
+      </span>
+      {note ? <span className="muted">{note}</span> : null}
+    </form>
   );
 }
 
