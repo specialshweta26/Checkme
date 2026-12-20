@@ -415,7 +415,10 @@ export function skillFrameUrl(id: string, index: number) {
 export const THEME_KEY = "lumio.theme";
 export function savedTheme(): "dark" | "light" {
   try {
-    return window.localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark";
+    const v = window.localStorage.getItem(THEME_KEY);
+    // "auto" (Theme Studio) follows the system setting.
+    if (v === "auto") return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    return v === "light" ? "light" : "dark";
   } catch {
     return "dark";
   }

@@ -18,8 +18,9 @@ import {
   type InboxAlert,
   type Me,
   type WorkspaceRoster,
-  THEME_KEY,
+  savedTheme,
 } from "../lib";
+import { setThemeMode, syncAppearance, THEME_EVENT } from "../appearance";
 import { AgentsNav } from "./AgentsNav";
 import { AgentRoutinesPanel, PanelContext, type PanelKind } from "./Routines";
 import { AgentAboutPanel } from "./AgentAbout";
@@ -29,7 +30,7 @@ import { BoardIcon } from "./TaskBoard";
 import { AgentAvatar } from "./AgentAvatar";
 import { BellNudges, markNudgesSeen, useNudges, type Nudge } from "./Nudges";
 
-type Nav = "meetings" | "teams" | "billing" | "admin" | "today" | "chat" | "inbox" | "tasks" | "connectors" | "runs" | "memory" | "usage" | "account" | "profile" | "artifacts" | "vault" | "models" | "skills" | "routines" | "workflows" | "apis" | "knowledge" | "quality" | "approvals";
+type Nav = "appearance" | "theme" | "meetings" | "teams" | "billing" | "admin" | "today" | "chat" | "inbox" | "tasks" | "connectors" | "runs" | "memory" | "usage" | "account" | "profile" | "artifacts" | "vault" | "models" | "skills" | "routines" | "workflows" | "apis" | "knowledge" | "quality" | "approvals";
 
 // Everything kept for the user lives under Profile (docs/DESIGN.md "Profile"), not in the sidebar.
 const PROFILE_MENU: [Nav, string, string, (p: { size?: number }) => ReactElement][] = [
@@ -49,7 +50,32 @@ const PROFILE_MENU: [Nav, string, string, (p: { size?: number }) => ReactElement
   ["billing", "/billing", "Plan and billing", IconGauge],
   ["account", "/account", "Your data", IconData],
 ];
-const PROFILE_PAGES: Nav[] = ["teams", "billing", "admin", "profile", "memory", "routines", "workflows", "apis", "knowledge", "quality", "skills", "artifacts", "runs", "vault", "models", "usage", "account"];
+// Appearance (docs/APPEARANCE.md): its own group in the profile menu.
+const APPEARANCE_MENU: [Nav, string, string, (p: { size?: number }) => ReactElement][] = [
+  ["appearance", "/appearance", "Appearance", IconAppearance],
+  ["theme", "/theme-studio", "Theme Studio", IconPalette],
+];
+const PROFILE_PAGES: Nav[] = ["appearance", "theme", "teams", "billing", "admin", "profile", "memory", "routines", "workflows", "apis", "knowledge", "quality", "skills", "artifacts", "runs", "vault", "models", "usage", "account"];
+
+function IconAppearance({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden>
+      <path d="M4 19 9.5 5h1L16 19M6.2 14h7.6" />
+      <path d="M17 11.5h3.5M18.75 9.75v3.5" />
+    </svg>
+  );
+}
+
+function IconPalette({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden>
+      <path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.2 0 1.8-.8 1.8-1.7 0-1.3-1.1-1.6-1.1-2.7 0-1 .8-1.6 1.8-1.6h2c2.2 0 4-1.6 4-4 0-3.9-3.8-7-8.5-7Z" />
+      <circle cx="7.8" cy="11" r="1" fill="currentColor" stroke="none" />
+      <circle cx="10.5" cy="7.5" r="1" fill="currentColor" stroke="none" />
+      <circle cx="14.8" cy="7.8" r="1" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
 
 function IconSidebar() {
   return (
@@ -378,8 +404,22 @@ export function AppShell({
   }, []);
 
   useEffect(() => {
-    const saved = window.localStorage.getItem(THEME_KEY);
-    if (saved === "light" || saved === "dark") setTheme(saved);
+    // The mode lives in "lumio.theme" (light, dark or auto); Theme Studio and other tabs change it too.
+    const read = () => setTheme(savedTheme());
+    read();
+    void syncAppearance();
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+    const onStorage = (e: StorageEvent) => {
+      if (!e.key || e.key === "lumio.theme") read();
+    };
+    window.addEventListener(THEME_EVENT, read);
+    window.addEventListener("storage", onStorage);
+    media?.addEventListener?.("change", read);
+    return () => {
+      window.removeEventListener(THEME_EVENT, read);
+      window.removeEventListener("storage", onStorage);
+      media?.removeEventListener?.("change", read);
+    };
   }, []);
 
   useEffect(() => {
@@ -388,11 +428,7 @@ export function AppShell({
   }, [theme]);
 
   function toggleTheme() {
-    setTheme((current) => {
-      const next = current === "dark" ? "light" : "dark";
-      window.localStorage.setItem(THEME_KEY, next);
-      return next;
-    });
+    setThemeMode(theme === "dark" ? "light" : "dark");
   }
 
   useEffect(() => {
@@ -480,7 +516,7 @@ export function AppShell({
   }
 
   const rows = conversations || own;
-  const titles: Record<Nav, string> = { meetings: "Meetings", teams: "Teams", billing: "Plan and billing", admin: "Admin console", today: "Today", chat: "Chat", inbox: "Inbox", tasks: "Tasks", connectors: "Connectors", runs: "Saved runs", memory: "What I know", usage: "Usage", account: "Your data", profile: "Profile", artifacts: "Artifacts", vault: "Vault", models: "Models and keys", skills: "Skills", routines: "Routines", workflows: "Workflows", apis: "API connections", knowledge: "Memory and knowledge", quality: "Quality", approvals: "Approvals" };
+  const titles: Record<Nav, string> = { appearance: "Appearance", theme: "Theme Studio", meetings: "Meetings", teams: "Teams", billing: "Plan and billing", admin: "Admin console", today: "Today", chat: "Chat", inbox: "Inbox", tasks: "Tasks", connectors: "Connectors", runs: "Saved runs", memory: "What I know", usage: "Usage", account: "Your data", profile: "Profile", artifacts: "Artifacts", vault: "Vault", models: "Models and keys", skills: "Skills", routines: "Routines", workflows: "Workflows", apis: "API connections", knowledge: "Memory and knowledge", quality: "Quality", approvals: "Approvals" };
   const agentId = activeAgentId || scope.agent || null;
   const groupId = activeGroupId || scope.group || null;
 
@@ -698,6 +734,12 @@ export function AppShell({
                 ))}
                 <div className="pm-label">Account</div>
                 {PROFILE_MENU.slice(8).map(([nav, href, label, Icon]) => (
+                  <a key={href} role="menuitem" className={`pm-item${current === nav ? " on" : ""}`} href={href} onClick={(e) => { e.preventDefault(); visit(href); }}>
+                    <Icon size={16} /> {label}
+                  </a>
+                ))}
+                <div className="pm-label">Appearance</div>
+                {APPEARANCE_MENU.map(([nav, href, label, Icon]) => (
                   <a key={href} role="menuitem" className={`pm-item${current === nav ? " on" : ""}`} href={href} onClick={(e) => { e.preventDefault(); visit(href); }}>
                     <Icon size={16} /> {label}
                   </a>

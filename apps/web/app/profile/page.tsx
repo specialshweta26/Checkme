@@ -181,6 +181,12 @@ export default function ProfilePage() {
           />
         </div>
 
+        <h2 className="profile-section">Appearance</h2>
+        <div className="profile-grid compact">
+          <Card href="/appearance" tone="neutral" icon={<IconQuality size={18} />} title="Appearance" body="Text size, corners and borders." />
+          <Card href="/theme-studio" tone="neutral" icon={<IconArtifact size={18} />} title="Theme Studio" body="Colours, fonts and background, or a preset theme." />
+        </div>
+
         <h2 className="profile-section">Account</h2>
         <div className="profile-grid compact">
           <Card
