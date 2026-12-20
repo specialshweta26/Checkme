@@ -275,3 +275,10 @@ async def test_ended_meetings_drop_and_ones_under_way_stay(monkeypatch):
     monkeypatch.setattr(service, "_composio_calendars", no_composio)
     events, _, _ = await service.upcoming(None, SimpleNamespace(id="u"))
     assert [e["event_id"] for e in events] == ["b", "c"]
+
+
+def test_gmail_connectors_meeting_link_is_the_join_url():
+    from app.meetings import service
+
+    e = service.normalize_event({"summary": "Sync", "start": "2026-12-20T09:00:00Z", "meeting_link": "https://meet.google.com/abc-defg-hij"})
+    assert e["join_url"] == "https://meet.google.com/abc-defg-hij"
