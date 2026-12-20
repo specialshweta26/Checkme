@@ -73,10 +73,27 @@ async def _remember_skip(db: AsyncSession, user: User, key: str, skip: bool = Tr
         u.meeting_prefs = autojoin.with_skip(u, key, skip)
 
 
+def _signin_open(signin: dict) -> bool:
+    """A sign-in browser lives SIGNIN_SECONDS; after that its sandbox is gone and the sign-in must start again."""
+    from datetime import datetime, timezone
+
+    from app.meetings import bot
+
+    if not signin.get("handle"):
+        return False
+    try:
+        at = datetime.fromisoformat(str(signin.get("at")))
+    except ValueError:
+        return True
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - at).total_seconds() < bot.SIGNIN_SECONDS - 30
+
+
 def _google(user: User) -> dict:
     p = dict(user.meeting_prefs or {})
-    signin = p.get("bot_signin") or {}
-    return {"signed_in": bool(p.get("bot_google")), "at": p.get("bot_google_at"), "signing_in": bool(signin.get("handle"))}
+    return {"signed_in": bool(p.get("bot_google")), "at": p.get("bot_google_at"),
+            "signing_in": _signin_open(p.get("bot_signin") or {})}  # fmt: skip
 
 
 class IngestIn(BaseModel):
@@ -217,9 +234,14 @@ async def bot_google_finish(db: AsyncSession = Depends(get_db), user: User = Dep
 
     p = bot.provider()
     u = await db.get(User, user.id)
-    handle = ((u.meeting_prefs or {}).get("bot_signin") or {}).get("handle")
+    signin = (u.meeting_prefs or {}).get("bot_signin") or {}
+    handle = signin.get("handle")
     if p is None or not handle:
         raise HTTPException(409, "Start the sign-in first.")
+    if not _signin_open(signin):
+        u.meeting_prefs = {k: v for k, v in (u.meeting_prefs or {}).items() if k != "bot_signin"}
+        await db.commit()
+        raise HTTPException(409, "The sign-in browser closes after 30 minutes. Start the sign-in again and press Done when signed in.")
     try:
         state = json.loads(await p.signin_read(handle) or "{}")
     except Exception as exc:  # noqa: BLE001
@@ -248,7 +270,8 @@ async def bot_google_type(body: TypeIn, db: AsyncSession = Depends(get_db), user
 
     p = bot.provider()
     u = await db.get(User, user.id)
-    handle = ((u.meeting_prefs or {}).get("bot_signin") or {}).get("handle")
+    signin = (u.meeting_prefs or {}).get("bot_signin") or {}
+    handle = signin.get("handle") if _signin_open(signin) else ""
     if p is None or not handle or not hasattr(p, "signin_type"):
         raise HTTPException(409, "Start the sign-in first.")
     if not body.text and not body.enter:
