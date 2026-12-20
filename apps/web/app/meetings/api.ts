@@ -66,6 +66,8 @@ export function botLabel(b: Bot | null | undefined): string {
       return "Bot stopped";
     case "failed":
       return "Bot couldn't join";
+    case "needs_signin":
+      return "Bot needs a new Google sign-in";
     default:
       return "";
   }
@@ -108,7 +110,14 @@ export const getMeeting = (id: string) => call<Meeting>(`/${encodeURIComponent(i
 export const upcomingMeetings = () =>
   call<{ events: CalendarEvent[]; calendar_connected: boolean; sources?: CalendarSource[]; auto_join?: boolean }>("/upcoming");
 export const setAutoJoin = (on: boolean) => call<{ on: boolean }>("/bot/auto", "PUT", { on }, "Couldn't change auto-join");
-export type BotGoogle = { signed_in: boolean; at?: string | null; signing_in: boolean; control_url?: string };
+export type BotGoogle = {
+  signed_in: boolean;
+  at?: string | null;
+  signing_in: boolean;
+  control_url?: string;
+  account?: string;
+  needs_signin?: boolean;
+};
 export const botGoogle = () => call<BotGoogle>("/bot/google");
 export const botGoogleStart = () => call<BotGoogle>("/bot/google/start", "POST", undefined, "Couldn't open the sign-in browser");
 export const botGoogleFinish = () => call<BotGoogle>("/bot/google/finish", "POST", undefined, "Couldn't save the sign-in");

@@ -41,3 +41,11 @@ def test_mail_query_uses_topic_and_people():
     q = service.mail_query({"title": "Acme pricing", "organizer": "me@x.com", "attendees": ["me@x.com", "Asha <asha@acme.com>"]})
     assert q == "(acme OR pricing) (from:asha@acme.com OR to:asha@acme.com) newer_than:90d"
     assert service.mail_query({"title": "sync"}) == ""
+
+
+def test_account_of_reads_google_list_accounts():
+    from app.meetings.meetbot import account_of
+
+    body = '["gaia.l.a.r",[["gaia.l.a",1,"Note Taker","notetaker.bot@example.com","https://lh3/x",1,1,0]]]'
+    assert account_of(body) == "notetaker.bot@example.com"
+    assert account_of('["gaia.l.a.r",[]]') == ""

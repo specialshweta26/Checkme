@@ -90,16 +90,57 @@ def _signin_open(signin: dict) -> bool:
     return (datetime.now(timezone.utc) - at).total_seconds() < bot.SIGNIN_SECONDS - 30
 
 
+FAILED = ("failed", "needs_signin")  # a bot that didn't make it in: the upcoming list says so and offers a retry
+
+
 def _google(user: User) -> dict:
     p = dict(user.meeting_prefs or {})
     return {"signed_in": bool(p.get("bot_google")), "at": p.get("bot_google_at"),
+            "account": str(p.get("bot_google_account") or ""), "needs_signin": bool(p.get("bot_google") and p.get("bot_google_out")),
             "signing_in": _signin_open(p.get("bot_signin") or {})}  # fmt: skip
+
+
+async def _save_fresh_google(db: AsyncSession, user_id, state: dict) -> None:
+    """A bot sent back the bot account's rotated sign-in cookies: keep them (encrypted), so the sign-in lasts."""
+    import json
+
+    from app.meetings import bot, meetbot
+    from app.security import encrypt
+
+    state = meetbot.google_cookies(state)
+    raw = json.dumps(state)
+    if not meetbot.signed_in(state) or len(raw) > 200_000:
+        return
+    u = await db.get(User, user_id)
+    if u is None or not (u.meeting_prefs or {}).get("bot_google"):
+        return  # the user removed the sign-in meanwhile
+    prefs = {k: v for k, v in (u.meeting_prefs or {}).items() if k != "bot_google_out"}
+    u.meeting_prefs = {**prefs, "bot_google": encrypt(raw), "bot_google_fresh_at": bot.now_iso()}
+
+
+async def _signed_out(db: AsyncSession, user_id, meeting_id) -> None:
+    """Google signed the bot out: the page asks for a new sign-in, and the user gets a nudge (once a day)."""
+    from datetime import datetime, timezone
+
+    from app.meetings import bot
+    from app.nudges import service as nudges
+
+    u = await db.get(User, user_id)
+    if u is None:
+        return
+    u.meeting_prefs = {**(u.meeting_prefs or {}), "bot_google_out": bot.now_iso()}
+    day = datetime.now(timezone.utc).date().isoformat()
+    await nudges.add(db, user_id, kind="task", key=f"meeting-bot-signin:{day}",
+                     title="Lumio's meeting bot needs a new Google sign-in",
+                     body="Google signed the bot's account out, so it can't join Meet calls. Sign it in again on the Meetings page.",
+                     href="/meetings", action="Sign in", source={"meeting_id": str(meeting_id)})  # fmt: skip
 
 
 class IngestIn(BaseModel):
     status: str = Field(default="", max_length=30)
     note: str = Field(default="", max_length=300)
     lines: list[dict] = Field(default_factory=list, max_length=50)
+    google_state: dict | None = None  # the bot account's refreshed cookies (Meet bots signed in to Google)
 
 
 async def _own(db: AsyncSession, user: User, meeting_id: str, lock: bool = False) -> Meeting:
@@ -156,7 +197,7 @@ async def upcoming(db: AsyncSession = Depends(get_db), user: User = Depends(curr
     with_bot = (
         await db.execute(
             select(Meeting)
-            .where(Meeting.user_id == user.id, Meeting.bot["state"].astext.in_(("scheduled", *bot.LIVE, "failed")),
+            .where(Meeting.user_id == user.id, Meeting.bot["state"].astext.in_(("scheduled", *bot.LIVE, *FAILED)),
                    Meeting.created_at >= since)
             .order_by(Meeting.created_at)
         )
@@ -164,7 +205,7 @@ async def upcoming(db: AsyncSession = Depends(get_db), user: User = Depends(curr
     bots: dict[str, Meeting] = {}
     for m in with_bot:
         for k in {str((m.bot or {}).get("event_key") or ""), autojoin.event_key(m.event) if (m.event or {}).get("event_id") else ""} - {""}:
-            if (m.bot or {}).get("state") == "failed" and (bots.get(k) is not None and (bots[k].bot or {}).get("state") != "failed"):
+            if (m.bot or {}).get("state") in FAILED and bots.get(k) is not None and (bots[k].bot or {}).get("state") not in FAILED:
                 continue  # a scheduled or live bot wins over an older failure
             bots[k] = m
     me = await db.get(User, user.id) or user
@@ -258,12 +299,14 @@ async def bot_google_finish(db: AsyncSession = Depends(get_db), user: User = Dep
     except Exception as exc:  # noqa: BLE001
         log.warning("bot google sign-in read failed: %s", type(exc).__name__)
         raise HTTPException(502, "Couldn't read the sign-in. Try again, or start over.")
+    account = str(state.get("account") or "")[:200]
     state = meetbot.google_cookies(state)
     if not meetbot.signed_in(state):
         raise HTTPException(409, "The bot's browser isn't signed in to Google yet. Finish signing in, then press Done.")
     await p.stop(handle)
-    prefs = {k: v for k, v in (u.meeting_prefs or {}).items() if k != "bot_signin"}
-    u.meeting_prefs = {**prefs, "bot_google": encrypt(json.dumps(state)), "bot_google_at": bot.now_iso()}
+    prefs = {k: v for k, v in (u.meeting_prefs or {}).items() if k not in ("bot_signin", "bot_google_out")}
+    u.meeting_prefs = {**prefs, "bot_google": encrypt(json.dumps(state)), "bot_google_at": bot.now_iso(),
+                       "bot_google_account": account}  # fmt: skip
     await db.commit()
     return _google(u)
 
@@ -315,7 +358,8 @@ async def bot_google_cancel(db: AsyncSession = Depends(get_db), user: User = Dep
 async def bot_google_forget(db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
     """Forget the bot's Google sign-in."""
     u = await db.get(User, user.id)
-    u.meeting_prefs = {k: v for k, v in (u.meeting_prefs or {}).items() if k not in ("bot_google", "bot_google_at")}
+    drop = ("bot_google", "bot_google_at", "bot_google_account", "bot_google_out", "bot_google_fresh_at")
+    u.meeting_prefs = {k: v for k, v in (u.meeting_prefs or {}).items() if k not in drop}
     await db.commit()
     return _google(u)
 
@@ -545,6 +589,10 @@ async def bot_ingest(body: IngestIn, db: AsyncSession = Depends(get_db), authori
             m.seconds = max(float(m.seconds or 0), max(a["at"] for a in added))
     after = await bot.keep_alive(bot.advance(before, body.status, body.note))
     m.bot = after
+    if body.google_state and before.get("platform") == "meet":
+        await _save_fresh_google(db, m.user_id, body.google_state)
+    if after.get("state") == "needs_signin" and before.get("state") != "needs_signin":
+        await _signed_out(db, m.user_id, m.id)
     if m.status == "planned" and after.get("state") in bot.LIVE:
         m.status = "recording"
     await db.commit()
