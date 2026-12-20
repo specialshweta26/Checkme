@@ -3,7 +3,13 @@ never imports Playwright. It joins a Google Meet, Zoom, Microsoft Teams or Webex
 (headed) Chromium, keeps its microphone and camera off, turns on the call's own captions, and posts each finished
 caption line to Lumio, which adds it to the meeting's transcript.
 
-Environment: JOIN_URL, PLATFORM (meet | zoom | teams | webex), BOT_NAME, INGEST_URL, TOKEN, MAX_SECONDS, ADMIT_WAIT_S.
+Environment: JOIN_URL, PLATFORM (meet | zoom | teams | webex), BOT_NAME, INGEST_URL, TOKEN, MAX_SECONDS, ADMIT_WAIT_S,
+and GOOGLE_STATE: a saved sign-in of the bot's own Google account (Playwright storage state), because meetings made by
+personal Google accounts admit only signed-in users.
+
+Two more modes set up that sign-in: ``meetbot.py signin`` opens a plain Chromium (not driven by Playwright, so Google
+lets you sign in) on a profile for the user to sign in to on the live screen, and ``meetbot.py export OUT`` writes that
+profile's Google cookies to OUT.
 
 Selectors change when the platforms ship new UIs, so each platform's steps are data in ``FLOWS`` and every step is
 "try these in order". The bot reports what it is doing (joining, waiting to be let in, in the call, ended, failed with
@@ -15,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.request
@@ -203,6 +210,8 @@ class Bot:
         self.max_s = float(env.get("MAX_SECONDS", "7200"))
         self.admit_s = float(env.get("ADMIT_WAIT_S", "600"))
         self.flow = FLOWS[self.platform]
+        state = env.get("GOOGLE_STATE", "")
+        self.google_state = state if state and os.path.exists(state) and self.platform == "meet" else ""
         self.tracker = CaptionTracker()
         self.stop = False
         self.state = ""
@@ -288,7 +297,8 @@ class Bot:
                 "--no-first-run", "--no-default-browser-check", "--disable-notifications", "--start-maximized",
                 "--autoplay-policy=no-user-gesture-required", "--deny-permission-prompts",
             ])  # fmt: skip
-            ctx = browser.new_context(viewport={"width": 1280, "height": 860}, permissions=[], locale="en-US")
+            ctx = browser.new_context(viewport={"width": 1280, "height": 860}, permissions=[], locale="en-US",
+                                      storage_state=self.google_state or None)  # signed in to the bot's Google account
             page = ctx.new_page()
             url = zoom_web_url(self.url) if self.platform == "zoom" else self.url
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
@@ -311,7 +321,8 @@ class Bot:
 
     def _join(self, page, started: float) -> None:
         deadline = time.monotonic() + 90
-        named = joined = False
+        named = bool(self.google_state)  # signed in: Meet shows the account's own name, with no name box
+        joined = False
         while time.monotonic() < deadline and not self.stop:
             refused = self._says(page, self.flow["refused"])
             if refused:
@@ -327,7 +338,12 @@ class Bot:
                 break
             time.sleep(1.5)
         if not joined:
-            self.report("failed", "couldn't find the join button (the page may need a sign-in or has changed)")
+            if "accounts.google.com" in (page.url or ""):
+                self.report("failed", "the bot's Google sign-in has expired: sign it in again on the Meetings page")
+            elif self.platform == "meet" and not self.google_state:
+                self.report("failed", "Meet wants a signed-in guest: sign in the bot's Google account on the Meetings page")
+            else:
+                self.report("failed", "couldn't find the join button (the page may need a sign-in or has changed)")
             return
         self.report("waiting_admission")
         admit_by = time.monotonic() + self.admit_s
@@ -379,8 +395,59 @@ class Bot:
         self._click_any(page, self.flow["in_call"], 1000)  # leave politely
 
 
+# --- the bot's Google sign-in ------------------------------------------------------------------------------------------
+
+PROFILE = "/home/user/meetbot/google-profile"
+SIGNIN_URL = "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmeet.google.com%2F"
+
+
+def google_cookies(state: dict) -> dict:
+    """Only the Google sign-in cookies of a storage state."""
+    keep = [c for c in state.get("cookies") or [] if re.search(r"(^|\.)google\.com$", str(c.get("domain") or "").lstrip("."))]
+    return {"cookies": keep, "origins": []}
+
+
+def signed_in(state: dict) -> bool:
+    return any(c.get("name") in ("SID", "__Secure-1PSID", "__Secure-3PSID") for c in state.get("cookies") or [])
+
+
+def _chromium() -> str:
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as pw:
+        return pw.chromium.executable_path
+
+
+def signin() -> None:  # pragma: no cover - runs in the sandbox
+    """A plain Chromium window at Google's sign-in, on the bot's own profile. Google refuses sign-in from browsers
+    driven by automation, so Playwright only reads the profile afterwards (``export``)."""
+    os.makedirs(PROFILE, exist_ok=True)
+    subprocess.Popen([_chromium(), f"--user-data-dir={PROFILE}", "--password-store=basic", "--no-first-run",
+                      "--no-default-browser-check", "--disable-notifications", "--start-maximized", SIGNIN_URL],
+                     env=dict(os.environ), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # fmt: skip
+
+
+def export(out: str) -> None:  # pragma: no cover - runs in the sandbox
+    from playwright.sync_api import sync_playwright
+
+    subprocess.run(["pkill", "-f", f"--user-data-dir={PROFILE}"], check=False)
+    time.sleep(2)  # let Chromium write its cookies to disk
+    with sync_playwright() as pw:
+        ctx = pw.chromium.launch_persistent_context(PROFILE, headless=False, args=["--password-store=basic", "--no-first-run"])
+        state = ctx.storage_state()
+        ctx.close()
+    with open(out, "w") as fh:
+        json.dump(google_cookies(state), fh)
+
+
 if __name__ == "__main__":  # pragma: no cover - runs in the sandbox
     os.environ.setdefault("DISPLAY", ":0")
+    if len(sys.argv) > 1 and sys.argv[1] == "signin":
+        signin()
+        sys.exit(0)
+    if len(sys.argv) > 2 and sys.argv[1] == "export":
+        export(sys.argv[2])
+        sys.exit(0)
     bot = Bot(dict(os.environ))
     try:
         bot.run()

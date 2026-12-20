@@ -146,3 +146,25 @@ def test_start_errors_are_specific_and_hide_keys(monkeypatch):
     assert bot.start_error(bot.BotError("bad link")) == "bad link"
     msg = bot.start_error(RuntimeError("timeout 8100 exceeds max 3600 for key e2b_secretsecretsecret123"))
     assert "8100" in msg and "secret" not in msg
+
+
+def test_only_google_sign_in_cookies_are_kept():
+    from app.meetings import meetbot
+
+    state = {"cookies": [{"name": "SID", "domain": ".google.com"}, {"name": "x", "domain": "accounts.google.com"},
+                         {"name": "ad", "domain": ".doubleclick.net"}, {"name": "y", "domain": "evilgoogle.com"}],
+             "origins": [{"origin": "https://meet.google.com"}]}  # fmt: skip
+    kept = meetbot.google_cookies(state)
+    assert [c["name"] for c in kept["cookies"]] == ["SID", "x"] and kept["origins"] == []
+    assert meetbot.signed_in(kept) and not meetbot.signed_in({"cookies": [{"name": "NID"}]})
+
+
+def test_signed_in_bot_skips_the_name_box_only_on_meet(tmp_path):
+    from app.meetings import meetbot
+
+    state = tmp_path / "s.json"
+    state.write_text("{}")
+    env = {"JOIN_URL": "https://meet.google.com/abc-defg-hij", "INGEST_URL": "http://x", "TOKEN": "t", "GOOGLE_STATE": str(state)}
+    assert meetbot.Bot(env).google_state == str(state)
+    assert meetbot.Bot({**env, "PLATFORM": "zoom"}).google_state == ""
+    assert meetbot.Bot({**env, "GOOGLE_STATE": str(tmp_path / "missing.json")}).google_state == ""

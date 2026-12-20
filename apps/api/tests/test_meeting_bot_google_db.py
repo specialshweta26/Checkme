@@ -1,0 +1,81 @@
+"""The bot's own Google sign-in against a real Postgres, with a fake runner: start, Done before signing in, Done after,
+the saved sign-in reaching a Meet bot (and not a Zoom one), cancel and forget.
+
+Skipped unless CHECKME_TEST_DATABASE_URL is set (see tests/test_user_memory_db.py).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+
+import pytest
+
+from tests.test_meeting_bot_db import FakeRunner, _client
+from tests.test_user_memory_db import _user_with_agents, factory  # noqa: F401
+
+URL = os.environ.get("CHECKME_TEST_DATABASE_URL", "")
+pytestmark = pytest.mark.skipif(not URL, reason="CHECKME_TEST_DATABASE_URL not set")
+
+
+class SigninRunner(FakeRunner):
+    def __init__(self):
+        super().__init__()
+        self.state = {"cookies": [{"name": "NID", "domain": ".google.com"}]}
+
+    async def signin_start(self, stream_key):
+        return {"handle": "sbx-signin", "control_url": f"https://6080-sbx.e2b.app/vnc.html?password={stream_key}"}
+
+    async def signin_read(self, handle):
+        return json.dumps(self.state)
+
+
+@pytest.fixture
+def runner(monkeypatch, factory):  # noqa: F811
+    from app import db as app_db
+    from app.meetings import bot
+
+    fake = SigninRunner()
+    bot.use_provider(fake)
+    monkeypatch.setattr(app_db, "SessionLocal", factory)
+    yield fake
+    bot.use_provider(None)
+
+
+async def test_sign_in_is_saved_and_reaches_meet_bots(factory, runner, monkeypatch):  # noqa: F811
+    user, _ = await _user_with_agents(factory)
+    async with _client(factory, user, monkeypatch) as c:
+        assert (await c.post("/api/meetings/bot/google/finish")).status_code == 409  # not started
+        r = (await c.post("/api/meetings/bot/google/start")).json()
+        assert r["control_url"].startswith("https://6080-") and r["signing_in"]
+
+        r = await c.post("/api/meetings/bot/google/finish")
+        assert r.status_code == 409 and "isn't signed in" in r.json()["detail"]  # no SID cookie yet
+
+        runner.state = {"cookies": [{"name": "SID", "domain": ".google.com", "value": "v"},
+                                    {"name": "ad", "domain": ".doubleclick.net"}]}  # fmt: skip
+        r = (await c.post("/api/meetings/bot/google/finish")).json()
+        assert r == {"signed_in": True, "at": r["at"], "signing_in": False}
+        assert "sbx-signin" in runner.stopped
+        assert (await c.get("/api/meetings/bot/google")).json()["signed_in"]
+
+        await c.post("/api/meetings/bot", json={"join_url": "https://meet.google.com/abc-defg-hij"})
+        await c.post("/api/meetings/bot", json={"join_url": "https://zoom.us/j/81234567890"})
+        for _ in range(50):
+            if len(runner.started) == 2:
+                break
+            await asyncio.sleep(0.05)
+        meet, zoom = sorted(runner.started, key=lambda s: s.platform)
+        assert json.loads(meet.google_state)["cookies"] == [{"name": "SID", "domain": ".google.com", "value": "v"}]
+        assert zoom.google_state == ""
+
+        assert not (await c.delete("/api/meetings/bot/google")).json()["signed_in"]
+
+
+async def test_cancel_removes_the_sign_in_sandbox(factory, runner, monkeypatch):  # noqa: F811
+    user, _ = await _user_with_agents(factory)
+    async with _client(factory, user, monkeypatch) as c:
+        await c.post("/api/meetings/bot/google/start")
+        r = (await c.post("/api/meetings/bot/google/cancel")).json()
+        assert not r["signing_in"] and "sbx-signin" in runner.stopped

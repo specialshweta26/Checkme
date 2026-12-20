@@ -73,6 +73,12 @@ async def _remember_skip(db: AsyncSession, user: User, key: str, skip: bool = Tr
         u.meeting_prefs = autojoin.with_skip(u, key, skip)
 
 
+def _google(user: User) -> dict:
+    p = dict(user.meeting_prefs or {})
+    signin = p.get("bot_signin") or {}
+    return {"signed_in": bool(p.get("bot_google")), "at": p.get("bot_google_at"), "signing_in": bool(signin.get("handle"))}
+
+
 class IngestIn(BaseModel):
     status: str = Field(default="", max_length=30)
     note: str = Field(default="", max_length=300)
@@ -166,6 +172,90 @@ async def auto_join_set(body: AutoJoinIn, db: AsyncSession = Depends(get_db), us
         raise HTTPException(400, str(exc))
     await db.commit()
     return {"on": autojoin.is_on(u)}
+
+
+@router.get("/bot/google")
+async def bot_google(db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    """Whether the bot has its own Google sign-in (Meet admits only signed-in guests to personal accounts' meetings)."""
+    return _google(await db.get(User, user.id) or user)
+
+
+@router.post("/bot/google/start")
+async def bot_google_start(db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    """Open a browser at Google's sign-in in a short-lived sandbox; the page shows its screen for the user to sign in."""
+    import secrets
+
+    from app.meetings import bot
+
+    p = bot.provider()
+    if p is None or not hasattr(p, "signin_start"):
+        raise HTTPException(503, "Meeting bots aren't set up on this server.")
+    await _cap(db, user)
+    if await rate_limited(f"meet-bot-signin:{user.id}", 3):
+        raise HTTPException(429, "Wait a minute before trying again.")
+    u = await db.get(User, user.id)
+    old = (u.meeting_prefs or {}).get("bot_signin") or {}
+    if old.get("handle"):
+        await p.stop(old["handle"])
+    try:
+        out = await p.signin_start(secrets.token_urlsafe(18))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bot google sign-in start failed: %s", type(exc).__name__)
+        raise HTTPException(502, bot.start_error(exc))
+    u.meeting_prefs = {**(u.meeting_prefs or {}), "bot_signin": {"handle": out["handle"], "at": bot.now_iso()}}
+    await db.commit()
+    return {"control_url": out.get("control_url", ""), **_google(u)}
+
+
+@router.post("/bot/google/finish")
+async def bot_google_finish(db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    """Read the Google sign-in out of the sign-in browser, save it encrypted, and remove the sandbox."""
+    import json
+
+    from app.meetings import bot, meetbot
+    from app.security import encrypt
+
+    p = bot.provider()
+    u = await db.get(User, user.id)
+    handle = ((u.meeting_prefs or {}).get("bot_signin") or {}).get("handle")
+    if p is None or not handle:
+        raise HTTPException(409, "Start the sign-in first.")
+    try:
+        state = json.loads(await p.signin_read(handle) or "{}")
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bot google sign-in read failed: %s", type(exc).__name__)
+        raise HTTPException(502, "Couldn't read the sign-in. Try again, or start over.")
+    state = meetbot.google_cookies(state)
+    if not meetbot.signed_in(state):
+        raise HTTPException(409, "The bot's browser isn't signed in to Google yet. Finish signing in, then press Done.")
+    await p.stop(handle)
+    prefs = {k: v for k, v in (u.meeting_prefs or {}).items() if k != "bot_signin"}
+    u.meeting_prefs = {**prefs, "bot_google": encrypt(json.dumps(state)), "bot_google_at": bot.now_iso()}
+    await db.commit()
+    return _google(u)
+
+
+@router.post("/bot/google/cancel")
+async def bot_google_cancel(db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    from app.meetings import bot
+
+    u = await db.get(User, user.id)
+    handle = ((u.meeting_prefs or {}).get("bot_signin") or {}).get("handle")
+    p = bot.provider()
+    if handle and p is not None:
+        await p.stop(handle)
+    u.meeting_prefs = {k: v for k, v in (u.meeting_prefs or {}).items() if k != "bot_signin"}
+    await db.commit()
+    return _google(u)
+
+
+@router.delete("/bot/google")
+async def bot_google_forget(db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    """Forget the bot's Google sign-in."""
+    u = await db.get(User, user.id)
+    u.meeting_prefs = {k: v for k, v in (u.meeting_prefs or {}).items() if k not in ("bot_google", "bot_google_at")}
+    await db.commit()
+    return _google(u)
 
 
 @router.post("/bot/skip")

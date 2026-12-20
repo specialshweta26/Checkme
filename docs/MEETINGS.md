@@ -85,11 +85,22 @@ The user chose a self-hosted bot that runs in E2B, December 2026. Code: `app/mee
   waiting_admission ("admit Lumio notetaker"), in_call, then ended, failed (with the reason) or stopped. Cancelling a
   scheduled bot turns it back into a plain prepared meeting.
 - **Per platform** (each platform's steps are data in `meetbot.FLOWS`, so a UI change is a selector edit):
-  - Google Meet: "Ask to join", and the host admits the bot. Workspace meetings that block outside guests refuse it.
+  - Google Meet: "Ask to join", and the host admits the bot. Meetings made by personal Google accounts admit only
+    signed-in guests, so the bot needs its own Google account (below). Workspace meetings that block outside guests
+    refuse it either way.
   - Zoom: opens the web client (`app.zoom.us/wc/join/…`). Captions work only when the host has turned captions on.
   - Teams: "Continue on this browser", then the lobby, then live captions from the More menu.
   - Webex: "Join from this browser" as a guest. Captions need the host's captions or Webex Assistant on.
   - If the bot can't turn captions on itself, it says so on the meeting page.
+- **The bot's Google account** (for Meet):
+  - In "Send a bot to a call", **Sign in the bot's Google account** starts a short-lived sandbox with a plain
+    Chromium at Google's sign-in (`meetbot.py signin`; not driven by Playwright, because Google refuses sign-in from
+    automated browsers). The page shows its live screen, and the user signs in to an account made for the bot.
+  - **Done** (`POST /api/meetings/bot/google/finish`) reads the profile's cookies (`meetbot.py export`), keeps only the
+    google.com ones, checks they hold a sign-in (`SID`), saves them encrypted in `users.meeting_prefs.bot_google`,
+    and kills the sandbox. **Cancel** kills it; the sandbox dies after 30 minutes anyway.
+  - A Meet bot then starts signed in (`GOOGLE_STATE`), so Meet shows the account's own name and no name box. If the
+    sign-in has expired, the bot says to sign it in again.
 - **Limits:**
   - A call with no captions gives no transcript, because the bot doesn't record audio.
   - Meet's sign-in-only meetings can't be joined by a guest.

@@ -177,6 +177,7 @@ class BotSpec:
     ingest_url: str
     token: str
     max_minutes: int
+    google_state: str = ""  # the bot's own Google sign-in (JSON storage state), for Meet
 
 
 class BotProvider(Protocol):
@@ -213,6 +214,17 @@ def keepalive_due(bot: dict, now: datetime | None = None) -> int:
         return 0
     left = max_minutes() * 60 + 15 * 60 - (now - start).total_seconds()
     return int(min(left, sandbox_seconds(max_minutes()))) if left > 60 else 0
+
+
+SIGNIN_SECONDS = 1800  # the sign-in sandbox dies after half an hour even if nobody finishes
+
+
+def google_state(user: Any) -> str:
+    """The bot's saved Google sign-in for this user (decrypted JSON), or ""."""
+    from app.security import decrypt
+
+    enc = (getattr(user, "meeting_prefs", None) or {}).get("bot_google")
+    return (decrypt(enc) or "") if enc else ""
 
 
 INSTALL = (
@@ -253,7 +265,11 @@ class E2BBotRunner:
             if int(getattr(res, "exit_code", 0) or 0) != 0:
                 raise BotError("The bot's browser didn't install.")
             sbx.files.write(f"{REMOTE_DIR}/meetbot.py", SCRIPT.read_text())
-            env = {
+            extra = {}
+            if spec.google_state:
+                sbx.files.write(f"{REMOTE_DIR}/google-state.json", spec.google_state)
+                extra["GOOGLE_STATE"] = f"{REMOTE_DIR}/google-state.json"
+            env = {**extra, 
                 "DISPLAY": e2b_box.DISPLAY, "JOIN_URL": spec.join_url, "PLATFORM": spec.platform, "BOT_NAME": spec.name,
                 "INGEST_URL": spec.ingest_url, "TOKEN": spec.token, "MAX_SECONDS": str(spec.max_minutes * 60),
                 "ADMIT_WAIT_S": str(get_settings().meeting_bot_admit_wait_s),
@@ -291,6 +307,52 @@ class E2BBotRunner:
     async def keepalive(self, handle: str, seconds: int) -> None:
         if handle and seconds > 0:
             await asyncio.to_thread(self._extend, handle, seconds)
+
+    # The bot's Google sign-in: a short-lived sandbox with a plain Chromium at Google's sign-in, shown to the user on
+    # its live screen; afterwards its Google cookies are read out and the sandbox is killed.
+
+    def _signin_start(self, stream_key: str) -> dict:
+        from app.connectors import e2b_box
+
+        sdk = e2b_box._sdk()
+        s = get_settings()
+        kwargs: dict[str, Any] = {
+            "resolution": e2b_box.RESOLUTION, "timeout": SIGNIN_SECONDS, "api_key": e2b_box._api_key(),
+            "metadata": {"app": "checkme", "checkme_bot_signin": "1"},
+            "network": {"allow_public_traffic": True},  # the user's browser shows its screen directly
+        }  # fmt: skip
+        if (s.e2b_template or "").strip():
+            kwargs["template"] = s.e2b_template.strip()
+        sbx = sdk.Sandbox.create(**kwargs)
+        try:
+            e2b_box._ensure_desktop(sbx)
+            res = sbx.commands.run(INSTALL, timeout=600)
+            if int(getattr(res, "exit_code", 0) or 0) != 0:
+                raise BotError("The sign-in browser didn't install.")
+            sbx.files.write(f"{REMOTE_DIR}/meetbot.py", SCRIPT.read_text())
+            sbx.commands.run(f"python3 {REMOTE_DIR}/meetbot.py signin", envs={"DISPLAY": e2b_box.DISPLAY}, timeout=120)
+            key = e2b_box._ensure_stream(sbx, stream_key)
+            return {"handle": str(sbx.sandbox_id), **e2b_box.stream_urls(sbx, key)}
+        except Exception:
+            try:
+                sbx.kill()
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+
+    async def signin_start(self, stream_key: str) -> dict:
+        return await asyncio.to_thread(self._signin_start, stream_key)
+
+    def _signin_read(self, handle: str) -> str:
+        from app.connectors import e2b_box
+
+        sbx = e2b_box._sdk().Sandbox.connect(handle, api_key=e2b_box._api_key())
+        sbx.commands.run(f"python3 {REMOTE_DIR}/meetbot.py export /tmp/google-state.json",
+                         envs={"DISPLAY": e2b_box.DISPLAY}, timeout=120)  # fmt: skip
+        return str(sbx.files.read("/tmp/google-state.json"))
+
+    async def signin_read(self, handle: str) -> str:
+        return await asyncio.to_thread(self._signin_read, handle)
 
 
 _override: BotProvider | None = None
@@ -332,7 +394,8 @@ async def launch(meeting_id: Any) -> None:
         user = (await db.execute(select(User).where(User.id == m.user_id))).scalar_one_or_none()
         bot = dict(m.bot)
         spec = BotSpec(meeting_id=str(m.id), join_url=bot["join_url"], platform=bot["platform"], name=bot_name(user),
-                       ingest_url=ingest_url(), token=ingest_token(m.id, max_minutes()), max_minutes=max_minutes())  # fmt: skip
+                       ingest_url=ingest_url(), token=ingest_token(m.id, max_minutes()), max_minutes=max_minutes(),
+                       google_state=google_state(user) if bot["platform"] == "meet" else "")  # fmt: skip
     handle, note, state = "", "", "joining"
     if p is None:
         state, note = "failed", "Meeting bots aren't set up on this server."

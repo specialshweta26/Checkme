@@ -108,6 +108,12 @@ export const getMeeting = (id: string) => call<Meeting>(`/${encodeURIComponent(i
 export const upcomingMeetings = () =>
   call<{ events: CalendarEvent[]; calendar_connected: boolean; sources?: CalendarSource[]; auto_join?: boolean }>("/upcoming");
 export const setAutoJoin = (on: boolean) => call<{ on: boolean }>("/bot/auto", "PUT", { on }, "Couldn't change auto-join");
+export type BotGoogle = { signed_in: boolean; at?: string | null; signing_in: boolean; control_url?: string };
+export const botGoogle = () => call<BotGoogle>("/bot/google");
+export const botGoogleStart = () => call<BotGoogle>("/bot/google/start", "POST", undefined, "Couldn't open the sign-in browser");
+export const botGoogleFinish = () => call<BotGoogle>("/bot/google/finish", "POST", undefined, "Couldn't save the sign-in");
+export const botGoogleCancel = () => call<BotGoogle>("/bot/google/cancel", "POST", undefined, "Couldn't cancel");
+export const botGoogleForget = () => call<BotGoogle>("/bot/google", "DELETE", undefined, "Couldn't remove the sign-in");
 export const skipAutoJoin = (key: string, skip: boolean) => call<{ ok: boolean }>("/bot/skip", "POST", { key, skip }, "Couldn't change that meeting");
 export const prepareBrief = (event: CalendarEvent) => call<Meeting>("/prepare", "POST", { event }, "Couldn't prepare the brief");
 export const startMeeting = (body: { title: string; source: string; consent: boolean; meeting_id?: string }) =>
