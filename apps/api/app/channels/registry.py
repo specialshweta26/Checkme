@@ -98,9 +98,16 @@ def get(channel_id: str) -> Channel | None:
     return _channels.get(str(channel_id or ""))
 
 
+# Display order of the built-in channels. Registration order can't be relied on: main.py imports the mail and Signal
+# workers before anything calls _load(), so those two would otherwise come first. Unknown ids (tests, new adapters)
+# follow in registration order.
+ORDER = ("whatsapp", "telegram", "slack", "discord", "email", "teams", "signal")
+
+
 def all_channels() -> list[Channel]:
     _load()
-    return list(_channels.values())
+    rank = {cid: i for i, cid in enumerate(ORDER)}
+    return sorted(_channels.values(), key=lambda c: rank.get(c.id, len(ORDER)))
 
 
 def ids() -> list[str]:
@@ -116,7 +123,7 @@ def _load() -> None:
     if _loaded:
         return
     _loaded = True
-    from app.channels import whatsapp  # noqa: F401  (registration order = display order)
+    from app.channels import whatsapp  # noqa: F401  (display order is ORDER, not this)
     from app.channels import telegram  # noqa: F401
     from app.channels import slack  # noqa: F401
     from app.channels import discord  # noqa: F401
