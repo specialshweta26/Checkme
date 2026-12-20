@@ -277,8 +277,9 @@ async def bot_google_start(db: AsyncSession = Depends(get_db), user: User = Depe
 
 
 @router.post("/bot/google/finish")
-async def bot_google_finish(db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
-    """Read the Google sign-in out of the sign-in browser, save it encrypted, and remove the sandbox."""
+async def bot_google_finish(auto: bool = False, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    """Read the Google sign-in out of the sign-in browser, save it encrypted, and remove the sandbox. With ``auto`` (the
+    page asks every few seconds) it first checks quietly, and saves as soon as the user has signed in."""
     import json
 
     from app.meetings import bot, meetbot
@@ -294,6 +295,14 @@ async def bot_google_finish(db: AsyncSession = Depends(get_db), user: User = Dep
         u.meeting_prefs = {k: v for k, v in (u.meeting_prefs or {}).items() if k != "bot_signin"}
         await db.commit()
         raise HTTPException(409, "The sign-in browser closes after 30 minutes. Start the sign-in again and press Done when signed in.")
+    if auto:
+        try:
+            ready = await p.signin_check(handle) if hasattr(p, "signin_check") else False
+        except Exception as exc:  # noqa: BLE001
+            log.warning("bot google sign-in check failed: %s", type(exc).__name__)
+            ready = False
+        if not ready:
+            return {**_google(u), "waiting": True}
     try:
         state = json.loads(await p.signin_read(handle) or "{}")
     except Exception as exc:  # noqa: BLE001

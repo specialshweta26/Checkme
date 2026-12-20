@@ -355,6 +355,17 @@ class E2BBotRunner:
     async def signin_read(self, handle: str) -> str:
         return await asyncio.to_thread(self._signin_read, handle)
 
+    def _signin_check(self, handle: str) -> bool:
+        from app.connectors import e2b_box
+
+        sbx = e2b_box._sdk().Sandbox.connect(handle, api_key=e2b_box._api_key())
+        res = sbx.commands.run(f"python3 {REMOTE_DIR}/meetbot.py check", timeout=60)
+        return "signed-in" in str(getattr(res, "stdout", "") or "")
+
+    async def signin_check(self, handle: str) -> bool:
+        """Whether the user has finished signing in, without disturbing the sign-in browser."""
+        return await asyncio.to_thread(self._signin_check, handle)
+
     def _signin_type(self, handle: str, text: str, enter: bool) -> None:
         from app.connectors import e2b_box
 
