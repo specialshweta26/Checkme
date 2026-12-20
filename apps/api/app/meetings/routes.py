@@ -423,6 +423,8 @@ async def _finish_bot(meeting_id) -> None:
             if notes is not None:
                 m.notes = notes
         await db.commit()
+        if notes is not None:
+            await service.remember_meeting(db, m)  # into the user's memory, for later briefs and questions
 
 
 def _finish_later(meeting_id) -> None:
@@ -628,6 +630,8 @@ async def end(meeting_id: str, db: AsyncSession = Depends(get_db), user: User = 
     if notes is not None:
         m.notes = notes
     await db.commit()
+    if notes is not None:
+        await service.remember_meeting(db, m)  # into the user's memory, for later briefs and questions
     await db.refresh(m)
     out = service.serialize(m)
     if notes is None:
@@ -646,6 +650,7 @@ async def rewrite_notes(meeting_id: str, db: AsyncSession = Depends(get_db), use
     except Exception as exc:  # noqa: BLE001
         log.warning("meeting notes failed: %s", type(exc).__name__)
         raise HTTPException(502, "Couldn't write the notes. Try again.")
-    m.notes = notes
+    m.notes = {**notes, **({"memory_id": m.notes["memory_id"]} if (m.notes or {}).get("memory_id") else {})}
     await db.commit()
+    await service.remember_meeting(db, m)  # replaces the earlier memory of this meeting
     return service.serialize(m)

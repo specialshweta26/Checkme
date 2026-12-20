@@ -25,11 +25,27 @@ says so.
   uses the transcript so far, the brief, and the user's memory. It appears only on the user's screen; Lumio never
   speaks in the meeting.
 - `POST /api/meetings/{id}/end` writes the notes: summary, decisions, action items (owner, task, due), open questions.
+- **Where meetings are kept:** each meeting, with its transcript and notes, is a row in `meetings`. Once the notes are
+  written (when the user ends it, when a bot leaves, or on Rewrite notes), they are also saved to the user's memory as
+  one passage: "Meeting “title” on date with people: summary. Decisions… Action items… Open questions…"
+  (`service.remember_meeting`). Memory is shared by all of the user's agents, so Chief and the others can answer
+  "what did we decide with Acme?". Rewriting the notes replaces that passage instead of adding another
+  (`notes.memory_id`).
 - `GET /api/meetings/upcoming` lists events from two hours ago (meetings under way) to 36 hours ahead, from the built-in
   Gmail and Outlook connectors and any Composio calendar (the listing tool is found in the toolkit's catalog). Each
   calendar's read is reported, and Meet, Teams and Zoom links show as Join call.
-  `POST /api/meetings/prepare` makes a brief for one: who's coming, what Lumio knows about them and the topic, and
-  what to ask.
+  `POST /api/meetings/prepare` makes a brief for one (`service.make_brief`), from four sources:
+  - the event itself;
+  - **earlier meetings about the same thing** (`prior_meetings`): up to 3 of the user's finished meetings, scored by
+    the same calendar series (a recurring meeting's instances share an id before "_"), shared attendees, and title
+    topic words;
+  - **recent mail threads about it** (`related_mail`): one `search_messages` call per connected Gmail or Outlook
+    mailbox, for the title's topic words or the attendees, from the last 90 days, at most 6 threads, one per thread;
+  - the user's memory.
+
+  Each source has its own time limit, and one that fails or finds nothing doesn't stop the brief. The brief has
+  Purpose, Who's coming, Last time (decisions and open action items), From email, What to know, and Ask or decide.
+  It ends with the sources it used ("Sources: 2 earlier meetings, 3 email threads, memory").
 - Usage counts as transcription seconds and model calls, and the daily cap applies.
 - Consent: before recording, the user confirms everyone in the meeting knows it is being recorded.
 
