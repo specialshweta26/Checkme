@@ -57,6 +57,26 @@ async def _agent_for(db, user: User, agent_id) -> WorkspaceAgent:
     return await ensure_default_agent(db, user)
 
 
+async def _helpers(db, user: User, agent: WorkspaceAgent, step: dict) -> list[WorkspaceAgent]:
+    """The user's own agents this step may hand part of its work to."""
+    out = []
+    for ref in step.get("handoff") or []:
+        row = await db.get(WorkspaceAgent, uuid.UUID(str(ref)))
+        if row is not None and row.user_id == user.id and row.id != agent.id and not row.archived:
+            out.append(row)
+    return out
+
+
+def _helpers_text(helpers: list) -> str:
+    if not helpers:
+        return ""
+    who = "\n".join(f"- {h.name} (agent_id {h.id}){': ' + h.title if h.title else ''}" for h in helpers)
+    return (
+        "\n\nYou can hand part of this work to these agents with ask_teammate when it suits them better; give each a "
+        f"complete task, then use their answer in your result:\n{who}"
+    )
+
+
 async def _hold(db, user, agent, sess, wf_name: str, step_name: str, prompt: str, text: str, pending: list, run_id=None) -> str | None:
     """An action that needs approval parks a background job on the step's conversation, like a routine does."""
     from app.jobs import service as jobs
@@ -114,6 +134,14 @@ def make_step_runner(user_id, wf_name: str, run_id=None):
                 st = await budgets.status(db, agent)
                 if st.get("over"):
                     raise RuntimeError(budgets.over_text(agent, st) + " Raise the budget in its About panel, under Limits.")
+            helpers = await _helpers(db, user, agent, step)
+            from app import llm_gateway
+            from app.model_keys.service import step_spec
+
+            picked = await step_spec(db, user.id, step.get("model"))
+            run_row = await db.get(WorkflowRun, run_id) if run_id else None
+            # Lets the chat link the step's message to its run (app/workflows/readable.py).
+            ref = {"workflow_run": {"workflow_id": str(run_row.workflow_id), "run_id": str(run_id)}} if run_row is not None else {}
             sess = ChatSession(
                 user_id=user.id,
                 title=f"Workflow · {wf_name} · {step.get('name') or 'Step'}"[:200],
@@ -132,12 +160,13 @@ def make_step_runner(user_id, wf_name: str, run_id=None):
             context = computer_lock.current.set(computer)
             placement = server_box.begin_job("scheduled")
             scope_token = STEP_SCOPE.set(dict(step.get("scope") or {}) or None)
+            model_token = llm_gateway.STEP_MODEL.set((str(agent.id), picked) if picked is not None else None)
             # Plain values: after a rollback the ORM objects can't be read without a query.
             sess_id, sess_title, agent_id, uid = sess.id, sess.title, agent.id, user.id
             try:
                 result = await run_deep_agent(
-                    db, user, sess.id, request_id, [], prompt,
-                    auto_confirm=True, workspace_agent=agent, untrusted_input=untrusted,
+                    db, user, sess.id, request_id, [], prompt + _helpers_text(helpers),
+                    auto_confirm=True, workspace_agent=agent, untrusted_input=untrusted, teammates=[agent, *helpers] if helpers else None,
                 )  # fmt: skip
             except Exception as exc:  # noqa: BLE001 - keep the conversation so run history can link to it
                 await db.rollback()
@@ -145,20 +174,21 @@ def make_step_runner(user_id, wf_name: str, run_id=None):
                 async with SessionLocal() as keep:
                     keep.add(ChatSession(id=sess_id, user_id=uid, title=sess_title, state={"workflow": True}, agent_id=agent_id))
                     await keep.flush()
-                    keep.add(ChatMessage(session_id=sess_id, user_id=uid, role="user", content=prompt, request_id=request_id))
+                    keep.add(ChatMessage(session_id=sess_id, user_id=uid, role="user", content=prompt, request_id=request_id, meta=ref))
                     keep.add(ChatMessage(session_id=sess_id, user_id=uid, role="assistant", content=f"This workflow step failed: {why}",
                                          request_id=request_id, meta={"workflow": True, "error": True}))  # fmt: skip
                     await keep.commit()
                 raise engine.StepFailed(why, str(sess_id)) from exc
             finally:
                 STEP_SCOPE.reset(scope_token)
+                llm_gateway.STEP_MODEL.reset(model_token)
                 server_box.end_job(placement)
                 computer_lock.current.reset(context)
                 await computer.close()
             text = (result.get("text") or "").strip() or "Done."
             pending = result.get("pending_confirms") or []
             job_id = await _hold(db, user, agent, sess, wf_name, step.get("name") or "Step", prompt, text, pending, run_id)
-            db.add(ChatMessage(session_id=sess.id, user_id=user.id, role="user", content=prompt, request_id=request_id))
+            db.add(ChatMessage(session_id=sess.id, user_id=user.id, role="user", content=prompt, request_id=request_id, meta=ref))
             db.add(
                 ChatMessage(
                     session_id=sess.id, user_id=user.id, role="assistant", content=text, request_id=request_id,

@@ -1,23 +1,21 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { AgentSelect, Select } from "../components/Select";
 import { Markdown } from "../components/Markdown";
+import { ReadableText, ReadableValue } from "../components/ReadableValue";
+import { WfIcon } from "../components/WorkflowIcons";
+import { BuildBox, ChangeBar } from "./AskBar";
 import { WorkflowCanvas } from "./Canvas";
+import { PluginEditor, PluginsContext } from "./PluginEditor";
 import {
-  apiConnectionsApi,
   chatHref,
   getMe,
-  listConnectorSummaries,
-  listSkills,
   loadWorkspace,
   workflowsApi,
-  type AgentSkill,
-  type ApiConnection,
-  type ConnectorSummary,
-  type StepScope,
+  type StepPlugins,
   type WorkflowDeliver,
   type Me,
   type StepRecord,
@@ -31,9 +29,6 @@ import {
   type WorkflowTrigger,
   type WorkspaceAgent,
 } from "../lib";
-
-// What a step can be narrowed to (phase 3): the user's connectors and saved APIs, loaded once per editor.
-const ToolsContext = createContext<{ connectors: ConnectorSummary[]; apis: ApiConnection[] }>({ connectors: [], apis: [] });
 
 // Workflows (docs/AGENT_BUILDER.md): one agent or a team of agents that does a piece of repetitive work end to end.
 // URL: /workflows?tab=mine|templates, /workflows?id=<workflow id>&run=<run id>
@@ -285,6 +280,21 @@ export default function WorkflowsPage() {
     }
   }
 
+  async function build(prompt: string) {
+    setBusy("draft");
+    setError("");
+    try {
+      const d = await workflowsApi.draft(prompt);
+      await refresh();
+      sessionStorageSet(`wf-built-${d.workflow.id}`, JSON.stringify({ summary: d.summary, needs: d.needs }));
+      open(d.workflow.id);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
   async function blank() {
     setBusy("blank");
     setError("");
@@ -348,8 +358,7 @@ export default function WorkflowsPage() {
                   <span className="eyebrow">Profile</span>
                   <h1>Workflows</h1>
                   <p className="muted">
-                    Put one agent or a team of agents on repetitive work. Steps run in order or side by side, use each agent's memory, tools and
-                    skills, and start by hand, on a schedule or from a webhook.
+                    Put one agent or a team of agents on repetitive work. Describe it here or in any agent&apos;s chat, then adjust it on the canvas.
                   </p>
                 </div>
                 <div className="routines-hero-actions">
@@ -370,11 +379,17 @@ export default function WorkflowsPage() {
                     {busy === "import" ? "Importing…" : "Import"}
                   </button>
                   <button className="btn" type="button" disabled={busy === "blank"} onClick={blank}>
-                    {busy === "blank" ? "Creating…" : "New workflow"}
+                    {busy === "blank" ? "Creating…" : "Start blank"}
                   </button>
                 </div>
               </div>
-              {error ? <p className="err">{error}</p> : null}
+              <BuildBox busy={busy === "draft"} onBuild={build}>
+                {error ? (
+                  <p className="err" role="alert">
+                    {error}
+                  </p>
+                ) : null}
+              </BuildBox>
               <div className="tasks-toolbar">
                 <div className="tasks-tabs" role="tablist" aria-label="View">
                   <button role="tab" aria-selected={tab === "mine"} className={`pill${tab === "mine" ? " on" : ""}`} onClick={() => switchTab("mine")}>
@@ -448,7 +463,9 @@ function saveOptions(o: Workflow["options"]) {
   if (o && "layout" in o) opts.layout = o.layout || {};
   if (o?.deliver) {
     const d = o.deliver;
-    const out: Record<string, any> = { on: d.on || "always", email: !!d.email, channel: !!d.channel, webhook_url: d.webhook_url || "" };
+    const out: Record<string, any> = { on: d.on || "always", email: !!d.email, channel: !!d.channel, channels: d.channels || [], webhook_url: d.webhook_url || "" };
+    if (d.teams_url) out.teams_url = d.teams_url;
+    if (d.teams_url === "" && !d.teams) out.teams_url = "";
     if (d.slack_url !== undefined && d.slack_url !== "") out.slack_url = d.slack_url;
     if (d.slack_url === "" && !d.slack) out.slack_url = "";
     opts.deliver = out;
@@ -547,13 +564,19 @@ function Editor({
   const [runOpen, setRunOpen] = useState(initialRun);
   const [starting, setStarting] = useState(false);
   const [notesDirty, setNotesDirty] = useState(false);
-  const [tools, setTools] = useState<{ connectors: ConnectorSummary[]; apis: ApiConnection[] }>({ connectors: [], apis: [] });
+  const [plugins, setPlugins] = useState<StepPlugins | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [built, setBuilt] = useState<{ summary: string; needs: string[]; undo?: { draft: Workflow; dirty: boolean } } | null>(() => {
+    try {
+      return JSON.parse(sessionStorageTake(`wf-built-${workflow.id}`) || "null");
+    } catch {
+      return null;
+    }
+  });
   const chief = agents.find((a) => a.kind === "default") || agents[0];
 
   useEffect(() => {
-    Promise.all([listConnectorSummaries(), apiConnectionsApi.list().then((d) => d.connections).catch(() => [] as ApiConnection[])]).then(([connectors, apis]) =>
-      setTools({ connectors, apis }),
-    );
+    workflowsApi.plugins().then(setPlugins).catch(() => undefined);
   }, []);
 
   const loadRuns = useCallback(async () => {
@@ -597,11 +620,61 @@ function Editor({
     change({ steps: next });
   }
 
-  function addStep() {
+  function addStep(type: WorkflowStepType = "agent", at = draft.steps.length) {
     const n = draft.steps.length + 1;
-    const step = { id: `s${Date.now().toString(36)}`, name: draft.mode === "parallel" ? `Branch ${n}` : draft.mode === "supervisor" ? `Worker ${n}` : `Step ${n}`, role: "", instruction: "" };
-    change({ steps: [...draft.steps, step], mode: draft.mode === "single" ? "sequential" : draft.mode });
-    setSelected(step.id);
+    const kind = STEP_TYPES.find((t) => t.value === type);
+    const name = type !== "agent" ? kind?.label || "Step" : draft.mode === "parallel" ? `Branch ${n}` : draft.mode === "supervisor" ? `Worker ${n}` : at < draft.steps.length ? "New step" : `Step ${n}`;
+    const step: WorkflowStep = { id: `s${Date.now().toString(36)}`, name, role: "", instruction: "" };
+    if (type !== "agent") {
+      step.type = type;
+      step.config = defaultConfig(type, draft.steps.slice(0, at).map((x, j) => ({ id: x.id || `s${j + 1}` })));
+    }
+    const steps = [...draft.steps];
+    steps.splice(at, 0, step);
+    // A step put between others moves the rest along, so the board is laid out again.
+    const options = at < draft.steps.length ? { ...(draft.options || {}), layout: {} } : draft.options;
+    change({ steps, options, mode: draft.mode === "single" ? "sequential" : draft.mode });
+    setSelected(step.id!);
+  }
+
+  async function ask(prompt: string): Promise<boolean> {
+    setAsking(true);
+    setError("");
+    try {
+      const { name, description, mode, steps, merge, trigger, options } = draft;
+      const d = await workflowsApi.redraft(prompt, { name, description, mode, steps, merge, trigger, options });
+      setBuilt({ summary: d.summary, needs: d.needs, undo: { draft, dirty } });
+      const deliver = d.body.options?.deliver;
+      change({
+        ...d.body,
+        merge: LEAD[d.body.mode || mode] ? d.body.merge || { ...LEAD[d.body.mode || mode]!, agent_id: null } : null,
+        options: { ...(options || {}), ...(d.body.options || {}), ...(deliver ? { deliver: { ...(options?.deliver || {}), ...deliver } } : {}), layout: {} },
+        trigger_label: d.body.trigger ? triggerLabel(d.body.trigger) : draft.trigger_label,
+      });
+      setSelected("");
+      return true;
+    } catch (e: any) {
+      setError(e.message);
+      return false;
+    } finally {
+      setAsking(false);
+    }
+  }
+
+  async function enable() {
+    if (dirty && !(await save())) return;
+    setSaving(true);
+    try {
+      const saved = await workflowsApi.enable(workflow.id);
+      if (saved.webhook_secret) setSecret(saved.webhook_secret);
+      setDraft(saved);
+      onSaved(saved);
+      setBuilt(null);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setSaving(false);
+    }
   }
 
   function removeStep(index: number) {
@@ -619,7 +692,7 @@ function Editor({
     change({ mode, steps, merge: lead ? (draft.mode === mode && draft.merge ? draft.merge : { ...lead, agent_id: null }) : null });
   }
 
-  async function save() {
+  async function save(): Promise<boolean> {
     setSaving(true);
     setError("");
     try {
@@ -640,8 +713,10 @@ function Editor({
       onSaved(saved);
       setDirty(false);
       setNotesDirty(false);
+      return true;
     } catch (e: any) {
       setError(e.message);
+      return false;
     } finally {
       setSaving(false);
     }
@@ -658,7 +733,7 @@ function Editor({
   }
 
   async function runNow() {
-    if (dirty) await save();
+    if (dirty && !(await save())) return;
     setStarting(true);
     setError("");
     try {
@@ -687,10 +762,64 @@ function Editor({
   const [view, setView] = useState<"canvas" | "list">(() => {
     if (typeof window === "undefined") return "canvas";
     const kept = window.localStorage.getItem("wf-view");
-    return kept === "list" || kept === "canvas" ? kept : window.innerWidth < 768 ? "list" : "canvas";
+    return kept === "list" ? kept : "canvas";
   });
-  const sel = draft.steps.findIndex((s) => s.id === selected);
-  const mergeSelected = selected === "merge";
+  // "<step id>" or "<step id>/<plug-in>", "merge" for the lead step, "trigger", "result", or "add:<position>".
+  const [target, focus] = selected.split("/");
+  const sel = draft.steps.findIndex((s, i) => (s.id || `s${i + 1}`) === target);
+  const mergeSelected = target === "merge";
+  const adding = selected.startsWith("add:") ? Number(selected.slice(4)) : -1;
+  const pick = (id: string) => setSelected((cur) => (cur === id ? "" : id));
+  const canAdd = draft.steps.length < 8;
+  const changeTrigger = (t: WorkflowTrigger) => change({ trigger: t, trigger_label: triggerLabel(t) });
+
+  const form =
+    sel >= 0 ? (
+      <StepForm
+        key={draft.steps[sel].id || sel}
+        step={draft.steps[sel]}
+        index={sel}
+        count={draft.steps.length}
+        label={draft.mode === "parallel" ? "Branch" : draft.mode === "supervisor" ? "Worker" : "Step"}
+        agents={agents}
+        chiefId={chief?.id || ""}
+        canRemove={draft.steps.length > (draft.mode === "parallel" || draft.mode === "router" ? 2 : 1)}
+        mode={draft.mode}
+        focus={focus}
+        earlier={draft.mode === "sequential" ? draft.steps.slice(0, sel).map((x, j) => ({ id: x.id || `s${j + 1}`, name: x.name })) : []}
+        others={others}
+        onChange={(p) => changeStep(sel, p)}
+        onMove={(by) => moveStep(sel, by)}
+        onRemove={() => removeStep(sel)}
+        onClose={() => setSelected("")}
+      />
+    ) : mergeSelected && draft.merge ? (
+      <StepForm
+        step={draft.merge}
+        index={-1}
+        count={0}
+        label={LEAD[draft.mode]?.name || "Merge"}
+        agents={agents}
+        chiefId={chief?.id || ""}
+        canRemove={false}
+        lead={draft.mode}
+        focus={focus}
+        onChange={(p) => change({ merge: { ...(draft.merge as WorkflowStep), ...p } })}
+        onClose={() => setSelected("")}
+      />
+    ) : adding >= 0 && canAdd ? (
+      <AddStep mode={draft.mode} at={adding} onPick={(t) => addStep(t, adding)} onClose={() => setSelected("")} />
+    ) : target === "trigger" ? (
+      <PanelBox title="When it starts" onClose={() => setSelected("")}>
+        <TriggerForm trigger={draft.trigger} onChange={changeTrigger} />
+        {draft.trigger.type === "webhook" ? <p className="faint">Its address and secret are under Trigger, below the canvas, once saved.</p> : null}
+      </PanelBox>
+    ) : target === "result" ? (
+      <PanelBox title="Where the result goes" onClose={() => setSelected("")}>
+        <DeliverForm deliver={draft.options?.deliver || {}} channels={plugins?.channels || []} onChange={(d) => change({ options: { ...(draft.options || {}), deliver: d } })} />
+        <p className="faint">Every result is also kept in the run history.</p>
+      </PanelBox>
+    ) : null;
 
   return (
     <div className="wf-editor">
@@ -721,106 +850,123 @@ function Editor({
       />
       {workflow.proposed ? (
         <p className="wf-proposal-banner" role="status">
-          This workflow was proposed in chat and isn&apos;t saved yet: it is off and can&apos;t run. Use <strong>Save &amp; enable</strong> on its
-          card in chat (or ask there to save it). You can still edit it here. Unsaved proposals are deleted after 7 days.
+          <span>
+            This is a draft: it is off and can&apos;t run yet. Look it over, change what you like, then turn it on. Drafts are deleted after 7 days.
+          </span>
+          <button type="button" className="btn small" disabled={saving} onClick={enable}>
+            {saving ? "Saving…" : "Save & enable"}
+          </button>
         </p>
       ) : null}
-      {error ? <p className="err">{error}</p> : null}
+      {built && (built.summary || built.needs.length) ? (
+        <div className="wf-built" role="status">
+          <div>
+            {built.summary ? <p>{built.summary}</p> : null}
+            {built.needs.length ? (
+              <>
+                <strong>Before it works</strong>
+                <ul>
+                  {built.needs.map((n) => (
+                    <li key={n}>{n}</li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
+          </div>
+          <span className="wf-built-actions">
+            {built.undo ? (
+              <button
+                type="button"
+                className="btn small secondary"
+                onClick={() => {
+                  setDraft(built.undo!.draft);
+                  setDirty(built.undo!.dirty);
+                  setBuilt(null);
+                }}
+              >
+                Undo change
+              </button>
+            ) : null}
+            <button type="button" className="link-btn" onClick={() => setBuilt(null)}>
+              Hide
+            </button>
+          </span>
+        </div>
+      ) : null}
+      {error ? (
+        <p className="err" role="alert">
+          {error}
+        </p>
+      ) : null}
 
-      <ToolsContext.Provider value={tools}>
+      <PluginsContext.Provider value={{ plugins, memory: !!draft.options?.memory, setMemory: (on) => change({ options: { ...(draft.options || {}), memory: on } }) }}>
       <section className="wf-section" aria-label="How the agents work together">
-        <h2 className="wf-h">Team</h2>
-        <div className="wf-modes" role="radiogroup" aria-label="Mode">
-          {MODES.map((m) => (
-            <button key={m} type="button" role="radio" aria-checked={draft.mode === m} className={`wf-modebtn${draft.mode === m ? " on" : ""}`} onClick={() => setMode(m)}>
-              <strong>{MODE_LABEL[m]}</strong>
-              <span>{MODE_HINT[m]}</span>
-            </button>
-          ))}
+        <div className="wf-teamrow">
+          <div className="wf-view-toggle" role="radiogroup" aria-label="How the agents work together">
+            {MODES.map((m) => (
+              <button key={m} type="button" role="radio" aria-checked={draft.mode === m} title={MODE_HINT[m]} className={`wf-view-btn${draft.mode === m ? " on" : ""}`} onClick={() => setMode(m)}>
+                {MODE_LABEL[m]}
+              </button>
+            ))}
+          </div>
+          <div className="wf-view-toggle" role="radiogroup" aria-label="View">
+            {(["canvas", "list"] as const).map((v) => (
+              <button
+                key={v}
+                type="button"
+                role="radio"
+                aria-checked={view === v}
+                className={`wf-view-btn${view === v ? " on" : ""}`}
+                onClick={() => {
+                  setView(v);
+                  window.localStorage.setItem("wf-view", v);
+                }}
+              >
+                {v === "canvas" ? "Canvas" : "List"}
+              </button>
+            ))}
+          </div>
         </div>
-
-        <div className="wf-view-toggle" role="radiogroup" aria-label="View">
-          {(["canvas", "list"] as const).map((v) => (
-            <button
-              key={v}
-              type="button"
-              role="radio"
-              aria-checked={view === v}
-              className={`wf-view-btn${view === v ? " on" : ""}`}
-              onClick={() => {
-                setView(v);
-                window.localStorage.setItem("wf-view", v);
-              }}
-            >
-              {v === "canvas" ? "Canvas" : "List"}
-            </button>
-          ))}
-          {view === "canvas" && draft.steps.length < 8 ? (
-            <button type="button" className="btn small secondary" onClick={addStep}>
-              + Add {draft.mode === "parallel" ? "branch" : draft.mode === "supervisor" ? "worker" : "step"}
-            </button>
-          ) : null}
-        </div>
+        <p className="faint wf-modehint">{MODE_HINT[draft.mode]}</p>
         {view === "canvas" ? (
           <WorkflowCanvas
             draft={draft}
             agentName={agentName}
+            plugins={plugins}
+            chiefId={chief?.id || ""}
             run={runs && runs.length ? runs[0] : null}
             selected={selected}
-            onSelect={(id) => setSelected((cur) => (cur === id ? "" : id))}
-            onLayout={(layout) => {
-              change({ options: { ...(draft.options || {}), layout: layout || {} } });
-            }}
+            onSelect={pick}
+            onLayout={(layout) => change({ options: { ...(draft.options || {}), layout: layout || {} } })}
+            canAdd={canAdd}
+            toolbar={
+              <>
+                <ChangeBar busy={asking} onAsk={ask} />
+                <button className="btn small secondary wfc-save" type="button" disabled={!dirty || saving} onClick={save}>
+                  {saving ? "Saving…" : dirty ? "Save" : "Saved"}
+                </button>
+                {workflow.proposed ? null : (
+                  <button className="btn small" type="button" disabled={starting || active} onClick={runNow}>
+                    {starting ? "Starting…" : active ? "Running…" : "Run now"}
+                  </button>
+                )}
+              </>
+            }
+            panel={form}
           />
         ) : (
-          <FlowCanvas
-            draft={draft}
-            agentById={agentById}
-            selected={selected}
-            onSelect={(id) => setSelected((cur) => (cur === id ? "" : id))}
-            onAdd={draft.steps.length < 8 ? addStep : undefined}
-          />
+          <>
+            <FlowCanvas draft={draft} agentById={agentById} selected={target} onSelect={pick} onAdd={canAdd ? () => addStep() : undefined} />
+            {form}
+          </>
         )}
-
-        {sel >= 0 ? (
-          <StepForm
-            step={draft.steps[sel]}
-            index={sel}
-            count={draft.steps.length}
-            label={draft.mode === "parallel" ? "Branch" : draft.mode === "supervisor" ? "Worker" : "Step"}
-            agents={agents}
-            chiefId={chief?.id || ""}
-            canRemove={draft.steps.length > (draft.mode === "parallel" || draft.mode === "router" ? 2 : 1)}
-            mode={draft.mode}
-            earlier={draft.mode === "sequential" ? draft.steps.slice(0, sel).map((x, j) => ({ id: x.id || `s${j + 1}`, name: x.name })) : []}
-            others={others}
-            onChange={(p) => changeStep(sel, p)}
-            onMove={(by) => moveStep(sel, by)}
-            onRemove={() => removeStep(sel)}
-            onClose={() => setSelected("")}
-          />
-        ) : null}
-        {mergeSelected && draft.merge ? (
-          <StepForm
-            step={draft.merge}
-            index={-1}
-            count={0}
-            label={LEAD[draft.mode]?.name || "Merge"}
-            agents={agents}
-            chiefId={chief?.id || ""}
-            canRemove={false}
-            lead={draft.mode}
-            onChange={(p) => change({ merge: { ...(draft.merge as WorkflowStep), ...p } })}
-            onClose={() => setSelected("")}
-          />
-        ) : null}
       </section>
 
-      </ToolsContext.Provider>
+      </PluginsContext.Provider>
 
       <section className="wf-section" aria-label="When it runs">
         <h2 className="wf-h">Trigger</h2>
-        <TriggerForm trigger={draft.trigger} onChange={(t) => change({ trigger: t })} />
+        <TriggerForm trigger={draft.trigger} onChange={changeTrigger} />
         {draft.trigger.type === "webhook" ? (
           <div className="wf-hook">
             {workflow.webhook_url && workflow.trigger.type === "webhook" ? (
@@ -896,6 +1042,7 @@ function Editor({
         <h2 className="wf-h">Results</h2>
         <DeliverForm
           deliver={draft.options?.deliver || {}}
+          channels={plugins?.channels || []}
           onChange={(d) => change({ options: { ...(draft.options || {}), deliver: d } })}
         />
         <div className="wf-form-grid">
@@ -1132,10 +1279,12 @@ function StepForm({
   onClose,
   lead,
   mode,
+  focus,
   earlier = [],
   others = [],
 }: {
   lead?: WorkflowMode;
+  focus?: string;
   mode?: WorkflowMode;
   earlier?: { id: string; name: string }[];
   others?: { id: string; name: string }[];
@@ -1158,12 +1307,12 @@ function StepForm({
         <span className="wf-stepform-actions">
           {onMove && index > 0 ? (
             <button type="button" className="btn small secondary" onClick={() => onMove(-1)}>
-              Move up
+              Earlier
             </button>
           ) : null}
           {onMove && index >= 0 && index < count - 1 ? (
             <button type="button" className="btn small secondary" onClick={() => onMove(1)}>
-              Move down
+              Later
             </button>
           ) : null}
           {canRemove && onRemove ? (
@@ -1208,7 +1357,7 @@ function StepForm({
         ) : (
           <div className="wf-field">
             <span>{lead === "supervisor" ? "Agent that writes the final answer" : "Agent (its memory, tools and skills are used)"}</span>
-            <AgentSelect value={step.agent_id || chiefId} onChange={(id) => onChange({ agent_id: id === chiefId ? null : id })} label="Agent" agents={agents} />
+            <AgentSelect value={step.agent_id || chiefId} onChange={(id) => onChange({ agent_id: id === chiefId ? null : id, ...(step.handoff?.includes(id) ? { handoff: step.handoff.filter((x) => x !== id) } : {}) })} label="Agent" agents={agents} />
           </div>
         )}
       </div>
@@ -1233,7 +1382,7 @@ function StepForm({
           }
         />
       </label>
-      {lead === "router" ? null : <ScopeEditor scope={step.scope} agentId={step.agent_id || chiefId} onChange={(scope) => onChange({ scope })} />}
+      {lead === "router" ? null : <PluginEditor step={step} agentId={step.agent_id || chiefId} lead={!!lead} focus={focus} onChange={onChange} />}
       {lead ? null : <AdvancedEditor step={step} first={index === 0} onChange={onChange} />}
       </>
       )}
@@ -1506,7 +1655,10 @@ function TriggerForm({ trigger, onChange }: { trigger: WorkflowTrigger; onChange
 }
 
 /** Where a finished run's result goes (phase 5). URLs are stored encrypted; only a hint comes back. */
-function DeliverForm({ deliver, onChange }: { deliver: WorkflowDeliver; onChange: (d: WorkflowDeliver) => void }) {
+function DeliverForm({ deliver, channels, onChange }: { deliver: WorkflowDeliver; channels: StepPlugins["channels"]; onChange: (d: WorkflowDeliver) => void }) {
+  const picked = deliver.channels || [];
+  // "Email" is the checkbox above it. A channel that was picked and later unlinked stays listed so it can be cleared.
+  const linked = channels.filter((c) => c.id !== "email" && (c.linked || picked.includes(c.id)));
   return (
     <div className="wf-scope">
       <div className="wf-form-grid">
@@ -1531,9 +1683,18 @@ function DeliverForm({ deliver, onChange }: { deliver: WorkflowDeliver; onChange
           <input type="checkbox" checked={!!deliver.channel} onChange={(e) => onChange({ ...deliver, channel: e.target.checked })} />
           Message me on my default channel
         </label>
+        {linked.map((c) => (
+          <label key={c.id} className="wf-check">
+            <input type="checkbox" checked={picked.includes(c.id)} onChange={() => onChange({ ...deliver, channels: picked.includes(c.id) ? picked.filter((x) => x !== c.id) : [...picked, c.id] })} />
+            Message me on {c.name}
+          </label>
+        ))}
       </div>
+      <p className="faint">
+        <a href="/connectors">Link Slack, Teams, WhatsApp, Telegram and other channels</a> to message yourself there, or post to a shared channel below.
+      </p>
       <label className="wf-field">
-        <span>Slack incoming-webhook URL{deliver.slack ? ` (saved: ${deliver.slack}; type a new one to replace it)` : ""}</span>
+        <span>Post to a Slack channel: incoming-webhook URL{deliver.slack ? ` (saved: ${deliver.slack}; type a new one to replace it)` : ""}</span>
         <input
           value={deliver.slack_url ?? ""}
           placeholder={deliver.slack ? "Leave empty to keep the saved one" : "https://hooks.slack.com/services/…"}
@@ -1548,11 +1709,34 @@ function DeliverForm({ deliver, onChange }: { deliver: WorkflowDeliver; onChange
         </div>
       ) : null}
       <label className="wf-field">
+        <span>Post to a Teams channel: webhook URL{deliver.teams ? ` (saved: ${deliver.teams}; type a new one to replace it)` : ""}</span>
+        <input
+          value={deliver.teams_url ?? ""}
+          placeholder={deliver.teams ? "Leave empty to keep the saved one" : "https://….webhook.office.com/… or a Teams Workflows address"}
+          onChange={(e) => onChange({ ...deliver, teams_url: e.target.value })}
+        />
+      </label>
+      {deliver.teams ? (
+        <div>
+          <button type="button" className="link-btn" onClick={() => onChange({ ...deliver, teams: "", teams_url: "" })}>
+            Stop sending to Teams
+          </button>
+        </div>
+      ) : null}
+      <label className="wf-field">
         <span>Webhook URL (a signed JSON POST: header X-Lumio-Signature)</span>
         <input value={deliver.webhook_url || ""} placeholder="https://example.com/hooks/lumio" onChange={(e) => onChange({ ...deliver, webhook_url: e.target.value })} />
       </label>
     </div>
   );
+}
+
+/** "gmail__SEND_EMAIL" as "Gmail: send email". */
+function toolWord(name: string): string {
+  const [app, ...rest] = name.split(/__|:/);
+  const words = (x: string) => x.replace(/[_-]+/g, " ").toLowerCase().trim();
+  const first = words(app);
+  return rest.length ? `${first[0]?.toUpperCase() || ""}${first.slice(1)}: ${words(rest.join(" "))}` : `${first[0]?.toUpperCase() || ""}${first.slice(1)}`;
 }
 
 function RunItem({
@@ -1599,7 +1783,9 @@ function RunItem({
           {run.input ? (
             <details className="wf-run-input">
               <summary>Input</summary>
-              <pre>{run.input}</pre>
+              <div className="wf-output">
+                <ReadableText text={run.input} />
+              </div>
             </details>
           ) : null}
           {run.status === "awaiting_approval" ? (
@@ -1631,6 +1817,12 @@ function RunItem({
               ))}
             </p>
           ) : null}
+          {open && full && full.output && steps.length > 1 && !live ? (
+            <section className="wf-final" aria-label="Result">
+              <strong>Result</strong>
+              <ReadableText text={full.output} lines={14} />
+            </section>
+          ) : null}
           <ol className="wf-timeline">
             {steps.map((s) => {
               const a = agentById(s.agent_id);
@@ -1656,9 +1848,9 @@ function RunItem({
                   </div>
                   {s.used_tools && s.used_tools.length ? (
                     <div className="wf-tools">
-                      {s.used_tools.slice(0, 8).map((t, i) => (
+                      {Array.from(new Set(s.used_tools)).slice(0, 8).map((t, i) => (
                         <span key={`${t}-${i}`} className="wf-tool">
-                          {t}
+                          {toolWord(t)}
                         </span>
                       ))}
                     </div>
@@ -1695,8 +1887,10 @@ function RunItem({
                   ) : null}
                   {open && full && s.data !== undefined && s.data !== null && !(s.items && s.items.length) ? (
                     <details className="wf-run-input" open>
-                      <summary>Structured output (JSON)</summary>
-                      <pre className="wf-json">{JSON.stringify(s.data, null, 2)}</pre>
+                      <summary>What it found</summary>
+                      <div className="wf-output">
+                        <ReadableValue value={s.data} />
+                      </div>
                     </details>
                   ) : null}
                   {s.decisions && s.decisions.length ? (
@@ -1731,75 +1925,58 @@ function RunItem({
 }
 
 
-/** Narrow a step's tools below its agent's (phase 3). A group left on "all" passes no list, so the agent keeps everything. */
-function ScopeEditor({ scope, agentId, onChange }: { scope?: StepScope; agentId: string; onChange: (s: StepScope | undefined) => void }) {
-  const { connectors, apis } = useContext(ToolsContext);
-  const [skills, setSkills] = useState<AgentSkill[]>([]);
-  const [open, setOpen] = useState(!!scope && Object.keys(scope).length > 0);
-  useEffect(() => {
-    if (!open || !agentId) return;
-    listSkills(agentId)
-      .then((d) => setSkills(d.skills || []))
-      .catch(() => setSkills([]));
-  }, [open, agentId]);
-  const groups: { key: keyof StepScope; label: string; items: { id: string; name: string }[] }[] = [
-    { key: "connectors", label: "Connectors", items: connectors.map((c) => ({ id: c.id, name: c.name })) },
-    { key: "apis", label: "API connections", items: apis.map((a) => ({ id: a.slug, name: a.name })) },
-    { key: "skills", label: "Skills", items: skills.map((k) => ({ id: k.id, name: k.name })) },
-  ];
-  function set(key: keyof StepScope, value: string[] | undefined) {
-    const next: StepScope = { ...(scope || {}) };
-    if (value === undefined) delete next[key];
-    else next[key] = value;
-    onChange(Object.keys(next).length ? next : undefined);
-  }
-  const narrowed = groups.filter((g) => scope?.[g.key] !== undefined).length;
+function PanelBox({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   return (
-    <div className="wf-field">
-      <span>Tools for this step</span>
-      {!open ? (
-        <div>
-          <button type="button" className="link-btn" onClick={() => setOpen(true)}>
-            {narrowed ? `Narrowed (${narrowed} group${narrowed === 1 ? "" : "s"}) · change` : "Uses all of the agent's tools · narrow it"}
-          </button>
-        </div>
-      ) : (
-        <div className="wf-scope">
-          {groups.map((g) => {
-            const chosen = scope?.[g.key];
-            return (
-              <div key={g.key} className="wf-scope-group" role="group" aria-label={g.label}>
-                <label className="wf-check">
-                  <input type="checkbox" checked={chosen === undefined} onChange={(e) => set(g.key, e.target.checked ? undefined : [])} />
-                  <strong>{g.label}:</strong> all of the agent&apos;s
-                </label>
-                {chosen !== undefined ? (
-                  g.items.length ? (
-                    <div className="wf-checks">
-                      {g.items.map((it) => (
-                        <label key={it.id} className="wf-check">
-                          <input
-                            type="checkbox"
-                            checked={chosen.includes(it.id)}
-                            onChange={() => set(g.key, chosen.includes(it.id) ? chosen.filter((x) => x !== it.id) : [...chosen, it.id])}
-                          />
-                          {it.name}
-                        </label>
-                      ))}
-                    </div>
-                  ) : (
-                    <span className="faint">None to choose from: this step gets no {g.label.toLowerCase()}.</span>
-                  )
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
-      )}
+    <div className="wf-stepform" role="group" aria-label={title}>
+      <div className="wf-stepform-head">
+        <strong>{title}</strong>
+        <button type="button" className="btn small secondary" onClick={onClose}>
+          Done
+        </button>
+      </div>
+      {children}
     </div>
   );
 }
 
+function AddStep({ mode, at, onPick, onClose }: { mode: WorkflowMode; at: number; onPick: (t: WorkflowStepType) => void; onClose: () => void }) {
+  const types = STEP_TYPES.filter((t) => t.value === "agent" || (BLOCK_MODES.includes(mode) && (t.value !== "merge" || (mode !== "parallel" && at > 0))));
+  return (
+    <PanelBox title={mode === "parallel" ? "Add a branch" : mode === "supervisor" ? "Add a worker" : mode === "router" ? "Add a path" : "Add a step"} onClose={onClose}>
+      <div className="wf-addlist">
+        {types.map((t) => (
+          <button key={t.value} type="button" onClick={() => onPick(t.value)}>
+            <span className="wf-addicon">
+              <WfIcon name={t.value} size={20} />
+            </span>
+            <span>
+              <strong>{t.label}</strong>
+              <span>{t.hint}</span>
+            </span>
+          </button>
+        ))}
+      </div>
+    </PanelBox>
+  );
+}
+
+/** What starts the workflow, in words, for a trigger that isn't saved yet (the server's schedule_label). */
+function triggerLabel(t: WorkflowTrigger): string {
+  if (t.type === "webhook") return "When the webhook is called";
+  if (t.type === "mail") return `When mail arrives from ${t.sender || "a sender"}`;
+  if (t.type === "meeting") return `${t.minutes || 15} minutes before each meeting`;
+  if (t.type === "page") return `When ${t.url || "the page"} ${t.phrase ? `shows "${t.phrase}"` : "changes"}`;
+  if (t.type !== "schedule") return "When you run it";
+  const s = t.schedule;
+  const at = s?.at || "09:00";
+  if (s?.kind === "interval") {
+    const m = s.every_minutes || 60;
+    return m === 60 ? "Every hour" : m % 60 === 0 ? `Every ${m / 60} hours` : `Every ${m} minutes`;
+  }
+  if (s?.kind === "weekdays") return `Weekdays at ${at}`;
+  if (s?.kind === "weekly") return `Every ${WEEKDAYS[s.weekday || 0]} at ${at}`;
+  return `Every day at ${at}`;
+}
 
 /** Conditions, structured output, loops and retries for one step (phase 4). */
 function AdvancedEditor({ step, first, onChange }: { step: WorkflowStep; first: boolean; onChange: (p: Partial<WorkflowStep>) => void }) {

@@ -1099,7 +1099,21 @@ export async function approveChatApproval(item: ApprovalItem) {
 // ---------------------------------------------------------------- Workflows (docs/AGENT_BUILDER.md)
 
 export type WorkflowMode = "single" | "sequential" | "parallel" | "router" | "supervisor";
-export type StepScope = { connectors?: string[]; skills?: string[]; apis?: string[] };
+export type StepScope = { connectors?: string[]; skills?: string[]; apis?: string[]; knowledge?: string[] };
+/** The model one step runs on: Lumio's small model, or a model on one of the user's own keys. */
+export type StepModel = { use?: "fast"; key_id?: string; model?: string };
+/** What a user's agent steps can plug in (GET /workflows/plugins). */
+export type StepPlugins = {
+  agents: { id: string; name: string; title: string; default: boolean }[];
+  tools: { id: string; slug: string; name: string; database: boolean }[];
+  apis: { id: string; name: string; database: boolean }[];
+  knowledge: { id: string; name: string; description: string }[];
+  channels: { id: string; name: string; available: boolean; linked: boolean }[];
+  workflows: { id: string; name: string }[];
+  models: { id: string; label: string; hint: string; provider: string; models: string[] }[];
+  agent_models: Record<string, string>;
+  default_model: string;
+};
 export type StepCondition = { type: "contains" | "not_contains" | "field" | "judge"; value?: string; path?: string; op?: string };
 export type StepForEach = { from: "previous" | "input"; path?: string; max?: number; concurrency?: number };
 export type WorkflowStep = {
@@ -1116,6 +1130,9 @@ export type WorkflowStep = {
   /** agent (default) or a step that doesn't call an agent (docs/AGENT_BUILDER.md "Steps without an agent"). */
   type?: WorkflowStepType;
   config?: WorkflowBlockConfig;
+  model?: StepModel | null;
+  /** Agents this step may hand part of its work to. */
+  handoff?: string[];
 };
 export type WorkflowStepType = "agent" | "code" | "transform" | "dedup" | "sub_workflow" | "merge";
 export type WorkflowBlockConfig = {
@@ -1140,7 +1157,7 @@ export type WorkflowTrigger = {
   every_minutes?: number;
   phrase?: string;
 };
-export type WorkflowDeliver = { on?: "always" | "success" | "failure"; email?: boolean; channel?: boolean; slack?: string; webhook_url?: string; slack_url?: string };
+export type WorkflowDeliver = { on?: "always" | "success" | "failure"; email?: boolean; channel?: boolean; channels?: string[]; teams?: string; teams_url?: string; slack?: string; webhook_url?: string; slack_url?: string };
 export type StepRecord = {
   id: string;
   name: string;
@@ -1240,6 +1257,13 @@ export const workflowsApi = {
   templates: () => wfJson<{ templates: WorkflowTemplate[]; categories: string[] }>("/api/workflows/templates"),
   get: (id: string) => wfJson<Workflow>(`/api/workflows/${id}`),
   create: (body: Partial<Workflow>) => wfJson<Workflow>("/api/workflows", { method: "POST", body: JSON.stringify(body) }),
+  plugins: () => wfJson<StepPlugins>("/api/workflows/plugins"),
+  /** A workflow from a sentence: saved as a proposal (off until turned on). */
+  draft: (prompt: string) => wfJson<{ workflow: Workflow; summary: string; needs: string[] }>("/api/workflows/draft", { method: "POST", body: JSON.stringify({ prompt }) }),
+  /** A change to the open workflow: returned, not saved. */
+  redraft: (prompt: string, current: Partial<Workflow>) =>
+    wfJson<{ body: Partial<Workflow>; summary: string; needs: string[] }>("/api/workflows/draft", { method: "POST", body: JSON.stringify({ prompt, current }) }),
+  enable: (id: string) => wfJson<Workflow>(`/api/workflows/${id}/enable`, { method: "POST" }),
   fromTemplate: (template: string) => wfJson<Workflow>("/api/workflows/from-template", { method: "POST", body: JSON.stringify({ template }) }),
   update: (id: string, body: Partial<Workflow>) => wfJson<Workflow>(`/api/workflows/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   remove: (id: string) => wfJson<{ ok: boolean }>(`/api/workflows/${id}`, { method: "DELETE" }),

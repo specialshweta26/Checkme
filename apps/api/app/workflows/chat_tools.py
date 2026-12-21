@@ -22,12 +22,22 @@ from sqlalchemy import select
 
 from app.config import get_settings
 from app.models import Workflow, WorkspaceAgent
-from app.workflows import service, templates
+from app.workflows import plugins, service, templates
 
 SLUG = "__lumio_workflows__"
 CREATE, UPDATE, ENABLE = "workflow_create", "workflow_update", "workflow_enable"
 _STEP_KEYS = ("id", "name", "role", "instruction", "agent_id", "scope", "condition", "output_schema", "for_each", "retry",
-              "type", "config")
+              "type", "config", "handoff")
+DELIVER_KEYS = ("on", "email", "channel", "channels")  # never a webhook address: those are typed on the page
+
+
+def _options(options: dict | None) -> dict:
+    """The options chat may set. Results can go to the user's own email and linked channels only."""
+    out = {k: v for k, v in (options or {}).items() if k in ("memory", "approve_before_run", "budget")}
+    deliver = (options or {}).get("deliver")
+    if isinstance(deliver, dict):
+        out["deliver"] = {k: v for k, v in deliver.items() if k in DELIVER_KEYS}
+    return out
 
 
 def link(wf_id) -> str:
@@ -50,11 +60,13 @@ def _resolve_agent(ref: Any, agents: list) -> str | None:
     raise service.WorkflowError(f'There is no agent called "{text}". Agents: {names}.')
 
 
-def _step(raw: Any, agents: list) -> dict:
+def _step(raw: Any, agents: list, cat: dict | None = None) -> dict:
     raw = dict(raw or {}) if isinstance(raw, dict) else {"instruction": str(raw or "")}
     out = {k: raw[k] for k in _STEP_KEYS if k in raw}
     if "agent" in raw or "agent_id" in raw:
         out["agent_id"] = _resolve_agent(raw.get("agent") or raw.get("agent_id"), agents)
+    if cat is not None:
+        out, _ = plugins.apply_names(out, raw, cat)
     return out
 
 
@@ -119,9 +131,12 @@ def plain_steps(body: dict, agents: list) -> list[dict]:
     for i, s in enumerate(body.get("steps") or []):
         extras = [x for x, on in (("only if a condition holds", s.get("condition")), ("once per item", s.get("for_each")),
                                   ("returns JSON", s.get("output_schema")),
-                                  (f"retries x{(s.get('retry') or {}).get('attempts')}", s.get("retry"))) if on]  # fmt: skip
+                                  (f"retries x{(s.get('retry') or {}).get('attempts')}", s.get("retry")),
+                                  ("fast model", (s.get("model") or {}).get("use") == "fast"),
+                                  ("hands work to " + ", ".join(names.get(a, "an agent") for a in s.get("handoff") or []), s.get("handoff")),
+                                  ("searches knowledge", (s.get("scope") or {}).get("knowledge"))) if on]  # fmt: skip
         if (s.get("type") or "agent") != "agent":
-            out.append({"name": s.get("name") or f"Step {i + 1}", "who": "No agent", "does": describe(s)[:240], "extras": extras})
+            out.append({"name": s.get("name") or f"Step {i + 1}", "type": s["type"], "who": "No agent", "does": describe(s)[:240], "extras": extras})
         else:
             out.append({"name": s.get("name") or f"Step {i + 1}", "who": names.get(str(s.get("agent_id") or ""), "Chief"),
                         "does": (s.get("instruction") or "")[:240], "extras": extras})  # fmt: skip
@@ -241,13 +256,14 @@ async def request_create(ctx, template: str = "", name: str = "", mode: str = ""
         if mode:
             body["mode"] = mode
         if steps is not None:
-            body["steps"] = [_step(s, agents) for s in steps]
+            cat = await plugins.catalog(ctx.db, ctx.user)
+            body["steps"] = [_step(s, agents, cat) for s in steps]
         if merge is not None:
             body["merge"] = _step(merge, agents)
         if trigger is not None:
             body["trigger"] = trigger
         if options is not None:
-            body["options"] = {**(body.get("options") or {}), **{k: v for k, v in options.items() if k in ("memory", "approve_before_run", "budget")}}
+            body["options"] = {**(body.get("options") or {}), **_options(options)}
         cleaned = service.clean_workflow(body)
         await service.check_agents(ctx.db, ctx.user, cleaned)
         row, _ = await service.create(ctx.db, ctx.user, cleaned, template_key=template or "", proposed=True)
@@ -273,13 +289,14 @@ async def request_update(ctx, workflow: str, name: str = "", mode: str = "", ste
         if mode:
             changes["mode"] = mode
         if steps is not None:
-            changes["steps"] = [_step(s, agents) for s in steps]
+            cat = await plugins.catalog(ctx.db, ctx.user)
+            changes["steps"] = [_step(s, agents, cat) for s in steps]
         if merge is not None:
             changes["merge"] = _step(merge, agents)
         if trigger is not None:
             changes["trigger"] = trigger
         if options is not None:
-            changes["options"] = {k: v for k, v in options.items() if k in ("memory", "approve_before_run", "budget")}
+            changes["options"] = _options(options)
         if enabled is not None:
             changes["enabled"] = bool(enabled)
         if not changes:

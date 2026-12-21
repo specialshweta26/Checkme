@@ -14,7 +14,19 @@ function openLink(event: { preventDefault: () => void }, href: string, filename 
   window.open(href, "_blank", "noopener,noreferrer");
 }
 
-function inline(text: string): ReactNode[] {
+/** A long bare address (a signed storage link, mostly) shows as its file name or site; the link itself is unchanged. */
+export function shortUrl(url: string): string {
+  if (url.length <= 80) return url;
+  try {
+    const u = new URL(url);
+    const last = decodeURIComponent(u.pathname.split("/").filter(Boolean).pop() || "");
+    return /\.\w{2,5}$/.test(last) && last.length <= 80 ? last : `${u.hostname}/…`;
+  } catch {
+    return `${url.slice(0, 60)}…`;
+  }
+}
+
+export function inline(text: string): ReactNode[] {
   const parts = text.split(/(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\([^)]+\)|https?:\/\/[^\s<>]+)/g);
   return parts.map((part, i) => {
     if (part.startsWith("**") && part.endsWith("**")) return <strong key={i}>{part.slice(2, -2)}</strong>;
@@ -37,7 +49,7 @@ function inline(text: string): ReactNode[] {
       const href = part.replace(/[.,;:!?)]+$/, "");
       return (
         <a key={i} href={href} target="_blank" rel="noreferrer" onClick={(event) => openLink(event, href)}>
-          {part}
+          {shortUrl(part)}
         </a>
       );
     }

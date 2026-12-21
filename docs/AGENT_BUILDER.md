@@ -167,19 +167,63 @@ A step that fails now keeps its conversation, so run history links to it even th
 
 ## Canvas
 
-The editor's **Team** section has a **Canvas** view (`apps/web/app/workflows/Canvas.tsx`) next to the **List** view
-(OpenHuman parity, group 3 phase 4). Phones start on List; the choice is remembered in the browser.
+The editor opens on a canvas (`apps/web/app/workflows/Canvas.tsx`, no graph library); **List** shows the same workflow
+as a list.
 
-- **What it shows:** the trigger, every step (blocks with a dashed border and their type), the lead step, and a Result
-  node, joined by the edges the mode implies. Sequential workflows go in order. Parallel workflows fan out and then
-  merge. A router shows "one of", and a supervisor shows two-way edges. A condition is a dashed edge labelled `if …`,
-  with an "else skip" edge around the step. A loop (`for_each`) is an arc labelled "each".
-- **Live status:** each node shows the latest run's status (Done, Running, Failed, Needs approval, …), with a coloured
-  edge. It updates with the run history's polling.
-- **Arranging:** drag a node to move it. Positions go in `options.layout` (`{node_id: {x, y}}`, clamped to
-  0-4000 px, at most 40 nodes; `service.clean_layout`) and are saved with **Save**. **Reset layout** goes back to the
-  automatic layout.
-- **Editing stays in the form:** clicking a node opens its step form below the canvas.
+- **Left to right:** the trigger, blocks, router and result are icon tiles; an agent step is a wider node. Branches and
+  router paths stack; a supervisor's workers sit in a row under it.
+- **Plug-ins under each agent:** Model, Memory, Knowledge, Database, Tools and Hand over. A dashed "+" is an empty slot.
+  Clicking one opens that setting.
+- **Settings beside the board:** a node, a plug-in or a "+" opens a panel on the right (a sheet from the bottom on
+  phones). "+" on a line inserts a step there and offers every step type.
+- **Moving around:** drag the board or scroll; the buttons, or ctrl and wheel, zoom; the percentage fits the board;
+  **Full screen** fills the window (Esc leaves). With a mouse, nodes drag. **Tidy up** returns to the automatic layout.
+- **Positions** are in `options.layout` with a marker key `_h`. Layouts without it were made for the older top-to-bottom
+  canvas and are ignored.
+- **Runs:** each node shows the latest run's status, and finished lines turn green.
+
+## Agent plug-ins
+
+Set on the canvas (`PluginEditor.tsx`), by an agent in chat, or over the API. All are optional.
+
+| Plug-in | Stored on the step | Meaning |
+| --- | --- | --- |
+| Model | `model: {"use": "fast"}` or `{"key_id", "model"}` | Lumio's small model, or a model on one of the user's own keys. Empty: the agent's own model |
+| Memory | `options.memory` (whole workflow) | The agent always has the user's memory; this adds what earlier runs did |
+| Knowledge | `scope.knowledge` | Which linked knowledge bases (and their graphs) the step may search |
+| Databases, apps, APIs | `scope.connectors`, `scope.apis` | Which connections the step may use |
+| Skills | `scope.skills` | Which of the agent's skills it may use |
+| Hand over | `handoff: [agent ids]` (up to 4) | Agents the step may give part of its work to, with `ask_teammate`; they use their own tools and memory |
+
+`GET /api/workflows/plugins` lists what the signed-in user can pick. Ids are checked against the user on save, so a
+workflow can't name another user's agent, key, knowledge base or connection.
+
+**Embeddings** are not chosen per node. Lumio's memory uses one embedding model for everyone, because vectors from
+different models can't be searched together. A linked knowledge base uses its own.
+
+## From a prompt
+
+- **Workflows page:** a sentence becomes a workflow (`POST /api/workflows/draft`, `drafting.py`). It is saved as a
+  proposal: off, unable to run, deleted after 7 days. The canvas opens with a summary and what still needs connecting.
+- **In the editor:** "Describe a change" sends the open workflow as `current`. The changed version comes back unsaved,
+  with **Undo change**.
+- **In any agent's chat:** `workflow_create` makes the same kind of proposal. The card shows a small diagram with
+  **Save & enable** and **Open canvas**.
+
+## Runs in the conversation
+
+A step's agent gets its task in tagged blocks (`engine.build_prompt`). People never see those: `readable.py` parses the
+message into the task, what the run started with, and what earlier steps returned, and the chat draws that as a card
+(`WorkflowStepMessage.tsx`). It works on messages saved before this existed. JSON is shown as tables and lists
+(`ReadableValue.tsx`) and long signed links as a file name. The last step is asked to lead with a one-sentence result.
+
+## Many users, many workers
+
+- Every read and write is filtered by the signed-in user; ids in a workflow are checked against that user.
+- Runs are claimed in Postgres (`claim_token`, heartbeats), so workers can be added and one that dies has its run picked
+  up by another. Nothing about a run is kept in a process.
+- The prompt rate limit is in Redis, shared by all API processes. The canvas keeps its state in the browser and the
+  database, so any API process can serve it.
 
 ## Steps without an agent
 
@@ -227,6 +271,10 @@ automations don't appear in Routines.
   Redirects aren't followed.
 
 A failed delivery is recorded and never fails the run.
+
+`deliver.channels` sends to the user's own linked channels (`whatsapp`, `telegram`, `slack`, `discord`, `email`,
+`teams`, `signal`). `deliver.teams_url` posts a card to a Teams channel; it is stored encrypted and only a hint is
+returned, like `slack_url`.
 
 ## Approval before a run
 

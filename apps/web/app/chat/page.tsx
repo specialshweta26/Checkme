@@ -1,5 +1,7 @@
 "use client";
 
+import { ReadableValue, jsonOf } from "../components/ReadableValue";
+import { WorkflowStepMessage } from "../components/WorkflowStepMessage";
 import { WorkflowProposalCard, isWorkflowProposal } from "../components/WorkflowProposalCard";
 import { FormEvent, Fragment, useEffect, useRef, useState, type CSSProperties } from "react";
 import { dayLabel, msgFull, msgTime, replyDelay, startsNewDay } from "./time";
@@ -1082,7 +1084,11 @@ export default function ChatPage() {
                   <span>{dayLabel(m.meta?.at)}</span>
                 </div>
               ) : null}
-              {m.role === "user" ? (
+              {m.role === "user" && m.meta?.workflow_step ? (
+                <div className="turn">
+                  <WorkflowStepMessage brief={m.meta.workflow_step} />
+                </div>
+              ) : m.role === "user" ? (
                 <div className="turn user">
                   {m.meta?.uploads?.length ? (
                     <div className="user-files">
@@ -1122,7 +1128,7 @@ export default function ChatPage() {
                     </div>
                   ) : null}
                     <div className="group-bubble" style={tileStyle}>
-                      <Markdown text={m.content} />
+                      {m.meta?.workflow && jsonOf(m.content) !== undefined ? <ReadableValue value={jsonOf(m.content)} /> : <Markdown text={m.content} />}
                     </div>
                       </>
                     );
