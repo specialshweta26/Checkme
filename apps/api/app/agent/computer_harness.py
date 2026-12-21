@@ -825,6 +825,13 @@ async def run_code(ctx, code: str, timeout: int = 120) -> Any:
         if runs:
             _changed_computer(ctx, "another script")  # a different script may have written files the next one reads
             key = (key[0], getattr(ctx, "_computer_changes", 0))
+        # Only recognize a single pure print expression. Other Python stays on the sandbox path.
+        from app.jobs import builtin
+        if builtin.eligible(ctx) and len(code) <= 1024 and code.strip().startswith("print("):
+            result = await builtin.execute(ctx, {"operation": "script"}, code)
+            if result.get("ok"):
+                runs[key] = {"ok": True, "provider": "builtin", "stdout": str(result["value"]) + "\n", "exit_code": 0}
+                return runs[key]
         out = await run_computer(ctx, "run_code", {"code": code, "timeout": max(10, min(int(timeout or 120), 300))})
         if isinstance(out, dict) and out.get("ok", True) is not False and out.get("exit_code") in (0, None) and not out.get("error") \
                 and isinstance(out.get("stdout"), str) and not out.get("status"):

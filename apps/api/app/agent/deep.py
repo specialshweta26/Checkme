@@ -3780,6 +3780,8 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         for fn in (workflow_templates, workflow_list, workflow_runs, workflow_run, workflow_create, workflow_update)
     )
     tools.extend(extra_harness_tools(ctx))
+    from app.jobs import builtin
+    tools.extend(builtin.tools(ctx))
     from app.api_connections import tool as api_tool
 
     tools.extend(api_tool.tools(ctx))

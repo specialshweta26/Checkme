@@ -327,6 +327,8 @@ async def execute_run(run_id, *, run_step=None, decide=None) -> None:
             step_runner = capped(step_runner, int(spec["turns_per_run"]))
         beat = asyncio.create_task(_heartbeat(run_id, token), name=f"workflow-heartbeat-{run_id}")
         chain = [str(x) for x in (run.meta or {}).get("chain") or []] + [str(wf_id)]
+        from app.jobs import builtin
+        scope = builtin.workflow.set((user_id, run_id) if trigger in ("schedule", *service.UNTRUSTED_TRIGGERS) else None)
         try:
             result = await engine.execute(
                 spec,
@@ -345,6 +347,7 @@ async def execute_run(run_id, *, run_step=None, decide=None) -> None:
             log.exception("workflow run %s failed", run_id)
             result = {"status": "failed", "output": "", "error": str(exc)[:800] or type(exc).__name__, "steps": None}
         finally:
+            builtin.workflow.reset(scope)
             beat.cancel()
         values = {
             "status": result["status"],

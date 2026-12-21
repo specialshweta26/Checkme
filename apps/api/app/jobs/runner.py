@@ -97,6 +97,10 @@ async def _on_its_computer(server_token, run):
 
 def job_query(job: AgentJob) -> str:
     query = service.next_query(job)
+    if job.kind in ("scheduled", "event") and (job.meta or {}).get("client") != "desktop":
+        query = ("Prefer worker_data for arithmetic, inclusive sum_squares, CSV/JSON analysis and small XLSX or PDF "
+                 "reports. Use direct connectors and web_fetch for reads. Use the configured computer only when "
+                 "these cannot perform the task. Do not repeat external writes.\n" + query)
     if (job.meta or {}).get("history"):
         return query
     if job.kind == "event":
@@ -316,6 +320,8 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
         if isinstance(result, dict):
             result = await _gave_up_check(job, query, result, progress.steps, db, user, agent)
         await db.refresh(job)  # picks up a cancel (and heartbeats) written by other sessions
+        if getattr(job, "_builtin_used", False) and job.execution_provider == "api":
+            job.execution_provider = "builtin"
         if server_place and server_place.moved:
             job.execution_provider = "server_then_cloud"
         if job.status == "cancelled":

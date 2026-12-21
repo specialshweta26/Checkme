@@ -98,3 +98,26 @@ decisions based on observed load.
    `CHECKME_BURST_SIZE=1000 python -m pytest -qs tests/test_jobs_db.py -k synchronized_burst`
    with CHECKME_TEST_DATABASE_URL set. This measures queue insertion only. Measure actual
    model, connector and sandbox latency separately before making capacity commitments.
+
+## Built-in operations on the existing Linux worker
+
+Scheduled and event jobs and their automated workflow steps can call `worker_data`.
+It accepts arithmetic, inclusive sums of squares, CSV or flat JSON filtering, grouped
+count/sum/average/min/max and small XLSX or text PDF exports. Reports support up to
+2,000 rows. PDF text uses Windows-1252. Use the computer for other scripts or formats.
+A single numeric print such as `print(sum(i*i for i in range(1,118)))` can be translated
+to predefined arithmetic. No customer Python bytecode runs on the worker.
+
+The parent validates ownership, streams at most 10 MiB per upload and stores output
+under the current user. A fresh Linux child receives only the operation and input on
+stdin, with an empty environment, closed inherited descriptors and no root privileges.
+A default-deny seccomp filter blocks file opens, networking and process creation before
+reading input. Limits per child are 128 MiB address space, 10 CPU seconds and 1 MiB
+serialized output. One slot per worker process serializes calculations and a 30-second
+timeout bounds queueing and calculation. These controls apply to this fixed tool only.
+They do not make the application container a general-purpose code sandbox.
+
+The job result provider is `builtin` after successful local work unless a computer
+was also requested. Worker logs identify the operation and job ID without input data.
+The original sandbox path handles unsupported run_code requests. A report upload or
+external action is never automatically repeated by the built-in engine.

@@ -32,6 +32,7 @@ dependencies = [
     "pillow>=10.0",
     "python-docx>=1.1",
     "openpyxl>=3.1",
+    "xlsxwriter>=3.2",
     "python-pptx>=1.0",
     "daytona>=0.226",
     "e2b-desktop>=2.7",

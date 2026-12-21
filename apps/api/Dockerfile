@@ -1,6 +1,6 @@
 FROM python:3.12-slim
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libseccomp2 \
  && arch="$(dpkg --print-architecture)" \
  && case "$arch" in amd64) node_arch=x64 ;; arm64) node_arch=arm64 ;; *) echo "unsupported $arch"; exit 1 ;; esac \
  && curl -fsSL "https://nodejs.org/dist/v22.21.1/node-v22.21.1-linux-${node_arch}.tar.gz" | tar -xz -C /usr/local --strip-components=1 \
