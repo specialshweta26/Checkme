@@ -121,6 +121,11 @@ SHELL_APPROVAL = "shell-approval"
 # for an offline app (which would send the command to the cloud computer instead).
 SHELL_APPROVAL_WAIT_S = 120
 APPROVAL_TOOLS = frozenset({"exec", "run_code"})
+# A desktop app that can isolate commands says `sandbox` (plus its OS backend, `sandbox-seatbelt` on a Mac;
+# nothing more elsewhere) and `docker` when Docker is running there. Each exec/run_code job then carries
+# the user's sandbox policy (app/desktop/prefs.py), which the app enforces (apps/desktop/src-tauri/src/sandbox.rs).
+SANDBOX = "sandbox"
+DOCKER = "docker"
 
 
 async def with_agent_browser(user_id, tool: str, args: dict) -> tuple[dict, dict | None]:
@@ -311,6 +316,10 @@ async def call_local(user_id, tool: str, args: dict | None = None) -> dict:
     args, refused = await with_agent_browser(user_id, tool, dict(args or {}))
     if refused is not None:
         return refused
+    if tool in APPROVAL_TOOLS:
+        from app.desktop.prefs import sandbox_policy
+
+        args = {**args, "sandbox": await sandbox_policy(user_id)}
     timeout = 90 if tool.startswith("browser") or tool in {"computer_observe", "computer_act", "computer_ui", "office_app", "boot", "screen_png"} else 60
     try:
         timeout = int((args or {}).get("timeout") or timeout)
@@ -430,11 +439,14 @@ async def local_browser_frame(user_id) -> bytes:
 
 
 async def wants_local_computer(db: AsyncSession, user: User) -> bool:
-    """Desktop app: use this machine even before the sidecar is marked online. Never E2B."""
+    """Desktop app: use this machine even before the sidecar is marked online. Never E2B. Website: use it only while
+    the desktop app is online and the user lets website chats use their computer (app/desktop/prefs.py)."""
     from app.desktop.client import prefer_local
 
     if not prefer_local():
-        return False
+        from app.desktop.prefs import use_my_computer
+
+        return await use_my_computer(db, user)
     row = await laptop_row(db, user)
     if row is not None and (not row.enabled or stored_prefer(row) == "cloud"):
         return False

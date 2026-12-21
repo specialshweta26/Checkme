@@ -116,9 +116,11 @@ def event(job: AgentJob, kind: str, text: str, data: dict | None = None, agent_n
 
 
 def _client_kind() -> str:
-    from app.desktop.client import client_kind
+    from app.desktop.client import client_kind, on_my_computer_from_web
 
-    return client_kind()
+    # A website turn working on the user's computer still starts background jobs on the cloud computer: the laptop
+    # can close before they finish.
+    return "web" if on_my_computer_from_web() else client_kind()
 
 
 def new_job(

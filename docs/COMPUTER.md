@@ -1,7 +1,7 @@
 # The cloud computer: shell, toolchain and template
 
 Every agent has a cloud computer: an E2B Desktop sandbox per user (or Daytona when configured, see LLD §7.2).
-The website always uses that cloud computer. The Lumio desktop app (Mac/Windows, `apps/desktop`) runs files, the
+The website uses that cloud computer unless the user's desktop app is online ([SANDBOX.md](SANDBOX.md)). The Lumio desktop app (Mac/Windows, `apps/desktop`) runs files, the
 browser, and teaching on this machine. File tools only work inside folders the user granted (native picker; review/revoke
 in **This computer**). Terminal and `run_code` ask the user to allow each run in a native prompt. `write_file`, `copy_file` and `move_file` create missing folders inside a granted folder. Shell, files,
 browser, live screen, boot, and teaching never open E2B from the desktop app, including background jobs it starts.
@@ -19,8 +19,10 @@ browser, live screen, boot, and teaching never open E2B from the desktop app, in
 | teach a skill | every agent | cloud computer (xinput in the sandbox) | this computer (OS clicks + Lumio browser) |
 | `user_computer_shell` | only when a local computer is paired | the user's machine (approval required) | same machine with extra confirmation |
 
-- The website never uses the laptop, even if the desktop app is paired and online (`X-Lumio-Client` is `web` unless the
-  Tauri app injects `desktop`).
+- A website chat uses the user's computer instead of the cloud computer while their desktop app is online, if they
+  allow it (**Sandbox and your computer**, on by default) and the app can sandbox commands (or they turned the sandbox
+  off). The turn decides once when it starts and then runs as a desktop turn; background jobs it starts stay on the
+  cloud computer. Otherwise the website uses the cloud computer. See [SANDBOX.md](SANDBOX.md).
 - When the sidecar is offline, desktop shell/files return `computer_unavailable` ("The Lumio desktop app is not connected") instead of running on E2B, where paths on the user's Mac don't exist. Background jobs started from the desktop app record `meta.client = "desktop"` and run as desktop turns, so the same holds for them and for the jobs they delegate.
 - When no local computer is connected, `user_computer_shell` is not offered. If an older prompt or skill still calls it, the
   command runs on the cloud computer (`LOCAL_SHELL_FALLBACK_TO_CLOUD=1`) and the result says `ran_on: cloud_computer`.

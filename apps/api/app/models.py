@@ -52,6 +52,9 @@ class User(Base):
     meeting_prefs: Mapped[dict] = mapped_column(JSONB, default=dict)
     # Look of the app (app/account/appearance.py): text size, corners, borders, theme colours, fonts, background.
     appearance: Mapped[dict] = mapped_column(JSONB, default=dict)
+    # How the agent uses this user's own computer (app/desktop/prefs.py): the desktop sandbox, and whether website
+    # chats run on the computer while its desktop app is online.
+    computer_prefs: Mapped[dict] = mapped_column(JSONB, default=dict)
 
 
 class BrowserProfile(Base):

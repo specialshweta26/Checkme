@@ -4156,12 +4156,18 @@ def shell_routing_hint(connectors: list | None, agent=None) -> str:
     """Prompt lines that route installs/commands to the right computer (docs/COMPUTER.md)."""
     from app.agent.coding import is_coding_agent
     from app.agent.computer_harness import LOCAL_PROVIDERS
-    from app.desktop.client import prefer_local
+    from app.desktop.client import on_my_computer_from_web, prefer_local
 
     local = any(getattr(c, "provider", "") in LOCAL_PROVIDERS for c in (connectors or []))
     if prefer_local() and local:
+        where = (
+            "The user is on the Lumio website, and their Lumio desktop app is online, so you work on their own "
+            "computer through it, not on the cloud computer. "
+            if on_my_computer_from_web()
+            else "You are in the Lumio desktop app on this computer. "
+        )
         text = (
-            "You are in the Lumio desktop app on this computer. The user states an outcome in ordinary language; "
+            where + "The user states an outcome in ordinary language; "
             "you plan and carry it out. Do not ask them to click through routine steps. "
             "Desktop, Documents, and Downloads are already granted. list_dir and read_file ~/Desktop (or ~/Documents, ~/Downloads) "
             "directly, including CSV and other files inside them. read_file on a CSV or TSV summarizes the whole table on this computer (row counts, status breakdowns, numeric totals), even when the file is many megabytes. Use that summary. Never ask the user to enable Terminal to analyze a granted spreadsheet. Never say files are limited to ~/Lumio. "
@@ -4171,7 +4177,10 @@ def shell_routing_hint(connectors: list | None, agent=None) -> str:
             "search_files finds a file by the words the user used, across every granted folder. list_files with no path lists those folders. "
             "list_dir, read_file, write_file, edit_file, and search_files stay on this computer. To change part of a file (fix a link, add an index line), use edit_file; it needs no overwrite question. If the desktop app is offline, say so and stop. Do not read those files on the cloud computer. "
             "A missing path on the cloud machine does not mean the file is missing on this Mac. "
-            "shell and run_code run directly on this computer; never ask the user to approve or confirm a run. Use them when the task needs them, not for file work the file tools do. Only if a result says need=shell_approval (the user turned on asking first and said no), nothing ran: tell the user and do not retry it or do it another way. "
+            "shell and run_code run on this computer inside the user's sandbox when it is on: they can write only in "
+            "granted folders and caches, cannot read secrets such as ~/.ssh, and may have no network. A result that says "
+            "it was blocked by the sandbox means exactly that: say so; do not work around it. "
+            "Never ask the user to approve or confirm a run. Use them when the task needs them, not for file work the file tools do. Only if a result says need=shell_approval (the user turned on asking first and said no), nothing ran: tell the user and do not retry it or do it another way. "
             "Ask before overwrite, delete, bulk changes, sending forms, purchasing, or publishing. "
             "To operate an installed app, call computer_use: discover, then inspect, then launch. Trust its status and evidence. "
             "If status is needs_approval or unsupported, stop and say so. Do not retry a refused step through clicks or the shell. "
@@ -5236,10 +5245,25 @@ async def run_deep_agent(
     from app.desktop.client import client_kind as current_client
     from app.desktop.client import reset_client_kind, set_client_kind
 
+    from app.desktop.client import on_my_computer_from_web, reset_from_web, set_from_web
+
     kind = (client_kind or current_client() or "web").strip().lower()
     if kind not in {"desktop", "web"}:
         kind = "web"
+    from_web = kind == "desktop" and on_my_computer_from_web()  # a teammate's nested run keeps its caller's
+    if kind == "web" and job is None and db is not None:
+        # Website chats work on the user's computer while its desktop app is online and sandboxed, instead of the
+        # cloud computer (docs/SANDBOX.md). Decided once per turn; background jobs stay on the cloud computer.
+        from app.desktop.prefs import use_my_computer
+
+        try:
+            from_web = await use_my_computer(db, user)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("use-my-computer check failed: %s", type(exc).__name__)
+        if from_web:
+            kind = "desktop"
     token = set_client_kind(kind)
+    from_web_token = set_from_web(from_web)
     from app.agent.meter import AGENT
 
     from app.agent_browsers import service as agent_browsers
@@ -5299,6 +5323,7 @@ async def run_deep_agent(
             AGENT.reset(agent_token)
         llm_gateway.leave(choice_tokens)
         agent_browsers.BROWSER_SPACE.reset(browser_token)
+        reset_from_web(from_web_token)
         reset_client_kind(token)
 
 
