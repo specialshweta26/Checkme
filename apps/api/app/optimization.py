@@ -16,7 +16,10 @@ async def enabled(uid):
         return False
     try:
         async with asyncio.timeout(0.5):
-            return await get_redis().get(decisions.keys(uid)[0]) == b"optimize"
+            value = await get_redis().get(decisions.keys(uid)[0])
+            if value:
+                costs.mode(value.decode())
+            return value == b"optimize"
     except Exception:
         return False
 

@@ -91,3 +91,13 @@ async def test_mail_shortcuts(monkeypatch):
     assert (await optimization.mail("u", payload, True))[1] is None
     data["mode"] = "shadow"
     assert (await optimization.mail("u", payload, True))[1] is None
+
+
+def test_only_resolve_known_legacy_embedding_gap():
+    r = entry("off", 0)
+    r.usage.update(models={"text-embedding-3-small": [37, 0, 0, 1]}, missing=True)
+    report = costs.summarize([r])
+    assert report["recent"][0]["llm"] == pytest.approx(0.00000074)
+    assert not report["recent"][0]["missing"]
+    r.usage.update(version=2)
+    assert costs.summarize([r])["recent"][0]["missing"]

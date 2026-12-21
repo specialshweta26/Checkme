@@ -17,7 +17,11 @@ from app.models import ProcessingCost
 
 CURRENT: ContextVar[dict | None] = ContextVar("processing_cost", default=None)
 FEATURES = ("scheduled", "event", "inbox", "workflow")
-RATES = {"gpt-6-luna": [0.10, 0.50, 0.01], "gpt-5.4-nano": [0.20, 1.25, 0.02]}
+RATES = {
+    "text-embedding-3-small": [0.02, 0, 0.02],
+    "gpt-6-luna": [0.10, 0.50, 0.01],
+    "gpt-5.4-nano": [0.20, 1.25, 0.02],
+}
 
 
 def begin(uid, feature, group):
@@ -84,7 +88,7 @@ def price(u, table):
 
 @asynccontextmanager
 async def track(factory=None):
-    u = dict(models={}, requests=0, tokens=0, decisions=0.0, seconds=0.0, e2b=0.0, missing=False)
+    u = dict(version=2, models={}, requests=0, tokens=0, decisions=0.0, seconds=0.0, e2b=0.0, missing=False)
     r = dict(usage=u, mode="off")
     token = CURRENT.set(r)
     try:
@@ -140,6 +144,17 @@ def summarize(records):
     recent = []
     for r in records:
         u = r.usage
+        # The first release didn't price text-embedding-3-small. Resolve only that known gap
+        # on read and leave recorded generation prices unchanged.
+        if (
+            u["missing"]
+            and not u.get("version")
+            and not u["seconds"]
+            and not (u["requests"] and not u["tokens"])
+            and "text-embedding-3-small" in u["models"]
+        ):
+            u = {**u, "missing": False}
+            price(u, RATES)
         row = rows[r.feature]
         row["runs"] += 1
         for k in ("llm", "decisions", "e2b", "seconds", "tokens", "requests", "missing"):
