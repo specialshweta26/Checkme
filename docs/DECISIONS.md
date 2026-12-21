@@ -14,3 +14,15 @@ Default limits on both services are DECISIONS_DAILY_LIMIT=100 attempts per user 
 Provider reference https://developers.openai.com/api/docs/guides/decisions
 
 For a scoped trial, start with Decisions off and select a single watch in Quality. Compare only this watch uses a 30-minute Redis expiry and processes only the selected watch’s event triage. Choose Off to stop it early.
+
+## Cost savings and Optimize
+
+Quality → Cost savings shows account-wide execution attempts, including retries, since this release. The chart covers the latest 5,000 attempts in the selected UTC period. The run ledger in Postgres contains model names, counts, costs, mode and hashed comparison groups. It stores no prompts or answers. A separate usage meter still enforces existing budgets.
+
+Select Optimize only after checking Compare only results. It keeps the workflow confidence threshold. For event jobs a complete, unredacted, explicit condition can skip an agent on a negative prediction at or above 99% confidence. Incomplete or uncertain inputs fall through to normal triage. Eligible single-message inbox cards use a 98% threshold. Self-mail, long messages and known senders retain existing checks. No mail is sent or deleted by a shortcut. Preview classification runs the current policy on a transient copy and can use provider credits.
+
+Scheduled shortcuts accept exact, bounded integer arithmetic instructions such as “Calculate 735 × 735”. For a public JSON condition, use an instruction such as “Only if JSON https://example.org/status field state equals down, report an outage”. The worker reads a public HTTPS source with IP pinning, no cookies, credentials or redirects. A known mismatch skips the agent. Missing evidence or network errors use normal execution. Free-form prompts alone cannot suppress a schedule. Optimize omits optional shadow quality reviews.
+
+LLM estimates use per-call input, cached input and output at configured MODEL_PRICES, with standard short-context defaults for gpt-6-luna and gpt-5.4-nano. Decisions is priced separately from generation. E2B measures elapsed execution time from a confirmed sandbox handle to the end of the attempt. The default desktop price is $0.000148/s for eight vCPUs and eight GiB. Set E2B_USD_PER_SECOND for custom templates. Unknown rates show partial results. Shared idle time, sandbox startup before a handle is returned, fees, provider discounts and unreported tokens are outside this attribution. These are usage estimates, not provider invoices.
+
+Net savings uses the mean earlier standard LLM and attributed E2B cost for matching work in the same account and reporting window, less optimized LLM, Decisions and E2B costs. Comparison-only Decisions charges are excluded from the reference. Scheduled work is grouped by routine, instruction and trigger route. Event work is grouped by automation and agent, inbox work by connector and triage tier, and workflows by ID and definition. Different inputs can cost different amounts. Missing matches do not generate savings. Compare real outcomes before widening rollout.

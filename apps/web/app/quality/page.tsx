@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { DecisionPanel } from "./DecisionPanel";
+import { CostPanel } from "./CostPanel";
 import { AppShell } from "../components/AppShell";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { AgentSelect, Select } from "../components/Select";
@@ -169,6 +170,7 @@ export default function QualityPage() {
           {notice ? <p className="notice">{notice}</p> : null}
 
           <DecisionPanel />
+          <CostPanel days={days} />
           <section className="routine-tiles quality-tiles" aria-label="Quality at a glance">
             {tiles.map((t) => (
               <div key={t.label} className={`routine-tile tone-${t.t}`}>

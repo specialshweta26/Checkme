@@ -518,6 +518,8 @@ async def ensure_sandbox(row) -> E2BComputer:
         if changed:
             row.credentials_enc = encrypt(creds)
             await _persist(row)
+        from app import costs
+        costs.sandbox()
         return E2BComputer(live)
 
 
@@ -526,6 +528,8 @@ async def existing_sandbox(row) -> E2BComputer | None:
     live = _LIVE.get(_user_key(row))
     if live is None:
         return None
+    from app import costs
+    costs.sandbox()
     return E2BComputer(live)
 
 

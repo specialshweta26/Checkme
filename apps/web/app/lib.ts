@@ -1399,7 +1399,7 @@ export async function channelInstallUrl(channel: string): Promise<string> {
 }
 
 export type DecisionStats = {
-  mode: "off" | "shadow" | "workflow" | `watch:${number}`;
+  mode: "off" | "shadow" | "workflow" | "optimize" | `watch:${number}`;
   enabled: boolean;
   limit: number;
   counts: Record<string, number>;

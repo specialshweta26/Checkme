@@ -738,7 +738,10 @@ async def _classify_one(item: InboxItem, runtime: RuntimeConnector, ctx=None, *,
         _rule_triage(item)
         _count_tier("rule")
         return
-    await _triage_thread(item, runtime, ctx, full=full)
+    from app import costs
+    async with costs.track():
+        costs.begin(getattr(item,"user_id",None),"inbox",(getattr(item,"connector_id",None),full,bool(ctx and (ctx.people or ctx.key_person))))
+        await _triage_thread(item, runtime, ctx, full=full)
 
 
 async def _triage_thread(item: InboxItem, runtime: RuntimeConnector, ctx=None, *, full: bool = False) -> None:
@@ -802,14 +805,18 @@ async def _triage_thread(item: InboxItem, runtime: RuntimeConnector, ctx=None, *
     }
     known_sender = ctx is not None and bool(ctx.people or ctx.key_person)
     if not full and not known_sender:
-        lite = await _lite_triage(payload, ctx)
-        from app import decisions
-        await decisions.evaluate(
-            getattr(item, "user_id", None), "inbox",
-            {"subject": payload.get("subject"), "message": payload.get("latest")},
-            [decisions.MAIL, decisions.URGENCY, decisions.DOCUMENT],
-            reference={"classification": lite["classification"]} if lite and lite.get("classification") else None,
-        )
+        from app import decisions, optimization
+        uid=getattr(item,"user_id",None)
+        comparison,shortcut=await optimization.mail(uid,payload,not getattr(ctx,"from_self",False) and len(payload.get("thread") or [])<=1 and len(str(thread.get("body") or item.snippet or ""))<2500)
+        if shortcut=="discard":
+            lite={"classification":"discard","summary":clip(payload.get("subject") or "Informational message",240),
+                  "key_points":[clip(str(payload.get("latest") or ""),200)]}
+        elif shortcut:
+            lite=None
+        else:
+            lite=await _lite_triage(payload,ctx)
+            if comparison and lite and lite.get("classification"):
+                await decisions.compare(uid,comparison,"classification",lite["classification"])
         if lite is not None and lite.get("classification") == "discard":
             apply_triage(item, {**lite, "draft": "No reply is needed to this message."})
             _count_tier("small")

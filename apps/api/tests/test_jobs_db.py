@@ -727,3 +727,26 @@ async def test_watch_key_upgrade(factory, monkeypatch):
         assert row.state["private"] == value
         monkeypatch.setattr(settings, "watch_encryption_key", "unexpected")
         assert sources.unseal(value) == {}
+
+
+@pytest.mark.asyncio
+async def test_processing_cost_records_are_scoped(factory, monkeypatch):
+    from app import costs
+    from app.agent import usage
+    user, _ = await _user_and_agent(factory)
+    other, _ = await _user_and_agent(factory)
+    monkeypatch.setattr(costs.get_settings(),"e2b_usd_per_second",.000148)
+    async with costs.track(factory):
+        costs.begin(user.id,"scheduled","no prompt stored")
+        usage.add("gpt-6-luna",1000,100,500)
+        costs.decision({"input_tokens":100})
+        costs.sandbox()
+        costs.CURRENT.get()["started"] -= 5
+    async with factory() as db:
+        report=await costs.report(db,user.id,1)
+        record=report["recent"][0]
+        assert record["llm"]==pytest.approx(.000105)
+        assert record["decisions"]==pytest.approx(.00001)
+        assert record["e2b"]>=.00074
+        assert "no prompt stored" not in str(report)
+        assert not (await costs.report(db,other.id,1))["recent"]

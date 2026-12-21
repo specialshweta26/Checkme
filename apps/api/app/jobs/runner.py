@@ -190,7 +190,8 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
         from app.agent.deep import run_deep_agent
 
         agent_impl = run_deep_agent
-    async with session_factory() as db:
+    from app import costs, optimization
+    async with costs.track(session_factory), session_factory() as db:
         job = await db.get(AgentJob, job_id)
         if job is None:
             return "missing"
@@ -235,12 +236,24 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
         capped = await _over_user_cap(db, job, user)
         if capped:
             return capped
+        if job.kind in ("scheduled","event"):
+            costs.begin(user.id,job.kind,(job.agent_id,job.scheduled_task_id,meta.get("automation_id"),job.prompt if job.kind=="scheduled" else ""))
+            costs.mark(partial=bool(meta.get("history") or meta.get("next_query")))
         if job.kind == "event" and not meta.get("triage") and not meta.get("history") and not meta.get("next_query"):
             skipped = await _triage_event(db, job, user, agent)
             if skipped:
                 return skipped
             meta = job.meta or {}
-        if job.kind == "scheduled" and not meta.get("decision_shadow"):
+        if job.kind=="scheduled" and not any(meta.get(k) for k in ("history","next_query","confirmations","pending")) and not meta.get("client"):
+            quick=await optimization.schedule(user.id,job.prompt or "")
+            if quick is not None:
+                job.execution_provider="builtin"
+                job.status,job.result,job.finished_at="done",quick,datetime.now(timezone.utc)
+                db.add(service.event(job,"result",quick,{"status":"done"}))
+                await service.after_terminal(db,job)
+                await db.commit()
+                return job.status
+        if job.kind == "scheduled" and not meta.get("decision_shadow") and not await optimization.enabled(user.id):
             from app import decisions
             prediction = await decisions.evaluate(
                 user.id, "scheduled", job.prompt,
@@ -303,6 +316,7 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
 
             if isinstance(exc, run_cancel.TurnCancelled) or run_cancel.is_cancelled():
                 return await _stopped(db, job, _limit_reason(), progress.steps)
+            costs.mark(failed=True)
             log.exception("job %s failed", job.id)
             await db.rollback()
             await db.refresh(job)
@@ -328,7 +342,7 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
         await tracer.flush()
         if isinstance(result, dict):
             result = await _gave_up_check(job, query, result, progress.steps, db, user, agent)
-        if job.kind in ("event", "scheduled") and isinstance(result, dict) and result.get("text"):
+        if job.kind in ("event", "scheduled") and isinstance(result, dict) and result.get("text") and not await optimization.enabled(user.id):
             from app import decisions
             await decisions.evaluate(user.id, "review", {"task": query[:2000], "answer": str(result["text"])[:3500]},
                                      [decisions.QUALITY], agent_id=agent.id)
@@ -342,6 +356,7 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
             return job.status
         for ev in service.apply_outcome(job, query, result):
             db.add(ev)
+        costs.mark(failed=job.status in {"cancelled","failed"},partial=job.status!="done" or bool(meta.get("history") or meta.get("next_query")))
         if job.status == "waiting_approval" and job.scheduled_task_id:
             from app.tasks.service import sync_queued_run
             await sync_queued_run(db, job)
@@ -420,17 +435,15 @@ async def _triage_event(db, job: AgentJob, user, agent) -> str | None:
             f"Name: {row.name}\nTrigger: {row.trigger_type or 'webhook'} {row.trigger}\n"
             f"Condition: {row.condition or 'No additional condition.'}\nAction: {row.action}"
         )
-    t = await inbound.triage(job.prompt or "", source=inbound.EVENT, context=context, db=db, user=user, agent=agent)
-    meta = dict(job.meta or {})
-    from app import decisions
-
-    watch = row is not None and row.trigger_type in ("source", "page", "inbox")
-    evaluation = await decisions.evaluate(
-        user.id, "watch" if watch else "event", context + "\n" + (job.prompt or ""),
-        [decisions.predicate("relevant", "Does this event match the automation condition and merit action?"),
-         decisions.URGENCY, decisions.CAPABILITY, decisions.DOCUMENT],
-        agent_id=agent.id, watch_id=row.id if watch else None, reference={"relevant": t.kind != inbound.IGNORE},
-    )
+    from app import decisions, optimization
+    evaluation,skip=await optimization.event(user.id,agent.id,row,job.prompt,context)
+    if skip:
+        t=inbound.Triage(inbound.IGNORE,reason="High-confidence mismatch with your condition.",by="decisions")
+    else:
+        t=await inbound.triage(job.prompt or "", source=inbound.EVENT, context=context, db=db, user=user, agent=agent)
+        if evaluation:
+            await decisions.compare(user.id,evaluation,"relevant",t.kind!=inbound.IGNORE)
+    meta=dict(job.meta or {})
     if evaluation:
         meta["decision_shadow"] = evaluation["answers"]
     meta["triage"] = t.as_meta()

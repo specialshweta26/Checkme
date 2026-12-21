@@ -23,7 +23,7 @@ export function DecisionPanel() {
   useEffect(() => { void refresh(); void listWatches().then(setWatches).catch(()=>{}); }, []);
   const c = stats?.counts || {};
   const sample = stats?.sample;
-  const modes: Record<string,string> = { off: "Off", shadow: "Compare only", workflow: "Use in workflows" };
+  const modes: Record<string,string> = { off: "Off", shadow: "Compare only", workflow: "Use in workflows", optimize: "Optimize" };
   const errors = Object.keys(c).filter(k => k.startsWith("http_")).map(k => k.replace("http_", "HTTP ")).join(", ");
   return (
     <section className="routine-tile" style={{marginBottom: 20, padding: 18}} aria-label="OpenAI Decisions">
@@ -32,7 +32,7 @@ export function DecisionPanel() {
         {stats && <span className="muted">{stats.enabled ? (modes[stats.mode] || "Comparing only " + (watches.find(w=>"watch:"+w.id===stats.mode)?.name || "one watch") + " for up to 30 minutes") : "Unavailable"}</span>}
         <button className="btn secondary small" disabled={busy} onClick={()=>void refresh()}>Refresh usage</button>
       </div>
-      <p className="muted">Account-wide · Today in UTC. Compare sends excerpts from jobs, inbox and workflows to OpenAI for classification. Workflow mode also uses confident answers for AI conditions and branch selection. Existing approvals still apply.</p>
+      <p className="muted">Account-wide · Today in UTC. Compare sends excerpts from jobs, inbox and workflows to OpenAI for classification. Workflow mode also uses confident answers for AI conditions and branch selection. Optimize can skip unmatched conditional events, check scheduled JSON conditions, calculate locally and streamline inbox triage. Existing approvals still apply.</p>
       {stats && <>
         <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
           {Object.entries(modes).map(([key,label])=><button key={key} className="btn secondary small" aria-pressed={key===stats.mode} disabled={busy || key===stats.mode || (!stats.enabled && key!=="off")} onClick={()=>void refresh(key)}>{label}</button>)}

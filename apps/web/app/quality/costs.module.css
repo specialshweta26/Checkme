@@ -1,0 +1,14 @@
+.panel{margin:18px 0;padding:20px;border:1px solid color-mix(in srgb,currentColor 15%,transparent);border-radius:18px;min-width:0;font-variant-numeric:tabular-nums}
+.head{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap}
+.panel h2{font-size:20px;margin:0}
+.panel small,.panel p{display:block;font-size:12px;opacity:.8;line-height:1.55}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:10px;margin:17px 0}
+.tiles div{padding:14px;background:color-mix(in srgb,currentColor 5%,transparent);border-radius:12px}
+.tiles strong{display:block;font-size:20px;margin:5px 0}
+.scroll{overflow:auto}
+.panel table{width:100%;font-size:13px;border-collapse:collapse;white-space:nowrap}
+.panel th,.panel td{text-align:right;padding:11px 8px;border-bottom:1px solid color-mix(in srgb,currentColor 10%,transparent)}
+.panel th:first-child{text-align:left}
+.bar{height:3px;background:#54bca6;margin-top:5px;border-radius:2px}
+.panel summary{cursor:pointer;font-size:13px;padding:6px 0}
+.entry{padding:8px;font-size:13px;overflow-wrap:anywhere}

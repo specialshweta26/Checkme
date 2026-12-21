@@ -148,6 +148,18 @@ export default function InboxPage() {
   // After Rephrase / Redraft: what happened, and the draft before it, so the change is visible and reversible.
   const [changed, setChanged] = useState<Record<string, { kind: "rephrase" | "redraft"; prev: string }>>({});
 
+  const [preview, setPreview] = useState<Record<string,string>>({});
+  async function previewClassification(id: string) {
+    setBusy(id + ":preview");
+    try {
+      const res = await fetch("/api/inbox/"+id+"/preview-classification", {method:"POST", credentials:"include"});
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Preview failed");
+      setPreview(current => ({...current,[id]:data.classification}));
+    } catch(e:any) {setError(e.message);}
+    finally {setBusy("");}
+  }
+
   function update(id: string, patch: Partial<InboxMail>) {
     setItems((rows) => rows.map((r) => (r.id === id ? { ...r, ...patch } : r)));
   }
@@ -543,6 +555,12 @@ export default function InboxPage() {
                     >
                       {busy === `${mail.id}:/rephrase` ? "Rephrasing…" : "✦ Rephrase"}
                     </button>
+                    <button className="btn secondary small" type="button" disabled={working}
+                      title="Run classification without changing the message or draft. Model charges may apply."
+                      onClick={()=>void previewClassification(mail.id)}>
+                      {busy===mail.id+":preview"?"Checking…":"Preview classification"}
+                    </button>
+                    {preview[mail.id] && <span role="status">Preview · {preview[mail.id]}</span>}
                     <button
                       className="btn secondary small"
                       type="button"

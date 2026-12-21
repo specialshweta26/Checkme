@@ -150,6 +150,7 @@ class Settings(BaseSettings):
     # The agent's computer: "e2b" (E2B Desktop sandbox, default whenever E2B_API_KEY is set) or "daytona" (fallback).
     computer_provider: str = ""
     e2b_api_key: str = ""
+    e2b_usd_per_second: float = 0.
     e2b_template: str = ""  # empty = E2B's public "desktop" template
     # Your own always-on server for scheduled and event jobs (apps/runner, docs/SERVER_RUNNER.md). When set, those
     # jobs run on it; a job moves to E2B only for desktop-only steps, sites that block the headless browser, or

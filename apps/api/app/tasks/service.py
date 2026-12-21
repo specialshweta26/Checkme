@@ -266,6 +266,13 @@ async def hold_for_approval(db, user, task, agent, sess, instruction: str, text:
 
 
 async def execute_task(db: AsyncSession, user: User, task: ScheduledTask, *, from_scheduler: bool) -> dict:
+    from app import costs
+    async with costs.track():
+        costs.begin(user.id,"scheduled",("manual",task.id,task.instruction or task.prompt))
+        return await _execute_task(db,user,task,from_scheduler=from_scheduler)
+
+
+async def _execute_task(db, user, task, *, from_scheduler):
     prev_status = task.status
     if prev_status == "running" and not from_scheduler:
         raise ValueError("This task is already running.")
@@ -293,7 +300,9 @@ async def execute_task(db: AsyncSession, user: User, task: ScheduledTask, *, fro
     started = datetime.now(timezone.utc)
     trigger = "schedule" if from_scheduler else "manual"
     try:
-        result = await run_deep_agent(
+        from app import optimization
+        quick=await optimization.schedule(user.id,task.instruction or task.prompt or "")
+        result = {"text":quick} if quick is not None else await run_deep_agent(
             db, user, sess.id, request_id, [], instruction, auto_confirm=True, workspace_agent=agent
         )
         text = result.get("text") or "Done."

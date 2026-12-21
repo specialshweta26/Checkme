@@ -1699,3 +1699,16 @@ class MemoryProvider(Base):
     provider: Mapped[str] = mapped_column(String(12), default="lumio")
     knowledge_base_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("knowledge_bases.id", ondelete="SET NULL"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class ProcessingCost(Base):
+    """One execution attempt, including failures. Never stores prompt or answer text."""
+    __tablename__ = "processing_costs"
+    __table_args__ = (Index("ix_processing_costs_owner_time", "user_id", "created_at"),)
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    feature: Mapped[str] = mapped_column(String(16))
+    cohort: Mapped[str] = mapped_column(String(64))
+    mode: Mapped[str] = mapped_column(String(16))
+    usage: Mapped[dict] = mapped_column(JSONB)

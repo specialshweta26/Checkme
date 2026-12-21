@@ -254,3 +254,28 @@ async def delete_mail(
         raise HTTPException(404, str(exc)) from exc
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(502, str(exc)[:300]) from exc
+
+
+@router.post("/{item_id}/preview-classification")
+async def preview_classification(item_id: uuid.UUID, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Replay triage on a transient card. Never send, rewrite the original or change its status."""
+    from app.agent.meter import metered, over_budget
+    from app.cache import rate_limited
+    from app.inbox.memory_context import contexts_for
+    from app.models import InboxItem
+
+    if await rate_limited(f"preview:{user.id}", 5, 60) or await over_budget(db, user.id):
+        raise HTTPException(429, "Inbox preview limit reached.")
+    try:
+        item = await service.get_item(db, user, item_id)
+        runtime = await service.connector_for(db, user, item.connector_id)
+        if runtime is None:
+            raise LookupError
+        ctx = (await contexts_for(db, user, [item])).get(item.id)
+        copy = InboxItem(**{col.name: getattr(item, col.name) for col in InboxItem.__table__.columns})
+        copy.classification = ""
+        with metered(user.id, "inbox"):
+            await service._classify_one(copy, runtime, ctx)
+        return {"classification": copy.classification or "unknown"}
+    except LookupError:
+        raise HTTPException(404, "Inbox item or connector unavailable.") from None

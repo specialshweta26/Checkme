@@ -4,6 +4,7 @@ happen in the background, and a scheduler starts scheduled workflows (docs/AGENT
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -324,7 +325,8 @@ async def execute_run(run_id, *, run_step=None, decide=None) -> None:
     A resumed run (after a restart or an approval) keeps the step records that already ended and carries on from the
     first one that didn't (engine.DONE)."""
     now = datetime.now(timezone.utc)
-    async with SessionLocal() as db:
+    from app import costs
+    async with costs.track(SessionLocal), SessionLocal() as db:
         token = uuid.uuid4()
         owned = (WorkflowRun.id == run_id, WorkflowRun.claim_token == token, WorkflowRun.status == "running")
         # Claim it: of two processes that try to start the same queued run, only one gets it.
@@ -343,6 +345,7 @@ async def execute_run(run_id, *, run_step=None, decide=None) -> None:
         await db.refresh(run)
         spec = dict((run.meta or {}).get("spec") or {})
         user_id, trigger, run_input, wf_id = run.user_id, run.trigger, run.input or "", run.workflow_id
+        costs.begin(user_id,"workflow",(wf_id, json.dumps(spec,sort_keys=True,default=str)))
         if not (run.meta or {}).get("resumes") and not (run.meta or {}).get("approvals_answered"):
             _meter("workflow:runs", user_id)
 
@@ -384,6 +387,7 @@ async def execute_run(run_id, *, run_step=None, decide=None) -> None:
         finally:
             builtin.workflow.reset(scope)
             beat.cancel()
+        costs.mark(failed=result["status"]=="failed",partial=result["status"]!="succeeded" or bool((run.meta or {}).get("resumes")))
         values = {
             "status": result["status"],
             "output": (result.get("output") or "")[:20000],
