@@ -432,6 +432,7 @@ async def execute(
     *,
     run_step: StepRunner,
     on_change: ChangeHook,
+    run_id: str = "",
     untrusted_input: bool = False,
     records: list[dict] | None = None,
     decide: Decider | None = None,
@@ -477,6 +478,13 @@ async def execute(
                     problems = ["the reply has no JSON"] if data is None else check_schema(data, schema)
                     if problems:
                         raise SchemaMismatch("The output didn't match the schema: " + "; ".join(problems[:5]), res)
+                    if isinstance(data, dict):
+                        # Only interpret explicit execution signals, never a quoted error in a report.
+                        status = str(data.get("status", "")).casefold()
+                        if (data.get("success") is False or data.get("ok") is False
+                                or status in ("failed", "error", "blocked", "incomplete")
+                                or (isinstance(data.get("status"), int) and 400 <= data["status"] < 600)):
+                            raise StepIncomplete({"next_step": "Check the failed operation before retrying.", "root_cause": str(data.get("error") or "Step reported failure")[:500]}, res)
                     rec["data"] = data
                 rec["output"] = _clip(text, MAX_OUTPUT)
                 rec["used_tools"] = list(res.get("used_tools") or [])[:40]
@@ -569,7 +577,7 @@ async def execute(
         t0 = time.monotonic()
         try:
             res = await blocks.run_block(spec, run_input=run_input, prev=prev, by_id=by_id, order=order,
-                                         seen=seen, run_sub=run_sub, rec=rec)  # fmt: skip
+                                         seen=seen, run_sub=run_sub, rec=rec, save=changed, run_id=run_id)  # fmt: skip
             rec["output"] = _clip(res.get("text") or "", MAX_OUTPUT)
             if res.get("data") is not None:
                 rec["data"] = res["data"]

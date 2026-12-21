@@ -164,7 +164,26 @@ async def decide_run(run_id: str, body: dict = Body(default={}), user: User = De
     """Approve or decline a run that waits for approval before it starts (options.approve_before_run)."""
     try:
         run = await service.get_run(db, user, run_id)
-        run = await runner.decide_start(db, user, run, bool(body.get("approve")))
+        action = body.get("api_action")
+        if action is None:
+            run = await runner.decide_start(db, user, run, bool(body.get("approve")))
+        else:
+            from app.workflows import http_api
+            await db.refresh(run, with_for_update=True)
+            expected = "failed" if action == "retry" else "waiting_approval"
+            meta = run.meta or {}
+            if run.user_id != user.id or run.status != expected:
+                raise ValueError("This API run cannot resume from that state.")
+            if await runner.active_runs(db, user.id) >= runner.MAX_ACTIVE_PER_USER:
+                raise runner.RunLimit("Wait for an active workflow to finish.")
+            run.steps = http_api.resume(run.steps, action, body.get("review_id"))
+            run.status = "queued"
+            run.error = ""
+            run.finished_at = None
+            run.heartbeat_at = datetime.now(timezone.utc)
+            run.meta = {**meta, "api_action": action, "api_at": run.heartbeat_at.isoformat()}
+            await db.commit()
+            await db.refresh(run)
     except LookupError as exc:
         raise _bad(exc) from exc
     except runner.RunLimit as exc:

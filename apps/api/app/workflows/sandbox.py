@@ -81,6 +81,11 @@ if tree.body and isinstance(tree.body[-1], ast.Expr):
     tree.body[-1] = ast.Assign(targets=[ast.Name(id="result", ctx=ast.Store())], value=last.value)
     ast.fix_missing_locations(tree)
 env = {"__builtins__": safe, **req["vars"]}
+for alias, original in req.get("aliases", {}).items():
+    if alias == "prev":
+        env["prev"] = env["steps"][original]
+    else:
+        env["steps"][alias[1:]] = env["steps"][original]
 try:
     exec(compile(tree, "<code step>", "exec"), env)
     out = {"ok": True, "result": env.get("result")}
@@ -118,7 +123,20 @@ def _limits() -> None:  # pragma: no cover - runs in the child before exec
 async def run(code: str, variables: dict[str, Any]) -> Any:
     """Run vetted code over `variables`. Returns the result; raises CodeError on any failure."""
     check(code)
-    payload = json.dumps({"code": code, "vars": variables, "builtins": list(SAFE_BUILTINS)}, default=str)
+    # Avoid copying a large response three times (step id, display name, previous).
+    aliases = {}
+    if isinstance(variables.get("steps"), dict):
+        unique, ids = {}, {}
+        for key, value in variables["steps"].items():
+            if isinstance(value, (list, dict)) and id(value) in ids:
+                aliases["@" + key] = ids[id(value)]
+            else:
+                unique[key] = value
+                ids[id(value)] = key
+        variables = dict(variables, steps=unique)
+        if isinstance(variables.get("prev"), (list, dict)) and id(variables["prev"]) in ids:
+            aliases["prev"] = ids[id(variables.pop("prev"))]
+    payload = json.dumps({"code": code, "vars": variables, "aliases": aliases, "builtins": list(SAFE_BUILTINS)}, default=str, separators=(",", ":"))
     if len(payload) > MAX_IO * 4:
         raise CodeError("The data given to the code step is too large.")
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONHASHSEED": "0"}

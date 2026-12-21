@@ -1134,8 +1134,9 @@ export type WorkflowStep = {
   /** Agents this step may hand part of its work to. */
   handoff?: string[];
 };
-export type WorkflowStepType = "agent" | "code" | "transform" | "dedup" | "sub_workflow" | "merge";
+export type WorkflowStepType = "agent" | "api" | "code" | "transform" | "dedup" | "sub_workflow" | "merge";
 export type WorkflowBlockConfig = {
+  method?: string; url?: string; body?: string; batch?: boolean; verify?: boolean;
   code?: string;
   from?: string | string[];
   pick?: string;
@@ -1159,6 +1160,7 @@ export type WorkflowTrigger = {
 };
 export type WorkflowDeliver = { on?: "always" | "success" | "failure"; email?: boolean; channel?: boolean; channels?: string[]; teams?: string; teams_url?: string; slack?: string; webhook_url?: string; slack_url?: string };
 export type StepRecord = {
+  backend?: string; sending?: boolean;
   id: string;
   name: string;
   kind: "step" | "merge" | "router" | "supervisor" | "delegation" | "item";
@@ -1277,8 +1279,8 @@ export const workflowsApi = {
   teams: () => wfJson<{ id: string; name: string; role: string }[]>("/api/teams"),
   share: (teamId: string, workflowId: string) =>
     wfJson<{ ok: boolean; id: string }>(`/api/teams/${teamId}/workflows`, { method: "POST", body: JSON.stringify({ workflow_id: workflowId }) }),
-  decide: (runId: string, approve: boolean) =>
-    wfJson<WorkflowRun>(`/api/workflows/runs/${runId}/decision`, { method: "POST", body: JSON.stringify({ approve }) }),
+  decide: (runId: string, approve: boolean, action?: string, reviewId?: string) =>
+    wfJson<WorkflowRun>(`/api/workflows/runs/${runId}/decision`, { method: "POST", body: JSON.stringify({ approve, api_action: action, review_id: reviewId }) }),
 };
 
 // ---------------------------------------------------------------- API connections (docs/AGENT_BUILDER.md)

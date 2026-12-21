@@ -664,3 +664,38 @@ async def test_a_proposal_arms_nothing_until_save_and_enable_and_stale_ones_are_
         await db.commit()
         assert await service.delete_stale_proposals(db) >= 1
         assert await db.get(Workflow, old.id) is None and await db.get(Workflow, hook.id) is not None
+
+
+async def test_api_review_only_once(wired, monkeypatch):
+    from app.workflows import http_api
+    factory, calls = wired
+    user, _ = await _user_with_agents(factory, "Writer")
+
+    async def target(url):
+        return url, "example.org"
+
+    async def send(client, method, url, log, payload=None, **kw):
+        calls.append(method)
+        return {"rows": [2, 4]} if method == "GET" else payload
+
+    monkeypatch.setattr(http_api, "public_target", target)
+    monkeypatch.setattr(http_api, "send", send)
+    async with _client(factory, user) as c:
+        spec = {"name": "Daily sum", "mode": "sequential", "steps": [
+            {"type": "api", "config": {"url": "https://example.org/data"}},
+            {"type": "code", "config": {"code": "dict(total=sum(prev['rows']))"}},
+            {"type": "api", "config": {"method": "POST", "url": "https://example.org/results"}},
+        ]}
+        wf = (await c.post("/api/workflows", json=spec)).json()
+        run = (await c.post(f"/api/workflows/{wf['id']}/run", json={})).json()
+        paused = await _wait(c, run["id"], ("waiting_approval", "failed"))
+        assert paused["status"] == "waiting_approval", paused["error"]
+        review = paused["steps"][2]["data"]["review"]
+        assert review["body"] == {"total": 6} and calls == ["GET"]
+        endpoint = f"/api/workflows/runs/{run['id']}/decision"
+        body = {"api_action": "approve", "review_id": review["token"]}
+        assert (await c.post(endpoint, json=body)).status_code == 200
+        done = await _wait(c, run["id"])
+        assert done["status"] == "succeeded", done["error"]
+        assert (await c.post(endpoint, json=body)).status_code == 409
+        assert calls == ["GET", "POST"]

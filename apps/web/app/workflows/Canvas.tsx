@@ -50,7 +50,7 @@ export const STATUS_WORD: Record<string, string> = {
   awaiting_approval: "Waiting for your OK",
 };
 const STATUS_MARK: Record<string, string> = { succeeded: "✓", failed: "!", needs_approval: "?", waiting_approval: "?", skipped: "–" };
-const BLOCK_WORD: Record<string, string> = { code: "Code", transform: "Transform", dedup: "Skip seen items", sub_workflow: "Run a workflow", merge: "Merge" };
+const BLOCK_WORD: Record<string, string> = { api: "HTTP API", code: "Code", transform: "Transform", dedup: "Skip seen items", sub_workflow: "Run a workflow", merge: "Merge" };
 const TRIGGER_WORD: Record<string, string> = { manual: "Run by hand", schedule: "Schedule", webhook: "Webhook", mail: "New mail", meeting: "Before a meeting", page: "Page change" };
 
 const width = (n: Node) => (n.agent ? AW : TW);

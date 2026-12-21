@@ -1117,9 +1117,9 @@ function Editor({
                   setRunOpen(next);
                   onRunOpened(next);
                 }}
-                onDecide={async (approve) => {
+                onDecide={async (approve, action, reviewId) => {
                   try {
-                    await workflowsApi.decide(r.id, approve);
+                    await workflowsApi.decide(r.id, approve, action, reviewId);
                     await loadRuns();
                   } catch (e: any) {
                     setError(e.message);
@@ -1258,6 +1258,7 @@ function FlowCanvas({
 function blockSummary(s: WorkflowStep): string {
   const c = s.config || {};
   if (s.type === "code") return (c.code || "").split("\n").filter((l) => l.trim() && !l.trim().startsWith("#")).slice(-1)[0]?.slice(0, 110) || "Add code";
+  if (s.type === "api") return (c.method || "GET") + " " + (c.url || "Set endpoint");
   if (s.type === "transform") return [c.pick ? `take ${c.pick}` : "", c.rename ? `keep ${Object.keys(c.rename).join(", ")}` : "", c.template ? `"${c.template}"` : ""].filter(Boolean).join(" · ") || "Set what to pick";
   if (s.type === "dedup") return `New items only${c.key ? ` (by ${c.key})` : ""}`;
   if (s.type === "merge") return `${c.how || "concat"} of ${(Array.isArray(c.from) && c.from.length) || "all"} step(s)`;
@@ -1394,6 +1395,7 @@ const BLOCK_MODES: WorkflowMode[] = ["single", "sequential", "parallel"];
 const STEP_TYPES: { value: WorkflowStepType; label: string; hint: string; icon: string }[] = [
   { value: "agent", label: "Agent", hint: "An agent does the work with its memory, tools and skills.", icon: "" },
   { value: "code", label: "Code", hint: "A few lines of Python over the data. No imports, files or network; 3 seconds at most.", icon: "{ }" },
+  { value: "api", label: "HTTP API", hint: "Read public JSON or review a write before sending. Runs on the worker.", icon: "↗" },
   { value: "transform", label: "Transform", hint: "Pick a field, rename fields, or write a line per item. No agent.", icon: "⇄" },
   { value: "dedup", label: "Skip seen items", hint: "Lets through only items this workflow hasn't handled in an earlier successful run.", icon: "≠" },
   { value: "sub_workflow", label: "Run a workflow", hint: "Runs another of your workflows with this data and waits for its result.", icon: "↳" },
@@ -1402,6 +1404,7 @@ const STEP_TYPES: { value: WorkflowStepType; label: string; hint: string; icon: 
 
 function defaultConfig(type: WorkflowStepType, earlier: { id: string }[]): WorkflowBlockConfig {
   if (type === "code") return { code: "# input, prev and steps hold the data. The last line is the result.\nprev" };
+  if (type === "api") return { method: "GET", url: "" };
   if (type === "transform") return { from: "previous", pick: "" };
   if (type === "dedup") return { from: "previous", path: "", key: "" };
   if (type === "merge") return { how: "concat", from: earlier.map((e) => e.id) };
@@ -1449,6 +1452,19 @@ function BlockEditor({
         <textarea className="wf-codebox" rows={8} spellCheck={false} value={cfg.code || ""} onChange={(e) => set({ code: e.target.value })} />
       </label>
     );
+  }
+  if (step.type === "api") {
+    return <>
+      <Select label="Method" value={cfg.method || "GET"} options={["GET","POST","PATCH"].map(value=>({value,label:value}))} onChange={method=>set({method})}/>
+      <label className="wf-field">Public HTTPS endpoint<input value={cfg.url || ""} placeholder="https://example.com/items" onChange={e=>set({url:e.target.value})}/></label>
+      <p className="faint">Use a connector for credentials. This step stores the response as JSON. Writes require approval.</p>
+      {cfg.method && cfg.method !== "GET" && <>
+        <label className="wf-field">JSON body<textarea value={cfg.body || ""} placeholder="Leave blank to use data from another step" onChange={e=>set({body:e.target.value})}/></label>
+        {!cfg.body?.trim() && <>{from}<label className="wf-field">Source field (optional)<input value={cfg.pick||""} onChange={e=>set({pick:e.target.value})}/></label></>}
+        <label><input type="checkbox" checked={!!cfg.batch} onChange={e=>set({batch:e.target.checked})}/> Send one request per keyed item after review</label>
+        {cfg.method==="PATCH" && <label><input type="checkbox" checked={!!cfg.verify} onChange={e=>set({verify:e.target.checked})}/> Read back after each update</label>}
+      </>}
+    </>;
   }
   if (step.type === "transform") {
     return (
@@ -1746,7 +1762,7 @@ function RunItem({
   onToggle,
   onDecide,
 }: {
-  onDecide?: (approve: boolean) => void;
+  onDecide?: (approve: boolean, action?: string, reviewId?: string) => void;
   run: WorkflowRun;
   open: boolean;
   agentById: (id?: string | null) => WorkspaceAgent | undefined;
@@ -1765,6 +1781,8 @@ function RunItem({
   }, [open, sig, initial.id, full]);
   const run = full && open ? { ...full, status: initial.status } : initial;
   const steps = (open && full ? full.steps : initial.steps) as StepRecord[];
+  const apiStep = steps.find(s=>s.backend==="public_api" && s.status===(run.status==="failed"?"failed":"needs_approval"));
+  const review = apiStep?.data?.review;
   return (
     <article className={`wf-run${open ? " open" : ""}`}>
       <button type="button" className="wf-run-head" onClick={onToggle} aria-expanded={open}>
@@ -1799,7 +1817,16 @@ function RunItem({
               </button>
             </div>
           ) : null}
-          {run.status === "waiting_approval" ? (
+          {run.status === "failed" && apiStep && !apiStep.sending ? (
+            <button className="btn small" onClick={()=>onDecide?.(false,"retry")}>Resume from failed API step</button>
+          ) : run.status === "waiting_approval" && review ? (
+            <section className="wf-final">
+              <strong>{review.method} {review.url}</strong>
+              <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{JSON.stringify(review.body,null,2)}</pre>
+              <button className="btn small" onClick={()=>onDecide?.(true,"approve",review.token)}>Approve and send</button>
+              <button className="btn small secondary" onClick={()=>onDecide?.(false,"reject",review.token)}>Decline request</button>
+            </section>
+          ) : run.status === "waiting_approval" ? (
             <p className="wf-run-row">
               A step is waiting for your approval in its conversation (open it below). When you answer, the run carries on from
               the next step.

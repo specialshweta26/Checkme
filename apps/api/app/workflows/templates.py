@@ -6,6 +6,7 @@ limit. Templates draft and report. Anything they would send or change goes throu
 from __future__ import annotations
 
 import copy
+from .fulfilment_template import TEMPLATE as FULFILMENT
 
 CATEGORIES = ("Marketing", "HR", "Operations", "Support")
 
@@ -308,6 +309,7 @@ TEMPLATES: list[dict] = [
     },
 ]
 
+TEMPLATES.append(FULFILMENT)
 _BY_KEY = {t["key"]: t for t in TEMPLATES}
 
 

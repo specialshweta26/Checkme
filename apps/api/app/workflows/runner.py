@@ -376,10 +376,12 @@ async def execute_run(run_id, *, run_step=None, decide=None) -> None:
         from app.jobs import builtin
         scope = builtin.workflow.set((user_id, run_id) if trigger in ("schedule", *service.UNTRUSTED_TRIGGERS) else None)
         try:
+            if any(s.get("type") == "api" for s in spec.get("steps", [])):
+                costs.mark(path="Render API workflow")
             result = await engine.execute(
                 spec,
                 run_input,
-                run_step=step_runner,
+                run_step=step_runner, run_id=str(run_id),
                 on_change=on_change,
                 # Webhook payloads are third-party; notes are summaries of earlier outputs, which may quote the web.
                 # A sub-workflow's input is another workflow's data.

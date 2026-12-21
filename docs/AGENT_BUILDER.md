@@ -453,3 +453,11 @@ All six phases are done and live-tested (PRs 321-330). OpenHuman parity (`docs/O
 5. **Done: more triggers and outputs** (see *Mail, meeting and page triggers*, *Delivering results* and *Approval
    before a run* below).
 6. **Done: sharing and operations** (see *Sharing, export and import* and *Budgets and counts* below).
+
+### Public JSON and reusable analysis
+
+Choose HTTP API for a public HTTPS endpoint. Use a connector for authenticated sources. Add a Code step to join, calculate or validate the JSON using prev, steps by name or ID, and run_id. The script is saved with the workflow and runs in the restricted Python subprocess on each invocation. An agent step remains available for tools and computer use, including the configured E2B fallback. A failed API write never switches to a computer to replay the request.
+
+A GET accepts a JSON array or object up to 4 MB. The Code step accepts up to 1.6 million serialized characters and emits up to 400 KB. Use a Transform step or request fewer fields at the source for oversized inputs. Public API steps reject redirects and nonpublic addresses. Responses are saved in workflow history, so avoid secrets and sensitive data.
+
+POST and PATCH require a review of the exact payload. Batches accept up to 200 entries with distinct string keys and object bodies, with a numeric id for URLs ending in /{id}. The optional PATCH verification records a fresh GET as fresh alongside response. Compare the expected fields in a later Code step. Resume retries a failed read from its checkpoint. When the result of a write is uncertain, check the destination before retrying. The retail example uses DummyJSON simulations.

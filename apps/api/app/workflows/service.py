@@ -406,6 +406,12 @@ def clean_block(kind: str, raw, index: int) -> dict:
 
     cfg = raw if isinstance(raw, dict) else {}
     where = f"Step {index + 1}"
+    if kind == "api":
+        from . import http_api
+        try:
+            return http_api.config(cfg)
+        except (ValueError, RecursionError) as exc:
+            raise WorkflowError(f"{where} has an invalid API configuration. {exc}") from exc
     if kind == "code":
         code = str(cfg.get("code") or "")
         try:

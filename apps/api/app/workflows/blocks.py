@@ -20,7 +20,7 @@ from typing import Any, Awaitable, Callable
 from app.workflows import sandbox
 from app.workflows.engine import get_path, parse_json
 
-TYPES = ("agent", "code", "transform", "dedup", "sub_workflow", "merge")
+TYPES = ("agent", "api", "code", "transform", "dedup", "sub_workflow", "merge")
 BLOCK_TYPES = TYPES[1:]
 MERGE_HOW = ("concat", "object", "zip")
 MAX_DEPTH = 3  # sub_workflow: a workflow inside a workflow inside a workflow
@@ -176,6 +176,8 @@ def describe(step: dict) -> str:
     """A block step in plain words, for cards and summaries."""
     kind = step.get("type")
     cfg = step.get("config") or {}
+    if kind == "api":
+        return f"{cfg.get('method')} {cfg.get('url')}"
     if kind == "code":
         first = next((ln.strip() for ln in (cfg.get("code") or "").splitlines() if ln.strip()), "")
         return f"runs a small piece of code (no agent): {first[:100]}"
@@ -212,12 +214,17 @@ async def run_block(
     seen: SeenCheck | None = None,
     run_sub: SubRunner | None = None,
     rec: dict | None = None,
+    save=None,
+    run_id="",
 ) -> dict:
     """Run one non-agent step. Returns {"data"?, "text", "pending"?, "dedup_keys"?, "child_run"?}."""
     kind = spec.get("type")
     cfg = dict(spec.get("config") or {})
+    if kind == "api":
+        from . import http_api
+        return await http_api.run(cfg, source(cfg.get("from"), run_input, prev, by_id), rec, save)
     if kind == "code":
-        variables = {"input": input_value(run_input), "prev": value_of(prev), "steps": steps_view(by_id)}
+        variables = {"input": input_value(run_input), "prev": value_of(prev), "steps": steps_view(by_id), "run_id": run_id}
         try:
             result = await sandbox.run(cfg.get("code") or "", variables)
         except sandbox.CodeError as exc:
