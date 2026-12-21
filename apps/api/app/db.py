@@ -18,7 +18,7 @@ class Base(DeclarativeBase):
     pass
 
 
-engine = create_async_engine(get_settings().async_database_url, pool_size=20, max_overflow=20, pool_pre_ping=True)
+engine = create_async_engine(get_settings().async_database_url, pool_size=get_settings().db_pool_size, max_overflow=get_settings().db_max_overflow, pool_pre_ping=True)
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 
 
@@ -210,6 +210,20 @@ async def _migrate_jobs(conn) -> None:
         "ALTER TABLE agent_jobs ADD COLUMN IF NOT EXISTS scheduled_task_id UUID",
         "ALTER TABLE agent_jobs ADD COLUMN IF NOT EXISTS attempts INTEGER DEFAULT 0",
         "ALTER TABLE agent_jobs ADD COLUMN IF NOT EXISTS heartbeat_at TIMESTAMPTZ",
+        "ALTER TABLE agent_jobs ADD COLUMN IF NOT EXISTS pool_hint VARCHAR(20)",
+        "CREATE INDEX IF NOT EXISTS ix_job_automation_latest ON agent_jobs ((meta->>'automation_id'), user_id, created_at DESC) WHERE kind='event'",
+        "ALTER TABLE agent_jobs ADD COLUMN IF NOT EXISTS dispatch_key VARCHAR(200)",
+        "ALTER TABLE agent_jobs ADD COLUMN IF NOT EXISTS lease_token UUID",
+        "ALTER TABLE agent_jobs ADD COLUMN IF NOT EXISTS available_at TIMESTAMPTZ",
+        "ALTER TABLE agent_jobs ADD COLUMN IF NOT EXISTS computer_started_at TIMESTAMPTZ",
+        "ALTER TABLE agent_jobs ADD COLUMN IF NOT EXISTS execution_provider VARCHAR(32)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_job_dispatch ON agent_jobs (user_id, dispatch_key) WHERE dispatch_key IS NOT NULL",
+        "CREATE INDEX IF NOT EXISTS ix_scheduled_runs_job ON scheduled_runs (job_id) WHERE job_id IS NOT NULL",
+        "CREATE INDEX IF NOT EXISTS ix_job_ready ON agent_jobs (created_at, id) WHERE status='queued'",
+        "CREATE INDEX IF NOT EXISTS ix_job_stale ON agent_jobs (heartbeat_at) WHERE status='running'",
+        "CREATE INDEX IF NOT EXISTS ix_job_schedule ON agent_jobs (scheduled_task_id, status) WHERE scheduled_task_id IS NOT NULL",
+        "ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS claim_token UUID",
+        "CREATE INDEX IF NOT EXISTS ix_workflow_queue ON workflow_runs (created_at) WHERE status='queued'",
         "CREATE INDEX IF NOT EXISTS ix_job_events_root_id_id ON job_events (root_id, id)",
         "CREATE INDEX IF NOT EXISTS ix_agent_jobs_user_status ON agent_jobs (user_id, status)",
         "ALTER TABLE IF EXISTS run_checkpoints DROP COLUMN IF EXISTS writes",  # now run_checkpoint_writes

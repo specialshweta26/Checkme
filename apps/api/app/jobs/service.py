@@ -71,6 +71,7 @@ def serialize_job(job: AgentJob, agent_name: str = "") -> dict:
         "agent_name": agent_name or meta.get("agent_name") or "",
         "session_id": str(job.session_id) if job.session_id else None,
         "role": job.role,
+        "execution_provider": getattr(job, "execution_provider", None),
         "kind": job.kind,
         "depth": job.depth or 1,
         "title": job.title,
@@ -713,6 +714,9 @@ async def after_terminal(db: AsyncSession, job: AgentJob) -> None:
     """Finished job: wake the parent, or post the result to the chat for a root job."""
     from app.skills.task_state import finish_job
 
+    if job.scheduled_task_id:
+        from app.tasks.service import sync_queued_run
+        await sync_queued_run(db, job)
     await finish_job(job)  # closes its skill state; a handed-over one writes the result back to the parent task
     await _workflow_step_ended(db, job)
     if job.parent_id:

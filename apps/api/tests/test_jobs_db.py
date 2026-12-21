@@ -271,7 +271,9 @@ async def test_planner_coder_reviewer_then_user_approves_merge(factory):
         top = await db.get(AgentJob, root.id)
         assert top.status == "done" and "Merged" in top.result
         msgs = (await db.execute(select(ChatMessage).where(ChatMessage.session_id == sess.id))).scalars().all()
-        assert len(msgs) == 1 and msgs[0].meta["job"]["id"] == str(root.id)  # only the root posts to chat
+        assert len(msgs) == 2  # the approval request and the final result, both from the root
+        assert {m.meta["job"]["id"] for m in msgs} == {str(root.id)}
+        assert {m.meta["job"]["status"] for m in msgs} == {"waiting_approval", "done"}
 
 
 async def test_scheduled_git_push_waits_for_approval_then_resumes(factory, monkeypatch):
@@ -301,7 +303,7 @@ async def test_scheduled_git_push_waits_for_approval_then_resumes(factory, monke
         job = (await db.execute(select(AgentJob).where(AgentJob.scheduled_task_id == task.id))).scalar_one()
         assert job.status == "waiting_approval" and job.kind == "scheduled"
         msg = (await db.execute(select(ChatMessage).where(ChatMessage.session_id == job.session_id, ChatMessage.role == "assistant"))).scalar_one()
-        assert msg.meta["job"]["id"] == str(job.id) and "Waiting for your approval" in msg.content
+        assert msg.meta["job"]["id"] == str(job.id) and "Push agent/deps to a/b" in msg.content and "go ahead" in msg.content
         for ev in service.approve(job, token):
             db.add(ev)
         await db.commit()
@@ -332,3 +334,188 @@ async def test_schedule_task_for_named_agent(factory):
         assert row.agent_id == coder.id
         bad = await schedule_task(db, u, {"prompt": "tomorrow 9am x", "agent_name": "Nobody"})
         assert "No agent named" in bad["error"]
+
+
+async def test_concurrent_schedulers_advance_once_and_queue_with_history(factory, monkeypatch):
+    import asyncio
+    from datetime import datetime, timedelta, timezone
+    from app.jobs import worker, runner
+    from app.tasks import scheduler
+    from app.models import AgentJob, ScheduledRun, ScheduledTask
+    from app.connectors import server_box
+
+    user, agent = await _user_and_agent(factory)
+    monkeypatch.setattr(scheduler, "SessionLocal", factory)
+    monkeypatch.setattr(server_box, "enabled", lambda: True)
+    async with factory() as db:
+        task = ScheduledTask(user_id=user.id, agent_id=agent.id, title="Daily", instruction="Check mail",
+                             schedule_kind="daily", next_run_at=datetime.now(timezone.utc) - timedelta(seconds=1))
+        db.add(task)
+        await db.commit()
+    await asyncio.gather(scheduler.tick(), scheduler.tick())
+    async with factory() as db:
+        job = (await db.scalars(select(AgentJob).where(AgentJob.scheduled_task_id == task.id))).one()
+        assert job.status == "queued" and job.dispatch_key.startswith("schedule:")
+        assert (await db.get(ScheduledTask, task.id)).next_run_at > datetime.now(timezone.utc)
+    picks = await worker.claim(factory, 50, tokens=True)
+    lease = next(token for jid, _, token in picks if jid == job.id)
+
+    async def fake(*args, **kwargs):
+        assert server_box.active() and kwargs["auto_confirm"]
+        return {"text": "Inbox is clear."}
+
+    assert await runner.run_job(job.id, factory, fake, lease=lease) == "done"
+    assert not server_box.active()
+    async with factory() as db:
+        row = (await db.scalars(select(ScheduledRun).where(ScheduledRun.job_id == job.id))).one()
+        assert row.status == "succeeded" and row.result == "Inbox is clear."
+        assert (await db.get(ScheduledTask, task.id)).run_count == 1
+
+
+async def test_cross_replica_admission_and_stale_result_fencing(factory, monkeypatch):
+    import asyncio
+    from app.jobs import worker, service
+    from app.jobs.dispatch import LostClaim
+    from app.models import AgentJob
+    from sqlalchemy import update
+
+    user, agent = await _user_and_agent(factory)
+    monkeypatch.setattr(worker, "MAX_PER_USER", 1)
+    async with factory() as db:
+        jobs = [service.new_job(user.id, agent=agent, prompt="test") for _ in range(10)]
+        db.add_all(jobs)
+        await db.commit()
+    batches = await asyncio.gather(*(worker.claim(factory, 2, tokens=True) for _ in range(4)))
+    [(jid, _, token)] = [p for batch in batches for p in batch if p[1] == user.id]
+    async with factory() as old:
+        old.info["job_claim"] = (jid, token)
+        stale = await old.get(AgentJob, jid)
+        async with factory() as new:
+            await new.execute(update(AgentJob).where(AgentJob.id == jid).values(lease_token=uuid.uuid4()))
+            await new.commit()
+        stale.status = "done"
+        with pytest.raises(LostClaim):
+            await old.commit()
+    async with factory() as db:
+        assert (await db.get(AgentJob, jid)).status == "running"
+        await db.execute(update(AgentJob).where(AgentJob.user_id == user.id).values(status="cancelled"))
+        await db.commit()
+
+
+async def test_distinct_computer_owners_cannot_share_one_user(factory):
+    from app.jobs.computer_lock import JobComputer
+    uid = (await _user_and_agent(factory))[0].id
+    a, b = JobComputer(uid, factory=factory), JobComputer(uid, factory=factory)
+    await a.ensure()
+    try:
+        assert not await b.acquire_db()
+    finally:
+        await a.close()
+    await b.ensure()
+    await b.close()
+
+
+async def test_pool_routing_and_budget_deny_before_provision(factory, monkeypatch):
+    from app.config import get_settings
+    from app.jobs import service, worker
+    from app.jobs.metrics import snapshot
+    from app.jobs.computer_lock import JobComputer
+    from app.models import ComputerTurn, AgentJob
+    from connector_core import ToolError
+    user, agent = await _user_and_agent(factory)
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "daily_computer_seconds", 10)
+    async with factory() as db:
+        job = service.new_job(user.id, agent=agent, prompt="Browser", kind="scheduled")
+        job.pool_hint = "computer"
+        db.add(job)
+        db.add(ComputerTurn(user_id=user.id, token=uuid.uuid4(), provider="e2b", seconds=12))
+        await db.commit()
+    monkeypatch.setattr(cfg, "job_pool", "connector")
+    assert job.id not in {x[0] for x in await worker.claim(factory, 10)}
+    assert any(q["pool"] == "computer" and q["ready"] for q in (await snapshot(factory))["queues"])
+    monkeypatch.setattr(cfg, "job_pool", "computer")
+    assert job.id in {x[0] for x in await worker.claim(factory, 10)}
+    with pytest.raises(ToolError, match="Daily computer"):
+        await JobComputer(user.id, factory=factory).ensure()
+    async with factory() as db:
+        (await db.get(AgentJob, job.id)).status = "cancelled"
+        await db.commit()
+
+
+async def test_synchronized_burst(factory, monkeypatch):
+    """Synthetic scheduling benchmark. Use only a disposable, dedicated test database."""
+    import asyncio
+    from datetime import datetime, timezone
+    from time import monotonic
+    from app.tasks import scheduler
+    from app.models import AgentJob, ScheduledTask
+    from sqlalchemy import func
+
+    count = int(os.getenv("CHECKME_BURST_SIZE", "100"))
+    user, agent = await _user_and_agent(factory)
+    monkeypatch.setattr(scheduler, "SessionLocal", factory)
+    now = datetime.now(timezone.utc)
+    async with factory() as db:
+        db.add_all([ScheduledTask(user_id=user.id, agent_id=agent.id, title=str(i), instruction="Test",
+                                  next_run_at=now) for i in range(count)])
+        await db.commit()
+    start = monotonic()
+    async def drain():
+        while await scheduler.tick():
+            await asyncio.sleep(0)
+    await asyncio.gather(*(drain() for _ in range(4)))
+    print(f"{count} synchronized schedules queued in {monotonic()-start:.2f}s")
+    async with factory() as db:
+        assert await db.scalar(select(func.count(func.distinct(AgentJob.dispatch_key))).where(
+            AgentJob.user_id == user.id, AgentJob.status == "queued")) == count
+        from sqlalchemy import delete
+        await db.execute(delete(AgentJob).where(AgentJob.user_id == user.id))
+        await db.commit()
+
+
+async def test_redis_wakeup_after_commit_only(factory, monkeypatch):
+    import asyncio
+    from redis.asyncio import Redis
+    from app import cache
+    from app.jobs import dispatch, service, worker
+
+    url = os.getenv("CHECKME_TEST_REDIS_URL")
+    if not url:
+        pytest.skip("requires isolated CHECKME_TEST_REDIS_URL")
+    redis = Redis.from_url(url)
+    monkeypatch.setattr(cache, "get_redis", lambda: redis)
+    monkeypatch.setattr(dispatch, "CHANNEL", f"test:{uuid.uuid4()}")
+    monkeypatch.setattr(worker, "_wake", asyncio.Event())
+    monkeypatch.setattr(dispatch, "workflow_ready", asyncio.Event())
+    user, agent = await _user_and_agent(factory)
+    remote = asyncio.Event()
+    local_wake = worker.wake
+
+    def observe_wake():
+        if asyncio.current_task() is listener:
+            remote.set()
+        local_wake()
+
+    monkeypatch.setattr(worker, "wake", observe_wake)
+    listener = asyncio.create_task(dispatch.listen())
+    try:
+        async with asyncio.timeout(4):
+            while not (await redis.pubsub_numsub(dispatch.CHANNEL))[0][1]:
+                await asyncio.sleep(0.01)
+        async with factory() as db:
+            row = service.new_job(user.id, agent=agent, prompt="Notification")
+            db.add(row)
+            await db.flush()
+            assert not worker._wake.is_set()
+            await db.commit()
+            assert worker._wake.is_set()
+            worker._wake.clear()
+            # The listener receives the message independently of the local event.
+            await asyncio.wait_for(remote.wait(), 3)
+            row.status = "cancelled"
+            await db.commit()
+    finally:
+        listener.cancel()
+        await asyncio.gather(listener, return_exceptions=True)
+        await redis.aclose()

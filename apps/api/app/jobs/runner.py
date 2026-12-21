@@ -115,12 +115,13 @@ def job_query(job: AgentJob) -> str:
 
 
 class JobProgress:
-    """Progress reporter for jobs: status lines become JobEvents (and keep the heartbeat fresh)."""
+    """Progress reporter for jobs: status lines become JobEvents."""
 
     MIN_GAP_S = 0.0
 
     def __init__(self, job: AgentJob, session_factory: Callable, *, agent_name: str = "", prefix: str = ""):
         self.job = job
+        self.lease = getattr(job, "lease_token", None)
         self.session_factory = session_factory
         self.agent_name = agent_name
         self.prefix = prefix
@@ -137,10 +138,11 @@ class JobProgress:
     async def _write(self, kind: str, text: str, data: dict | None = None) -> None:
         try:
             async with self.session_factory() as db:
+                if self.lease:
+                    row = await db.get(AgentJob, self.job.id)
+                    if row is None or row.status != "running" or row.lease_token != self.lease:
+                        return
                 db.add(service.event(self.job, kind, text, data, agent_name=self.agent_name))
-                row = await db.get(AgentJob, self.job.id)
-                if row is not None:
-                    row.heartbeat_at = datetime.now(timezone.utc)
                 await db.commit()
         except Exception as exc:  # noqa: BLE001
             log.debug("job event write failed: %s", exc)
@@ -174,7 +176,7 @@ class JobProgress:
         return None
 
 
-async def run_job(job_id, session_factory: Callable | None = None, agent_impl: Callable | None = None) -> str:
+async def run_job(job_id, session_factory: Callable | None = None, agent_impl: Callable | None = None, *, lease=None) -> str:
     """Run one turn of a job. Returns the job's status afterwards."""
     if session_factory is None:
         from app.db import SessionLocal
@@ -190,6 +192,20 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
             return "missing"
         if job.status != "running":
             return job.status
+        if (job.dispatch_key or "").startswith("schedule:"):
+            from app.models import ScheduledTask
+            task = await db.get(ScheduledTask, job.scheduled_task_id) if job.scheduled_task_id else None
+            if task is None or (task.status == "paused" and not job.meta.get("history")):
+                if lease is not None:
+                    db.info["job_claim"] = (job_id, lease)
+                for ev in service.cancel(job):
+                    db.add(ev)
+                await db.commit()
+                return job.status
+        if lease is not None:
+            if job.lease_token != lease:
+                return "superseded"
+            db.info["job_claim"] = (job_id, lease)
         user = await db.get(User, job.user_id)
         if user is None:
             ev = service.fail(job, "User is missing.")
@@ -300,11 +316,16 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
         if isinstance(result, dict):
             result = await _gave_up_check(job, query, result, progress.steps, db, user, agent)
         await db.refresh(job)  # picks up a cancel (and heartbeats) written by other sessions
+        if server_place and server_place.moved:
+            job.execution_provider = "server_then_cloud"
         if job.status == "cancelled":
             await db.commit()
             return job.status
         for ev in service.apply_outcome(job, query, result):
             db.add(ev)
+        if job.status == "waiting_approval" and job.scheduled_task_id:
+            from app.tasks.service import sync_queued_run
+            await sync_queued_run(db, job)
         if job.status in service.TERMINAL:
             await service.after_terminal(db, job)
             await _forget_run(job)

@@ -146,9 +146,8 @@ async def lifespan(_app: FastAPI):
     from app.goals.loop import start_loop as start_goals_loop
     from app.nudges.engine import start_nudges
 
-    # PROCESS_ROLE: "all" (one service does everything, the default), "web" (HTTP only) or "worker" (background
-    # loops only; a Render background worker running the same image). Every loop is safe to run in several worker
-    # processes: jobs are claimed with SKIP LOCKED and per-user work runs under leases.
+    # "worker" retains the combined deployment. Split installations run scheduler,
+    # executor and services independently so adding job capacity never duplicates pollers.
     role = (get_settings().process_role or "all").strip().lower()
     workers = [
         asyncio.create_task(watch_loop(), name="loop-watch"),
@@ -163,14 +162,23 @@ async def lifespan(_app: FastAPI):
             from app.ops.disk_backup import run_once
 
             workers.append(asyncio.create_task(run_once(), name="disk-backup"))
-    if role in ("all", "worker"):
+    from app.jobs import dispatch
+    from app.workflows.runner import workflow_worker
+    if role not in {"all", "web", "worker", "scheduler", "executor", "services"}:
+        raise ValueError("Unknown PROCESS_ROLE")
+    if get_settings().job_pool not in {"all", "automation", "interactive", "computer", "connector"}:
+        raise ValueError("Unknown JOB_POOL")
+    if role in ("all", "worker", "scheduler"):
+        workers.extend([await start_scheduler(), await start_workflow_scheduler()])
+    if role in ("all", "worker", "executor"):
+        workers.extend([await start_job_worker(), asyncio.create_task(dispatch.listen(), name="job-listener")])
+        if get_settings().job_pool not in {"interactive", "computer"}:
+            workers.append(asyncio.create_task(workflow_worker(), name="workflow-worker"))
+    if role in ("all", "worker", "services"):
         from app.inbox.worker import start_wake_listener
 
         workers += [
             asyncio.create_task(_reclaim_redis_later(), name="redis-reclaim"),
-            await start_scheduler(),
-            await start_workflow_scheduler(),
-            await start_job_worker(),
             await start_inbox_worker(),
             await start_mail_push(),
             await start_meeting_triggers(),
@@ -184,7 +192,7 @@ async def lifespan(_app: FastAPI):
             await start_goals_loop(),
             await start_nudges(),
         ]
-        if role == "worker":
+        if role in ("worker", "services"):
             workers.append(await start_wake_listener())
     log.info("process role: %s (%s background tasks)", role, len(workers))
     cfg = get_settings()

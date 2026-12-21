@@ -220,3 +220,16 @@ def test_runner_boxes_are_locked_down(monkeypatch):
     assert f"lumio-home-{'a' * 32}:/home/daytona" in joined
     assert "--privileged" not in joined and "docker.sock" not in joined
     assert r.clean_env({"OK_NAME": "1", "bad name": "x", "A;rm": "y"}) == ["-e", "OK_NAME=1"]
+
+
+async def test_uncertain_exec_is_not_automatically_replayed(monkeypatch):
+    import httpx
+
+    async def timeout(*a, **k):
+        raise httpx.ReadTimeout("response lost")
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", timeout)
+    with pytest.raises(server_box.UncertainExecution):
+        await server_box._post("/v1/exec", {})
+    with pytest.raises(server_box.ServerUnavailable):
+        await server_box._post("/v1/ensure", {})

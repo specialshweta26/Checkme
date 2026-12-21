@@ -10,6 +10,8 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import event, func, or_, and_, select, update
 
+from app.config import get_settings
+from app.jobs.dispatch import workflow_ready
 from app.db import SessionLocal
 from app.models import AgentJob, ChatMessage, ChatSession, User, Workflow, WorkflowRun, WorkflowSeen, WorkspaceAgent
 from app.security import random_token
@@ -124,6 +126,11 @@ def make_step_runner(user_id, wf_name: str, run_id=None):
             _meter("workflow:steps", user.id)
             from app.workflows.scope import STEP_SCOPE
 
+            from app.jobs import computer_lock
+            from app.connectors import server_box
+            computer = computer_lock.JobComputer(user_id, factory=SessionLocal)
+            context = computer_lock.current.set(computer)
+            placement = server_box.begin_job("scheduled")
             scope_token = STEP_SCOPE.set(dict(step.get("scope") or {}) or None)
             # Plain values: after a rollback the ORM objects can't be read without a query.
             sess_id, sess_title, agent_id, uid = sess.id, sess.title, agent.id, user.id
@@ -145,6 +152,9 @@ def make_step_runner(user_id, wf_name: str, run_id=None):
                 raise engine.StepFailed(why, str(sess_id)) from exc
             finally:
                 STEP_SCOPE.reset(scope_token)
+                server_box.end_job(placement)
+                computer_lock.current.reset(context)
+                await computer.close()
             text = (result.get("text") or "").strip() or "Done."
             pending = result.get("pending_confirms") or []
             job_id = await _hold(db, user, agent, sess, wf_name, step.get("name") or "Step", prompt, text, pending, run_id)
@@ -217,7 +227,7 @@ async def active_runs(db, user_id) -> int:
     )
 
 
-async def create_run(db, user: User, wf: Workflow, *, trigger: str, run_input: str, meta: dict | None = None) -> WorkflowRun:
+async def create_run(db, user: User, wf: Workflow, *, trigger: str, run_input: str, meta: dict | None = None, commit=True) -> WorkflowRun:
     if service.is_proposed(wf):
         raise NotSaved(f'"{wf.name}" is a proposal. Save & enable it on its card in chat first.')
     # A run that something other than the user started waits for their OK when the workflow asks for that.
@@ -265,8 +275,11 @@ async def create_run(db, user: User, wf: Workflow, *, trigger: str, run_input: s
     )
     db.add(run)
     wf.last_run_at = datetime.now(timezone.utc)
-    await db.commit()
-    await db.refresh(run)
+    if commit:
+        await db.commit()
+        await db.refresh(run)
+    else:
+        await db.flush()
     return run
 
 
@@ -277,12 +290,14 @@ async def execute_run(run_id, *, run_step=None, decide=None) -> None:
     first one that didn't (engine.DONE)."""
     now = datetime.now(timezone.utc)
     async with SessionLocal() as db:
+        token = uuid.uuid4()
+        owned = (WorkflowRun.id == run_id, WorkflowRun.claim_token == token, WorkflowRun.status == "running")
         # Claim it: of two processes that try to start the same queued run, only one gets it.
         claimed = (
             await db.execute(
                 update(WorkflowRun)
                 .where(WorkflowRun.id == run_id, WorkflowRun.status == "queued")
-                .values(status="running", heartbeat_at=now, started_at=func.coalesce(WorkflowRun.started_at, now))
+                .values(status="running", claim_token=token, heartbeat_at=now, started_at=func.coalesce(WorkflowRun.started_at, now))
                 .returning(WorkflowRun.id)
             )
         ).scalar()
@@ -297,17 +312,20 @@ async def execute_run(run_id, *, run_step=None, decide=None) -> None:
             _meter("workflow:runs", user_id)
 
         async def on_change(steps: list[dict]) -> None:
-            await db.execute(
+            saved = await db.execute(
                 update(WorkflowRun)
-                .where(WorkflowRun.id == run_id)
+                .where(*owned)
                 .values(steps=[dict(s) for s in steps], heartbeat_at=datetime.now(timezone.utc))
             )
             await db.commit()
 
+            if not saved.rowcount:
+                raise RuntimeError("workflow ownership changed")
+
         step_runner = run_step or make_step_runner(user_id, spec.get("name") or "Workflow", run_id=run_id)
         if spec.get("turns_per_run"):
             step_runner = capped(step_runner, int(spec["turns_per_run"]))
-        beat = asyncio.create_task(_heartbeat(run_id), name=f"workflow-heartbeat-{run_id}")
+        beat = asyncio.create_task(_heartbeat(run_id, token), name=f"workflow-heartbeat-{run_id}")
         chain = [str(x) for x in (run.meta or {}).get("chain") or []] + [str(wf_id)]
         try:
             result = await engine.execute(
@@ -336,7 +354,9 @@ async def execute_run(run_id, *, run_step=None, decide=None) -> None:
         }
         if result.get("steps") is not None:
             values["steps"] = [dict(s) for s in result["steps"]]
-        await db.execute(update(WorkflowRun).where(WorkflowRun.id == run_id).values(**values))
+        saved = await db.execute(update(WorkflowRun).where(*owned).values(**values, claim_token=None))
+        if not saved.rowcount:
+            return
         await db.commit()
         if result["status"] == "waiting_approval":
             # An approval may have been answered while the run was still going: pick it up now.
@@ -503,7 +523,7 @@ async def _wake_parent(parent_id) -> None:
         log.exception("workflow run %s: couldn't wake it after its sub-workflow", parent_id)
 
 
-async def _heartbeat(run_id) -> None:
+async def _heartbeat(run_id, token) -> None:
     """Keep heartbeat_at fresh while the run is in this process, so recover_runs can tell it from an orphan."""
     while True:
         await asyncio.sleep(HEARTBEAT_S)
@@ -511,7 +531,7 @@ async def _heartbeat(run_id) -> None:
             async with SessionLocal() as db:
                 await db.execute(
                     update(WorkflowRun)
-                    .where(WorkflowRun.id == run_id, WorkflowRun.status == "running")
+                    .where(WorkflowRun.id == run_id, WorkflowRun.status == "running", WorkflowRun.claim_token == token)
                     .values(heartbeat_at=datetime.now(timezone.utc))
                 )
                 await db.commit()
@@ -675,6 +695,8 @@ async def linked_automation_ids(db, user_id) -> set[int]:
 
 async def queue_from_automation(db, row, wf: Workflow, event_id: str, prompt: str) -> dict:
     """Start a run of `wf` for one mail, meeting or page event, once per event."""
+    # Serialize duplicate deliveries even when two API replicas receive them together.
+    await db.execute(select(Workflow.id).where(Workflow.id == wf.id).with_for_update())
     kind = row.trigger_type
     key = f"{kind}:{event_id}"[:255]
     seen = (
@@ -696,9 +718,37 @@ async def queue_from_automation(db, row, wf: Workflow, event_id: str, prompt: st
 
 
 def start_in_background(run_id) -> None:
+    workflow_ready.set()
+    if get_settings().process_role != "all" or len(_tasks) >= get_settings().workflow_concurrency:
+        return
+    _launch(run_id)
+
+
+def _launch(run_id):
     task = asyncio.create_task(execute_run(run_id), name=f"workflow-run-{run_id}")
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
+
+
+async def workflow_worker():
+    """Bound local parallelism. execute_run atomically claims each durable candidate."""
+    while True:
+        workflow_ready.clear()
+        try:
+            free = max(1, get_settings().workflow_concurrency) - len(_tasks)
+            if free > 0:
+                async with SessionLocal() as db:
+                    ids = await db.scalars(select(WorkflowRun.id).where(
+                        WorkflowRun.status == "queued"
+                    ).order_by(WorkflowRun.created_at).limit(free))
+                    for rid in ids:
+                        _launch(rid)
+            await asyncio.wait_for(workflow_ready.wait(), 3)
+        except asyncio.TimeoutError:
+            pass
+        except Exception:
+            log.exception("workflow queue scan failed")
+            await asyncio.sleep(3)
 
 
 # ---------------------------------------------------------------- scheduler
@@ -782,7 +832,7 @@ async def tick() -> int:
                 wf.enabled = False
                 continue
             try:
-                run = await create_run(db, user, wf, trigger="schedule", run_input="")
+                run = await create_run(db, user, wf, trigger="schedule", run_input="", commit=False)
                 started.append(run.id)
             except RunLimit:
                 log.info("workflow %s skipped: user has too many active runs", wf.id)

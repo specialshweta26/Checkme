@@ -279,6 +279,15 @@ class Settings(BaseSettings):
     # On shutdown (a deploy), how long chat turns in flight may run on; keep below Render's max shutdown delay (300 s).
     shutdown_grace_s: float = 240.0
     # all | web | worker: which part of the app this process runs (see app/main.py lifespan).
+    job_pool: str = "all"  # all, automation, interactive, connector, computer
+    job_concurrency: int = 4
+    workflow_concurrency: int = 2
+    daily_computer_seconds: int = 0
+    pro_daily_computer_seconds: int = 0
+    job_computer_limit: int = 0  # concurrent computer turns across replicas, zero disables
+    job_computer_seconds: int = 0  # wall time from first computer call, zero disables
+    db_pool_size: int = 20
+    db_max_overflow: int = 20
     process_role: str = "all"
     # Per-user daily budget for background work (inbox triage, memory learning); 0 = no limit. USD needs MODEL_PRICES.
     daily_background_budget_usd: float = 0.0

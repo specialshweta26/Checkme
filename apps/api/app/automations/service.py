@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent.staff import _routine_owner
 from app.config import get_settings
 from app.jobs import service as jobs
-from app.models import Automation, ChatSession, User, WebhookDelivery, WorkspaceAgent
+from app.models import AgentJob, Automation, ChatSession, User, WebhookDelivery, WorkspaceAgent
 
 MAX_EVENT_BYTES = 64 * 1024
 
@@ -204,6 +204,11 @@ async def queue_event(db: AsyncSession, row: Automation, event_id: str, event_na
         session_id=session.id,
         history=[],
     )
+    job.dispatch_key = f"event:{row.id}:{hashlib.sha256(event_id.encode()).hexdigest()}"
+    job.pool_hint = await db.scalar(select(AgentJob.pool_hint).where(
+        AgentJob.user_id == row.user_id, AgentJob.kind == "event", AgentJob.status == "done",
+        AgentJob.meta["automation_id"].astext == str(row.id),
+    ).order_by(AgentJob.created_at.desc()).limit(1))
     job.meta["automation_id"] = row.id
     job.meta["event_id"] = event_id
     job.meta["requires_approval"] = bool(row.requires_approval)

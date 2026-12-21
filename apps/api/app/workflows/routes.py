@@ -261,6 +261,7 @@ async def receive_hook(
         text = json.dumps(json.loads(text), ensure_ascii=False, indent=1) if text else ""
     except json.JSONDecodeError:
         pass  # plain text is fine too
+    await db.execute(select(Workflow.id).where(Workflow.id == row.id).with_for_update())
     key = (event_id or idempotency_key).strip()[:200]
     if key:
         dup = (

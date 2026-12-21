@@ -5,6 +5,8 @@ from datetime import date, datetime, timezone
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
+    DDL,
+    event,
     BigInteger,
     Boolean,
     Computed,
@@ -929,6 +931,33 @@ class ScheduledRun(Base):
     error: Mapped[str] = mapped_column(Text, default="")
 
 
+class ComputerTurn(Base):
+    """One lazy computer allocation. Partition by tenant for bounded daily usage queries."""
+    __tablename__ = "job_computer_turns"
+    __table_args__ = (Index("ix_computer_turn_day", "user_id", "started_at"),
+                      {"postgresql_partition_by": "HASH (user_id)"})
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    token: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    job_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    provider: Mapped[str] = mapped_column(String(32))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    seconds: Mapped[float] = mapped_column(Float, default=0)
+
+
+for _bucket in range(16):
+    event.listen(ComputerTurn.__table__, "after_create", DDL(
+        f"CREATE TABLE job_computer_turns_{_bucket} PARTITION OF job_computer_turns "
+        f"FOR VALUES WITH (MODULUS 16, REMAINDER {_bucket})"
+    ).execute_if(dialect="postgresql"))
+
+
+class ComputerLease(Base):
+    __tablename__ = "job_computer_leases"
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    token: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class AgentJob(Base):
     """A background agent run (coding work, delegated sub-tasks, scheduled runs). See app/jobs."""
 
@@ -957,6 +986,12 @@ class AgentJob(Base):
     error: Mapped[str] = mapped_column(Text, default="")
     meta: Mapped[dict] = mapped_column(JSONB, default=dict)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
+    pool_hint: Mapped[str | None] = mapped_column(String(20))
+    dispatch_key: Mapped[str | None] = mapped_column(String(200))
+    lease_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    computer_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    execution_provider: Mapped[str | None] = mapped_column(String(32))
     scheduled_task_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("scheduled_tasks.id", ondelete="SET NULL")
     )
@@ -1608,6 +1643,7 @@ class ApiConnection(Base):
 class WorkflowRun(Base):
     """One run of a workflow, with each step's input, output, timing and conversation (docs/AGENT_BUILDER.md)."""
 
+    claim_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     __tablename__ = "workflow_runs"
     __table_args__ = (Index("ix_workflow_runs_wf_created", "workflow_id", "created_at"),)
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)

@@ -132,6 +132,10 @@ def box_key(user_id: Any) -> str:
 _health: dict[str, float | bool] = {"at": 0.0, "ok": False}
 
 
+class UncertainExecution(RuntimeError):
+    """The runner may already have executed the command. Do not replay on E2B."""
+
+
 async def _post(path: str, body: dict, timeout: float = 90) -> dict:
     s = get_settings()
     url = s.server_runner_url.rstrip("/") + path
@@ -141,6 +145,8 @@ async def _post(path: str, body: dict, timeout: float = 90) -> dict:
             res = await client.post(url, json=body, headers=headers)
     except (httpx.HTTPError, OSError) as exc:
         _health.update(at=time.monotonic(), ok=False)
+        if path == "/v1/exec" and not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
+            raise UncertainExecution("Command outcome unknown. Check its effects before retrying.") from exc
         raise ServerUnavailable(f"the server did not answer ({type(exc).__name__})") from exc
     try:
         data = res.json()
@@ -148,6 +154,8 @@ async def _post(path: str, body: dict, timeout: float = 90) -> dict:
         data = {"error": res.text[:300]}
     if res.status_code in (401, 403, 502, 503, 504):
         _health.update(at=time.monotonic(), ok=False)  # wrong token, proxy down or full: skip it for a while
+    if path == "/v1/exec" and res.status_code >= 500 and res.status_code != 503:
+        raise UncertainExecution("Command outcome unknown. Check its effects before retrying.")
     if res.status_code in (401, 403) or res.status_code >= 500:
         raise ServerUnavailable(str(data.get("error") or f"server error {res.status_code}"))
     if res.status_code >= 400:

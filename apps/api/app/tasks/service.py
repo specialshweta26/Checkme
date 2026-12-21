@@ -519,3 +519,26 @@ def local_next(task: ScheduledTask, tz: str):
     if not task.next_run_at:
         return None
     return as_local(task.next_run_at, tz)
+
+
+async def sync_queued_run(db, job):
+    """Keep one dashboard record across approval, continuation and completion."""
+    if not (job.dispatch_key or "").startswith("schedule:"):
+        return
+    task = await db.get(ScheduledTask, job.scheduled_task_id, with_for_update=True)
+    if task is None or task.user_id != job.user_id:
+        return
+    prior = await db.scalar(select(ScheduledRun).where(ScheduledRun.job_id == job.id))
+    status = {"done": "succeeded", "waiting_approval": "needs_approval"}.get(job.status, "failed")
+    now = datetime.now(timezone.utc)
+    if not prior:
+        task.run_count = (task.run_count or 0) + 1
+        prior = ScheduledRun(user_id=job.user_id, task_id=task.id, job_id=job.id, agent_id=job.agent_id,
+                             session_id=job.session_id, trigger="schedule", started_at=job.started_at or now)
+        db.add(prior)
+    prior.finished_at, prior.status = now, status
+    prior.result, prior.error = clip(job.result or "", 4000), (job.error or "")[:2000]
+    if not task.last_run_at or prior.started_at >= task.last_run_at:
+        task.last_run_at = prior.started_at
+        task.last_result = (job.result or job.error or "")[:8000]
+        task.last_error = prior.error
