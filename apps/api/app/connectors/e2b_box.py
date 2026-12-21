@@ -468,6 +468,8 @@ def describe_error(exc: BaseException) -> str:
     low = msg.lower()
     if "Authentication" in name or "401" in low or "invalid api key" in low or "unauthorized" in low:
         return "E2B: invalid API key (E2B_API_KEY was rejected)."
+    if "credit_exhausted" in low:
+        return "E2B: quota exceeded (credit_exhausted). The sandbox did not start. Restore team credits before retrying."
     if "RateLimit" in name or "429" in low or "concurrent" in low:
         return "E2B: quota exceeded (rate limit or concurrent sandbox limit reached). Try again shortly."
     if any(word in low for word in ("quota", "billing", "credit", "insufficient", "payment", "blocked")):

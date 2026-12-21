@@ -257,8 +257,21 @@ async def _http_get_once(url: str, *, proxied: bool, mobile: bool, timeout: floa
     headers = chrome_headers(mobile=mobile) if profile == "chrome" else basic_headers(mobile=mobile)
     resp = await client.get(url, headers=headers, timeout=httpx.Timeout(timeout, connect=min(6.0, timeout)))
     raw = resp.text or ""
-    title, text = html_to_text(raw)
     final = str(resp.url) if resp.url else url
+    media = getattr(resp, "headers", {}).get("content-type", "").split(";")[0].strip().lower()
+    if 200 <= resp.status_code < 300 and len(raw) <= 12000 and (media == "application/json" or media.endswith("+json")):
+        try:
+            json.loads(raw)
+        except (ValueError, RecursionError):
+            pass
+        else:
+            # Short JSON is complete. Never interpret API values as HTML or follow their links.
+            import html
+            page = _page(final, "", raw, "<pre>" + html.escape(raw) + "</pre>", resp.status_code,
+                         "proxy" if proxied else "server")
+            page.update(valid_json=True, headers_profile=profile)
+            return page
+    title, text = html_to_text(raw)
     page = _page(final, title, text, raw, resp.status_code, "proxy" if proxied else "server")
     page["raw_html"] = raw[:200000]
     page["headers_profile"] = profile
@@ -494,6 +507,8 @@ StepFn = Callable[[str, float, dict], Awaitable[dict | None]]
 def _usable(page: dict | None) -> tuple[bool, dict | None]:
     if not isinstance(page, dict):
         return False, None
+    if page.get("valid_json") and page.get("ok") and not page.get("block"):
+        return True, None
     block = judge(page)
     if block:
         return False, block

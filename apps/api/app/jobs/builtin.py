@@ -6,7 +6,10 @@ import base64
 import json
 import logging
 import os
+import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Literal
@@ -17,6 +20,8 @@ log = logging.getLogger(__name__)
 LIMIT = 10 * 1024 * 1024
 CHILD = Path(__file__).with_name("builtin_child.py").resolve()
 SLOT = asyncio.Semaphore(1)
+# Keep the physical limit even if a caller cancels during subprocess.run.
+_LAUNCHER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="worker-data")
 workflow = ContextVar("builtin_workflow", default=None)
 Operation = Literal["calculate", "sum_squares", "count", "sum", "average", "min", "max", "filter", "xlsx", "pdf"]
 
@@ -46,23 +51,18 @@ async def invoke(spec, data):
     if len(header) > 8192 or len(data) > LIMIT or sys.platform != "linux":
         return {"error": "Input exceeds the limit or Linux isolation is unavailable"}
     kwargs = {"user": 65534, "group": 65534, "extra_groups": []} if os.geteuid() == 0 else {}
-    proc = await asyncio.create_subprocess_exec(
-        sys.executable, "-I", "-B", str(CHILD), spec["operation"],
-        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-        cwd="/", env={}, close_fds=True, **kwargs,
+    # uvloop rejects user/group/extra_groups on asyncio subprocesses. Keep
+    # privilege dropping in Popen, with a child timeout even on cancellation.
+    launch = partial(
+        subprocess.run, [sys.executable, "-I", "-B", str(CHILD), spec["operation"]],
+        input=header + data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        cwd="/", env={}, close_fds=True, timeout=20, **kwargs,
     )
-    try:
-        output, _ = await proc.communicate(header + data)
-        if proc.returncode or len(output) > 1024 * 1024 + 1:
-            raise ValueError
-        return json.loads(output)
-    finally:
-        if proc.returncode is None:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
-            await proc.wait()
+    proc = await asyncio.get_running_loop().run_in_executor(_LAUNCHER, launch)
+    if proc.returncode or len(proc.stdout) > 1024 * 1024 + 1:
+        log.warning("builtin child exit=%s", proc.returncode)
+        raise ValueError
+    return json.loads(proc.stdout)
 
 
 async def execute(ctx, spec, data="", upload_key=""):
@@ -77,8 +77,8 @@ async def execute(ctx, spec, data="", upload_key=""):
             async with SLOT:
                 payload = await asyncio.to_thread(load_upload, upload_key) if upload_key else data.encode()
                 result = await invoke(spec, payload)
-    except (OSError, ValueError, TimeoutError, RuntimeError):
-        log.warning("builtin unavailable job=%s op=%s", run_id, op)
+    except (OSError, ValueError, TimeoutError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        log.warning("builtin unavailable job=%s op=%s reason=%s", run_id, op, type(exc).__name__)
         return {"error": "Built-in unavailable. Use the configured computer only if needed."}
     if "error" in result:
         return result
@@ -124,3 +124,13 @@ def tools(ctx):
         return json.dumps(result, ensure_ascii=False)
 
     return [StructuredTool.from_function(coroutine=worker_data, name="worker_data", description=worker_data.__doc__)]
+
+async def check_isolation():
+    """Verify the actual launcher on worker startup without any customer input."""
+    try:
+        result = await invoke({"operation": "sum_squares", "first": 1, "last": 117}, b"")
+        if result != {"value": 540735}:
+            raise ValueError
+        log.info("builtin isolation self-check passed")
+    except Exception as exc:
+        log.warning("builtin isolation self-check failed: %s", type(exc).__name__)

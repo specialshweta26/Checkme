@@ -171,6 +171,9 @@ async def lifespan(_app: FastAPI):
     if role in ("all", "worker", "scheduler"):
         workers.extend([await start_scheduler(), await start_workflow_scheduler()])
     if role in ("all", "worker", "executor"):
+        if role in ("worker", "executor"):
+            from app.jobs.builtin import check_isolation
+            workers.append(asyncio.create_task(check_isolation(), name="builtin-isolation-check"))
         workers.extend([await start_job_worker(), asyncio.create_task(dispatch.listen(), name="job-listener")])
         if get_settings().job_pool not in {"interactive", "computer"}:
             workers.append(asyncio.create_task(workflow_worker(), name="workflow-worker"))

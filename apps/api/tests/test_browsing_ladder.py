@@ -257,3 +257,15 @@ def test_browser_thread_is_outside_a_running_asyncio_loop():
         return d.on_browser_thread(playwright_start_guard)
 
     assert asyncio.run(from_loop()) == "ok"
+
+
+@pytest.mark.parametrize("mime", ["application/json; charset=utf-8", "application/vnd.api+json"])
+async def test_short_json_stops_before_external_readers(monkeypatch, mime):
+    import httpx
+    raw = '{"commit":"abc","value":"<script>hello</script>"}'
+    async def get(url, **kw):
+        return httpx.Response(200, text=raw, headers={"content-type": mime}, request=httpx.Request("GET", url))
+    monkeypatch.setattr(browsing, "_client", lambda proxied: SimpleNamespace(get=get))
+    page = await browsing.fetch_with_ladder("https://example.org/status", ["server", "reader"])
+    assert page["ok"] and page["text"] == raw and page["fetched_via"] == "server"
+    assert "<script>hello" not in page["html"]

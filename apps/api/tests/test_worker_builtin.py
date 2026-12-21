@@ -118,3 +118,14 @@ def test_workflow_scope():
         assert not builtin.eligible(S(job=None, user=S(id="different")))
     finally:
         builtin.workflow.reset(token)
+
+
+async def test_privileged_launcher_uses_standard_subprocess(monkeypatch):
+    def run(cmd, **kw):
+        assert kw["user"] == kw["group"] == 65534 and kw["extra_groups"] == []
+        assert kw["env"] == {} and kw["close_fds"] and kw["timeout"] < 30
+        return subprocess.CompletedProcess(cmd, 0, stdout=b'{"value":540735}')
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(subprocess, "run", run)
+    assert await builtin.invoke({"operation":"sum_squares","first":1,"last":117}, b"") == {"value":540735}
