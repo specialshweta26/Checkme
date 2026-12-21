@@ -1397,3 +1397,15 @@ export async function channelInstallUrl(channel: string): Promise<string> {
   if (!res.ok) throw new Error(apiError(data, "Could not start the install"));
   return String(data.url || "");
 }
+
+export type DecisionStats = {
+  mode: "off" | "shadow" | "workflow";
+  enabled: boolean;
+  limit: number;
+  counts: Record<string, number>;
+  sample?: { answers?: Record<string, { value: string | boolean | number; confidence: number }> } | null;
+};
+export const decisionStats = (action?: string) =>
+  skillCall<DecisionStats>("/api/quality/decisions", action ? {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action }),
+  } : {}, "Decision settings are unavailable.");

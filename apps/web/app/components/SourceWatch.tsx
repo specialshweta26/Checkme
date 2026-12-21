@@ -17,6 +17,7 @@ type Kind = keyof typeof names;
 type Rule = { field: string; op: string; value: string };
 export type Config = {
   kind: Kind;
+  semantic: string;
   account: string;
   target: string;
   token: string;
@@ -53,6 +54,7 @@ const examples: Record<Kind, Rule[]> = {
 export const initial = (kind: Kind): Config => ({
   kind,
   target: kind === "gmail" ? "in:inbox" : "",
+  semantic: "",
   account: "",
   token: "",
   signing_key: "",
@@ -162,6 +164,8 @@ export function SourceFields({
           </small>
         </>
       )}
+      {input("semantic", "Relevance condition (optional)", "e.g. The customer intends to cancel", false)}
+      <small className="muted">The agent checks this after a record matches. Enable Decisions in Quality to compare classifications.</small>
       {(feed || kind === "sheets") && input("key", "Stable record key", "id")}
       <div className="row">
         <strong>Conditions</strong>

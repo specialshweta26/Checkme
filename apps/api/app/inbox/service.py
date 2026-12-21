@@ -803,6 +803,13 @@ async def _triage_thread(item: InboxItem, runtime: RuntimeConnector, ctx=None, *
     known_sender = ctx is not None and bool(ctx.people or ctx.key_person)
     if not full and not known_sender:
         lite = await _lite_triage(payload, ctx)
+        from app import decisions
+        await decisions.evaluate(
+            getattr(item, "user_id", None), "inbox",
+            {"subject": payload.get("subject"), "message": payload.get("latest")},
+            [decisions.MAIL, decisions.URGENCY, decisions.DOCUMENT],
+            reference={"classification": lite["classification"]} if lite and lite.get("classification") else None,
+        )
         if lite is not None and lite.get("classification") == "discard":
             apply_triage(item, {**lite, "draft": "No reply is needed to this message."})
             _count_tier("small")

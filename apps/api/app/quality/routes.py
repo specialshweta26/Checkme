@@ -114,3 +114,38 @@ async def remove_lesson(lesson_id: str, user: User = Depends(current_user), db: 
         return await lessons.remove(db, user, lesson_id)
     except lessons.LessonError as exc:
         raise _lesson_err(exc) from None
+
+
+class DecisionChange(BaseModel):
+    action: str
+
+
+@router.get("/decisions")
+async def decision_stats(user: User = Depends(current_user)):
+    from app import decisions
+    try:
+        return await decisions.stats(user.id)
+    except Exception:
+        raise HTTPException(503, "Decision usage temporarily unavailable.") from None
+
+
+@router.post("/decisions")
+async def decision_settings(body: DecisionChange, user: User = Depends(current_user)):
+    from app import decisions
+    from app.cache import get_redis
+
+    sample = None
+    if body.action == "test":
+        sample = await decisions.evaluate(
+            user.id, "sample", "A supplier sent an invoice. Payment is due today.",
+            [decisions.predicate("relevant", "Is payment due today?"), decisions.DOCUMENT, decisions.URGENCY],
+            probe=True,
+        )
+    elif body.action in decisions.MODES:
+        try:
+            await get_redis().set(decisions.keys(user.id)[0], body.action)
+        except Exception:
+            raise HTTPException(503, "Unable to save the decision setting.") from None
+    else:
+        raise HTTPException(400, "Unknown decision setting.")
+    return {**await decision_stats(user), "sample": sample}

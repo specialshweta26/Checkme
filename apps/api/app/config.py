@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     microsoft_mail_push: bool = True  # new Outlook mail wakes the inbox check; needs an https public_web_url
 
     openai_api_key: str = ""
+    decisions_enabled: bool = True
+    decisions_daily_limit: int = 100
+    decisions_rpm: int = 120
     openai_model: str = "gpt-6-luna"
     openai_embedding_model: str = "text-embedding-3-small"
     openai_reasoning_effort: str = "none"

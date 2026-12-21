@@ -42,6 +42,7 @@ class Rule(BaseModel):
 class Source(BaseModel):
     kind: Literal["sheets", "gmail", "shopify", "sales", "database", "drive", "api", "multi"]
     target: str = Field(min_length=1, max_length=2048)
+    semantic: str = Field(default="", max_length=400)
     account: str = Field(default="", max_length=320)
     token: str = Field(default="", max_length=4096, repr=False)
     signing_key: str = Field(default="", max_length=512, repr=False)
@@ -176,7 +177,7 @@ async def create(db, user, agent, body):
         trigger=cfg.kind,
         name=body.name.strip()[:200],
         action=body.action.strip()[:8000],
-        condition="",
+        condition=cfg.semantic.strip(),
         enabled=True,
         requires_approval=True,
         every_minutes=every(body.every_minutes),

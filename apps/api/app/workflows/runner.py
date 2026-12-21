@@ -241,6 +241,11 @@ def make_decider(user_id):
             raise ValueError("the decision wasn't a JSON object")
         return out
 
+    async def typed(feature, evidence, options, messages):
+        from app.decisions import workflow_decision
+        return await workflow_decision(user_id, feature, evidence, options, lambda: decide(messages))
+
+    decide.typed = typed
     return decide
 
 

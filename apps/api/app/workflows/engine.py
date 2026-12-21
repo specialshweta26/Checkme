@@ -209,7 +209,8 @@ async def condition_holds(cond: dict, text: str, data: Any, decide: "Decider | N
         try:
             if decide is None:
                 raise RuntimeError("no model is available")
-            out = await decide(messages)
+            typed = getattr(decide, "typed", None)
+            out = await typed("judge", {"condition": value, "evidence": text}, None, messages) if typed else await decide(messages)
             return bool(out.get("answer")), str(out.get("reason") or "")[:300]
         except Exception as exc:  # noqa: BLE001 - a check that can't run lets the step run, and says so
             return True, f"couldn't check the condition ({(str(exc) or type(exc).__name__)[:120]}), so the step ran"
@@ -721,7 +722,10 @@ async def _route(workflow, name, steps, run_input, recs, one, changed, decide, u
     rrec["started_at"] = _now()
     await changed()
     t0 = time.monotonic()
-    choice, err = await _ask(decide, router_messages(name, lead, steps, run_input))
+    typed = getattr(decide, "typed", None)
+    async def pick(messages):
+        return await typed("route", {"workflow": name, "instructions": lead.get("instruction", ""), "request": run_input}, _options(steps), messages)
+    choice, err = await _ask(pick if typed else decide, router_messages(name, lead, steps, run_input))
     picked = str(choice.get("step") or "").strip()
     reason = str(choice.get("reason") or "").strip()[:500]
     if picked not in ids:

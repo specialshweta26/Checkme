@@ -240,6 +240,15 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
             if skipped:
                 return skipped
             meta = job.meta or {}
+        if job.kind == "scheduled" and not meta.get("decision_shadow"):
+            from app import decisions
+            prediction = await decisions.evaluate(
+                user.id, "scheduled", job.prompt,
+                [decisions.predicate("relevant", "Is there actionable work for this scheduled run?"),
+                 decisions.CAPABILITY, decisions.DOCUMENT, decisions.URGENCY], agent_id=agent.id,
+            )
+            if prediction:
+                job.meta = meta = {**meta, "decision_shadow": prediction["answers"]}
         query = job_query(job)
         progress = JobProgress(job, session_factory, agent_name=agent.name)
         work_label = "processing a webhook event" if job.kind == "event" else f"working ({job.role})"
@@ -319,6 +328,10 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
         await tracer.flush()
         if isinstance(result, dict):
             result = await _gave_up_check(job, query, result, progress.steps, db, user, agent)
+        if job.kind in ("event", "scheduled") and isinstance(result, dict) and result.get("text"):
+            from app import decisions
+            await decisions.evaluate(user.id, "review", {"task": query[:2000], "answer": str(result["text"])[:3500]},
+                                     [decisions.QUALITY], agent_id=agent.id)
         await db.refresh(job)  # picks up a cancel (and heartbeats) written by other sessions
         if getattr(job, "_builtin_used", False) and job.execution_provider == "api":
             job.execution_provider = "builtin"
@@ -409,6 +422,17 @@ async def _triage_event(db, job: AgentJob, user, agent) -> str | None:
         )
     t = await inbound.triage(job.prompt or "", source=inbound.EVENT, context=context, db=db, user=user, agent=agent)
     meta = dict(job.meta or {})
+    from app import decisions
+
+    watch = row is not None and row.trigger_type in ("source", "page", "inbox")
+    evaluation = await decisions.evaluate(
+        user.id, "watch" if watch else "event", context + "\n" + (job.prompt or ""),
+        [decisions.predicate("relevant", "Does this event match the automation condition and merit action?"),
+         decisions.URGENCY, decisions.CAPABILITY, decisions.DOCUMENT],
+        agent_id=agent.id, reference={"relevant": t.kind != inbound.IGNORE},
+    )
+    if evaluation:
+        meta["decision_shadow"] = evaluation["answers"]
     meta["triage"] = t.as_meta()
     db.add(service.event(job, "step", inbound.summary_line(t), {"step": "triage", "triage": meta["triage"]}))
     if t.kind in (inbound.IGNORE, inbound.REPLY):
