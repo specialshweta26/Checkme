@@ -154,6 +154,12 @@ async def login(provider: str, request: Request, mode: str = "signin", desktop: 
         {"state": state, "verifier": verifier, "provider": provider, "mode": mode, "link_user": str(user.id) if user and mode == "link" else None,
          "desktop": desktop or None}
     )
+    if provider == "google" and mode == "link" and request.query_params.get("watch") in ("drive","sheets"):
+        from dataclasses import replace
+        scopes = ("https://www.googleapis.com/auth/drive.metadata.readonly",)
+        if request.query_params["watch"] == "sheets":
+            scopes += ("https://www.googleapis.com/auth/spreadsheets.readonly",)
+        p = replace(p,scopes=p.scopes + scopes)
     resp = RedirectResponse(p.authorization_url(state, challenge))
     resp.set_cookie(
         OAUTH_COOKIE, cookie, max_age=600, httponly=True, samesite="lax", secure=get_settings().secure_cookies, path="/"

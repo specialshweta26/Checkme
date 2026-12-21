@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     openai_small_model: str = ""
     embedding_dims: int = 1536
 
+    gmail_watch_topic: str = ""
+    gmail_watch_push_email: str = ""
+    gmail_watch_push_secret: str = ""
     google_client_id: str = Field(default="", validation_alias=AliasChoices("GOOGLE_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_ID"))
     google_client_secret: str = Field(
         default="", validation_alias=AliasChoices("GOOGLE_CLIENT_SECRET", "GOOGLE_OAUTH_CLIENT_SECRET")

@@ -34,7 +34,7 @@ MIN_EVERY, MAX_EVERY, DEFAULT_EVERY = 15, 24 * 60, 60
 MAX_THRESHOLD = 1000
 MAX_TEXT = 60_000
 MAX_LINES = 40
-WATCH_TYPES = ("page", "inbox")
+WATCH_TYPES = ("page", "inbox", "source")
 
 
 def every(value: Any) -> int:
@@ -203,7 +203,7 @@ async def check_all(session_factory: Callable, now: datetime | None = None) -> i
     fired = 0
     async with session_factory() as db:
         ids = (
-            await db.execute(select(Automation.id).where(Automation.trigger_type.in_(WATCH_TYPES), Automation.enabled.is_(True)))
+            await db.execute(select(Automation.id).where(Automation.trigger_type.in_(("page","inbox")), Automation.enabled.is_(True)))
         ).scalars().all()
     for automation_id in ids:
         try:
@@ -251,7 +251,8 @@ def describe(row: Automation) -> dict:
     """What the app shows about a watch."""
     state = row.state or {}
     return {
-        "every_minutes": every(row.every_minutes) if row.trigger_type == "page" else None,
+        **({"source":state["spec"],"subscription":state.get("subscription"),"via":state.get("via"),"pushed_at":state.get("pushed_at")} if row.trigger_type=="source" else {}),
+        "every_minutes": every(row.every_minutes) if row.trigger_type in ("page","source") else None,
         "checked_at": state.get("checked_at"),
         "changed_at": state.get("changed_at"),
         "fired": int(state.get("fired") or 0),
@@ -259,7 +260,7 @@ def describe(row: Automation) -> dict:
         "title": state.get("title") or "",
         "count": state.get("count"),
         "last_change": state.get("last_change") or None,
-        "baseline": bool(state.get("hash")) if row.trigger_type == "page" else None,
+        "baseline": bool(state.get("hash")) if row.trigger_type == "page" else state.get("baseline"),
     }
 
 

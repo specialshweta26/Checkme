@@ -519,3 +519,182 @@ async def test_redis_wakeup_after_commit_only(factory, monkeypatch):
         listener.cancel()
         await asyncio.gather(listener, return_exceptions=True)
         await redis.aclose()
+
+
+async def test_watch_api_push_poll_race_and_tenant_boundary(factory, monkeypatch):
+    import asyncio
+    import httpx
+    from fastapi import FastAPI
+    from app.automations import sources, routes
+    from app.models import AgentJob, Automation
+
+    app = FastAPI()
+    app.include_router(routes.router, prefix="/api")
+    app.include_router(routes.webhook_router, prefix="/api")
+    owner, agent = await _user_and_agent(factory)
+    other, _ = await _user_and_agent(factory)
+
+    async def db():
+        async with factory() as conn:
+            yield conn
+
+    app.dependency_overrides[routes.get_db] = db
+    app.dependency_overrides[routes.current_user] = lambda: owner
+
+    async def validated(url):
+        return "93.184.216.34"
+
+    monkeypatch.setattr(sources, "public_target", validated)
+    monkeypatch.setattr(routes, "wake", lambda: None)
+    row = {"id": "one", "stock": 100, "velocity": 9}
+
+    async def feed(*args):
+        return [dict(row)]
+
+    monkeypatch.setattr(sources, "read_source", feed)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+        res = await c.post(
+            "/api/automations/watches",
+            json={
+                "name": "Stock",
+                "trigger_type": "source",
+                "trigger": "",
+                "action": "Summarize",
+                "agent_id": str(agent.id),
+                "source": {
+                    "kind": "multi",
+                    "target": "https://example.org/data",
+                    "token": "private-feed-token",
+                    "rules": [
+                        {"field": "stock", "op": "lt", "value": "20"},
+                        {"field": "velocity", "op": "gt", "value": "5"},
+                    ],
+                },
+            },
+        )
+        assert res.status_code == 200, res.text
+        obj = res.json()
+        aid = obj["id"]
+        check = f"/api/automations/{aid}/check"
+        hook = f"/api/webhooks/watches/{aid}"
+        h = {"X-Checkme-Secret": obj["secret"], "Idempotency-Key": "first"}
+        assert (await c.post(hook, json=row)).status_code == 403
+        assert (await c.post(check)).json()["watch"]["baseline"]
+        listing = (await c.get("/api/automations")).text
+        assert "private-feed-token" not in listing and obj["secret"] not in listing
+        app.dependency_overrides[routes.current_user] = lambda: other
+        assert (await c.post(check)).status_code == 404
+        app.dependency_overrides[routes.current_user] = lambda: owner
+        row["stock"] = 9
+        r = await asyncio.gather(c.post(hook, json=row, headers=h), c.post(hook, json=row, headers=h), c.post(check))
+        assert any(x.json().get("duplicate") for x in r)
+        async with factory() as session:
+            jobs = list(await session.scalars(select(AgentJob).where(AgentJob.user_id == owner.id)))
+            assert len(jobs) == 1 and jobs[0].meta["requires_approval"] and jobs[0].kind == "event"
+            assert (await session.get(Automation, aid)).state["fired"] == 1
+        row["stock"] = 35
+        await c.post(check)
+        row["stock"] = 15
+        async with factory() as session:
+            a = await session.get(Automation, aid)
+            a.state = {**a.state, "next": 0}
+            await session.commit()
+        assert sum(await asyncio.gather(sources.run_due(factory), sources.run_due(factory))) == 1
+        assert (await c.patch(f"/api/automations/{aid}", json={"enabled": False})).status_code == 200
+        assert (await c.post(hook, json=row, headers=h)).status_code == 404
+        assert (await c.delete(f"/api/automations/{aid}")).status_code == 200
+
+
+@pytest.mark.parametrize("kind", ["shopify", "gmail", "drive", "sheets", "database", "multi", "api", "sales"])
+async def test_source_delivery_to_worker(factory, monkeypatch, kind):
+    """Use real watch persistence, delivery validation, queue, lease and outcome with synthetic records."""
+    import base64
+    import hmac
+    import json
+    from app.automations import sources, routes
+    from app.jobs import worker, runner
+    from app.models import Account, AgentJob, Automation
+
+    user, agent = await _user_and_agent(factory)
+
+    async def public(_):
+        return "93.184.216.34"
+
+    monkeypatch.setattr(sources, "public_target", public)
+    target = {"shopify": "demo.myshopify.com", "sheets": "sheet123", "drive": "drive123", "gmail": "in:inbox"}.get(
+        kind, "https://example.org"
+    )
+    opts = dict(kind=kind, target=target, path="A1:B10", account=user.email, signing_key="test-only", token="fake")
+    if kind == "multi":
+        opts["rules"] = [dict(field="stock", op="lt", value="20"), dict(field="velocity", op="gt", value="2")]
+    if kind == "sales":
+        opts["rules"] = [dict(field="revenue", op="drop_pct", value="20")]
+    async with factory() as db:
+        db.add(Account(user_id=user.id, email=user.email, subject=str(user.id), provider="google"))
+        await db.commit()
+        body = routes.WatchIn(trigger_type="source", source=opts, name="Watch " + kind, action="Report only")
+        created = await sources.create(db, user, agent, body)
+        aid = created["id"]
+        row = await db.get(Automation, aid)
+        record = dict(id="1", stock=12, velocity=9, revenue=75)
+        if kind == "shopify":
+            record = {"id": 1, "total_price": "1999", "name": "order", "currency": "USD"}
+        if kind == "sales":
+            await sources.apply(db, row, [dict(record, revenue=100)], "poll", "baseline")
+        raw = json.dumps(record).encode()
+        headers = {"x-checkme-secret": created["secret"], "idempotency-key": "first"}
+        if kind == "shopify":
+            headers = {
+                "x-shopify-hmac-sha256": base64.b64encode(hmac.digest(b"test-only", raw, "sha256")).decode(),
+                "x-shopify-shop-domain": target,
+                "x-shopify-topic": "orders/create",
+                "x-shopify-webhook-id": "test",
+            }
+        if kind in ("drive", "sheets", "gmail"):
+            row.state = {
+                **row.state,
+                "baseline": True,
+                "channel_id": "channel",
+                "channel_hash": sources.service._secret_hash("channel-only"),
+            }
+            await db.commit()
+            if kind == "gmail":
+                from app.config import get_settings
+
+                monkeypatch.setattr(get_settings(), "gmail_watch_push_secret", "relay-only")
+                encoded = base64.urlsafe_b64encode(json.dumps({"emailAddress": user.email}).encode()).decode()
+                await sources.gmail_push(db, {"message": {"messageId": "123", "data": encoded}}, "relay-only")
+            else:
+                headers = {
+                    "x-goog-channel-id": "channel",
+                    "x-goog-channel-token": "channel-only",
+                    "x-goog-message-number": "7",
+                }
+                assert (await sources.deliver(db, aid, headers, b""))["refresh"]
+
+            async def provider(*args):
+                return [record]
+
+            monkeypatch.setattr(sources, "read_source", provider)
+            assert row.state["pending"]
+            out = await sources.poll(db, row)
+        else:
+            out = await sources.deliver(db, aid, headers, raw)
+            assert (await sources.deliver(db, aid, headers, raw))["duplicate"]
+        job_id = uuid.UUID(out["job_id"])
+
+    async def proceed(*args):
+        return None
+
+    async def respond(*args, **kw):
+        assert kw["untrusted_input"] and not kw["auto_confirm"]
+        assert "watch_records" in kw["job"].prompt
+        return {"text": "Matched " + kind}
+
+    monkeypatch.setattr(runner, "_triage_event", proceed)
+    claims = await worker.claim(factory, 100, tokens=True)
+    lease = next(token for jid, uid, token in claims if jid == job_id and uid == user.id)
+    assert await runner.run_job(job_id, factory, respond, lease=lease) == "done"
+    async with factory() as db:
+        assert (await db.get(AgentJob, job_id)).result == "Matched " + kind
+        await sources.service.delete(db, user, aid)

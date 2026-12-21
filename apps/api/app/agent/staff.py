@@ -384,6 +384,38 @@ async def create_automation(db, user, args: dict, agent=None) -> dict:
             "secret": hook["secret"],
             "note": "Copy the secret now; it is shown only once. Send it in the X-Checkme-Secret header. The event name must match X-Event-Type. Include a stable Idempotency-Key to avoid duplicate runs.",
         }
+    if trigger_type == "source":
+        from types import SimpleNamespace
+        from app.automations import sources
+
+        try:
+            cfg = sources.Source.model_validate(args.get("source") or {})
+        except ValueError:
+            return {"error": "Supply a watch source and structured conditions."}
+        if cfg.token or cfg.signing_key or cfg.kind == "shopify":
+            return {
+                "error": "Set up authenticated feeds or Shopify under Routines → Watches. Never put secrets in chat."
+            }
+        try:
+            made = await sources.create(
+                db,
+                user,
+                agent,
+                SimpleNamespace(
+                    name=str(args.get("name") or cfg.kind.title() + " watch"),
+                    source=cfg,
+                    action=str(args.get("action") or ""),
+                    every_minutes=args.get("every_minutes", 60),
+                ),
+            )
+        except ValueError as exc:
+            return {"error": str(exc)}
+        made.pop("secret", None)
+        return {
+            "created": True,
+            "automation": made,
+            "note": "Polling enabled. For custom webhooks, generate a secret in Routines → Watches. Sensitive actions require approval.",
+        }
     if trigger_type in {"mail", "meeting", "page", "inbox"}:
         from app.automations.triggers import create_trigger
 
@@ -472,6 +504,8 @@ async def update_automation(db, user, args: dict) -> dict:
         await db.delete(row)
         await db.commit()
         return {"deleted": True, "id": automation_id, "name": name}
+    if getattr(row, "trigger_type", "") == "source" and any(k in args for k in ("trigger","condition","requires_approval")):
+        return {"error":"Create a new source watch to change filters. Approval stays enabled."}
     changed = []
     enabled = _as_bool(args.get("enabled")) if "enabled" in args else None
     if enabled is not None:

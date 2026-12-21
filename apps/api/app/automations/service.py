@@ -90,8 +90,8 @@ def serialize_automation(row: Automation) -> dict:
         "requires_approval": row.requires_approval,
         "enabled": row.enabled,
         "agent_id": str(row.agent_id) if row.agent_id else None,
-        "url": f"{get_settings().public_web_url}/api/webhooks/{row.id}" if row.trigger_type == "webhook" else None,
-        **({"watch": _watch(row)} if (row.trigger_type or "") in ("page", "inbox") else {}),
+        "url": f"{get_settings().public_web_url}/api/webhooks/{row.id}" if row.trigger_type == "webhook" else (f"{get_settings().public_web_url}/api/webhooks/watches/{row.id}" if row.trigger_type == "source" else None),
+        **({"watch": _watch(row)} if (row.trigger_type or "") in ("page", "inbox", "source") else {}),
     }
 
 

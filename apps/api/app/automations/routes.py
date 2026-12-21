@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.automations import service
+from app.automations import sources
 from app.db import get_db
 from app.deps import current_user
 from app.jobs.worker import wake
@@ -37,9 +38,10 @@ class AutomationPatch(BaseModel):
 
 
 class WatchIn(BaseModel):
-    trigger_type: str  # page | inbox
+    trigger_type: str
+    source: sources.Source | None = None
     name: str
-    trigger: str  # page address, or how many waiting inbox cards is too many
+    trigger: str = ""  # page address, or how many waiting inbox cards is too many
     action: str
     condition: str = ""  # page: a phrase to look for (empty = any change)
     every_minutes: int = 60
@@ -78,12 +80,12 @@ async def create_webhook(
 
 @router.post("/watches")
 async def create_watch(body: WatchIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
-    """A page or inbox watch for an agent (app/automations/watches.py)."""
+    """Create a page, inbox, or webhook-first source watch."""
     from app.agents.service import AgentError, get_agent
     from app.automations.triggers import create_trigger
 
-    if body.trigger_type not in ("page", "inbox"):
-        raise HTTPException(400, "A watch is a page or inbox watch.")
+    if body.trigger_type not in ("page", "inbox", "source"):
+        raise HTTPException(400, "Unknown watch type.")
     agent = None
     if body.agent_id:
         try:
@@ -91,6 +93,8 @@ async def create_watch(body: WatchIn, user: User = Depends(current_user), db: As
         except AgentError as exc:
             raise HTTPException(400, str(exc)) from exc
     try:
+        if body.trigger_type == "source":
+            return await sources.create(db,user,agent,body)
         return await create_trigger(db, user, trigger_type=body.trigger_type, name=body.name, trigger=body.trigger, action=body.action,
                                     condition=body.condition, agent=agent, every_minutes=body.every_minutes)  # fmt: skip
     except ValueError as exc:
@@ -106,7 +110,14 @@ async def check_now(automation_id: int, user: User = Depends(current_user), db: 
     row = await db.get(Automation, automation_id)
     if row is None or row.user_id != user.id or row.trigger_type not in watches.WATCH_TYPES:
         raise HTTPException(404, "No such watch.")
-    if row.trigger_type == "page":
+    if row.trigger_type == "source":
+        await db.refresh(row,with_for_update=True)
+        if not row.enabled:
+            raise HTTPException(400,"Resume the watch first.")
+        result = await sources.poll(db,row,manual=True)
+        if result.get("job_id"):
+            wake()
+    elif row.trigger_type == "page":
         await watches.check_page(db, row)
     else:
         await watches.check_inbox(db, row)
@@ -219,3 +230,55 @@ async def receive_webhook(
     if result.get("accepted") and not result.get("duplicate") and not result.get("ignored"):
         wake()
     return JSONResponse(result, status_code=200 if result.get("duplicate") or result.get("ignored") else 202)
+
+
+@webhook_router.post("/watches/{source_id}")
+async def source_delivery(source_id: int, request: Request, db: AsyncSession = Depends(get_db)):
+    if request.headers.get("x-goog-resource-state") == "sync":
+        return Response(status_code=204)
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > service.MAX_EVENT_BYTES:
+            raise HTTPException(413, "Event too large.")
+        raw.extend(chunk)
+    try:
+        result = await sources.deliver(db, source_id, request.headers, bytes(raw))
+    except PermissionError:
+        raise HTTPException(403, "Invalid watch credentials.")
+    except LookupError as exc:
+        raise HTTPException(400 if isinstance(exc, KeyError) else 404, "Unknown watch or invalid record.")
+    except (TypeError, ValueError, RecursionError):
+        raise HTTPException(400, "Send a JSON record with a valid record key and Idempotency-Key.")
+    if result.get("job_id") and not result.get("duplicate"):
+        wake()
+    return JSONResponse(result, status_code=202 if not result.get("duplicate") else 200)
+
+
+@webhook_router.post("/google/gmail")
+async def gmail_notification(request: Request, db: AsyncSession = Depends(get_db)):
+    raw = await request.body()
+    if len(raw) > service.MAX_EVENT_BYTES:
+        raise HTTPException(413, "Notification too large.")
+    try:
+        await sources.gmail_push(
+            db, json.loads(raw), request.headers.get("x-checkme-secret", ""), request.headers.get("authorization", "")
+        )
+    except PermissionError:
+        raise HTTPException(403, "Unknown subscription.")
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise HTTPException(400, "Invalid notification.")
+    return Response(status_code=204)
+
+
+@router.post("/{automation_id}/watch-secret")
+async def renew_secret(automation_id: int, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    import secrets
+    from app.models import Automation
+
+    row = await db.get(Automation, automation_id, with_for_update=True)
+    if not row or row.user_id != user.id or row.trigger_type != "source":
+        raise HTTPException(404, "Unknown watch.")
+    secret = secrets.token_urlsafe(32)
+    row.webhook_secret_hash = service._secret_hash(secret)
+    await db.commit()
+    return {**service.serialize_automation(row), "secret": secret}

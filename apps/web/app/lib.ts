@@ -940,12 +940,18 @@ export type Watch = {
   id: number;
   name: string;
   trigger: string;
-  trigger_type: "page" | "inbox";
+  trigger_type: "page" | "inbox" | "source";
   condition: string;
   action: string;
   enabled: boolean;
   agent_id: string | null;
+  url?: string;
+  secret?: string;
   watch: {
+    source?: Omit<import("./components/SourceWatch").Config,"token"|"signing_key">;
+    subscription?: string;
+    via?: string;
+    pushed_at?: string;
     every_minutes: number | null;
     checked_at: string | null;
     changed_at: string | null;
@@ -959,10 +965,13 @@ export type Watch = {
 };
 export async function listWatches(agentId?: string | null) {
   const data = await skillCall<{ automations: (Watch & { trigger_type: string })[] }>(`/api/automations${qs({ agent_id: agentId })}`, {}, "Couldn't load watches");
-  return data.automations.filter((a): a is Watch => a.trigger_type === "page" || a.trigger_type === "inbox");
+  return data.automations.filter((a): a is Watch => a.trigger_type === "page" || a.trigger_type === "inbox" || a.trigger_type === "source");
 }
-export const createWatch = (body: { trigger_type: "page" | "inbox"; name: string; trigger: string; action: string; condition?: string; every_minutes?: number; agent_id?: string | null }) =>
+export const createWatch = (body: { trigger_type: "page" | "inbox" | "source";
+  source?: import("./components/SourceWatch").Config; name: string; trigger: string; action: string; condition?: string; every_minutes?: number; agent_id?: string | null }) =>
   skillCall<Watch>("/api/automations/watches", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, "Couldn't create the watch");
+export const renewWatchSecret = (id: number) =>
+  skillCall<Watch>(`/api/automations/${id}/watch-secret`, { method: "POST" }, "Could not generate a secret");
 export const checkWatch = (id: number) => skillCall<Watch>(`/api/automations/${id}/check`, { method: "POST" }, "Couldn't check it");
 export const setWatchEnabled = (id: number, enabled: boolean) =>
   skillCall<Watch>(`/api/automations/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled }) }, "Couldn't change it");

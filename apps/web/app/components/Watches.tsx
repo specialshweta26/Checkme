@@ -2,8 +2,9 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { AgentSelect, Select } from "./Select";
+import { SourceFields, WatchSetup, initial, names, type Config } from "./SourceWatch";
 import { ConfirmDelete } from "./Triggers";
-import { checkWatch, createWatch, deleteWatch, listWatches, relativeTime, setWatchEnabled, type Watch, type WorkspaceAgent } from "../lib";
+import { renewWatchSecret, checkWatch, createWatch, deleteWatch, listWatches, relativeTime, setWatchEnabled, type Watch, type WorkspaceAgent } from "../lib";
 
 // Watches (docs/WATCHES.md): an agent wakes when a page changes (or a phrase appears on it), or when the inbox has
 // more than N cards waiting. Shown in an agent's Routines panel and on the Routines page.
@@ -19,7 +20,19 @@ function host(url: string) {
   }
 }
 
-function WatchRow({ w, onChanged, onError, showAgent }: { w: Watch; onChanged: () => void; onError: (m: string) => void; showAgent?: string }) {
+function WatchRow({
+  w,
+  onSetup,
+  onChanged,
+  onError,
+  showAgent,
+}: {
+  w: Watch;
+  onSetup: (watch: Watch) => void;
+  onChanged: () => void;
+  onError: (m: string) => void;
+  showAgent?: string;
+}) {
   const [busy, setBusy] = useState("");
   async function act(kind: string, fn: () => Promise<unknown>) {
     setBusy(kind);
@@ -36,7 +49,9 @@ function WatchRow({ w, onChanged, onError, showAgent }: { w: Watch; onChanged: (
   const what =
     w.trigger_type === "page"
       ? `${host(w.trigger)}${w.condition ? ` · when “${w.condition}” appears` : " · any change"} · every ${everyLabel(s.every_minutes || 60)}`
-      : `Inbox · more than ${w.trigger} cards waiting`;
+      : s.source
+        ? names[s.source.kind] + " · " + (s.via || "awaiting delivery") + " · fallback every " + everyLabel(s.every_minutes || 60)
+        : `Inbox · more than ${w.trigger} cards waiting`;
   return (
     <div className={`watch-row${w.enabled ? "" : " off"}`}>
       <span className={`watch-icon watch-icon-${w.trigger_type}`} aria-hidden>
@@ -55,6 +70,8 @@ function WatchRow({ w, onChanged, onError, showAgent }: { w: Watch; onChanged: (
         <strong>{w.name}</strong>
         <span className="watch-what">{what}</span>
         <span className="watch-status">
+          {s.subscription && <span>{s.subscription}</span>}
+          {s.source && <span>{s.source.rules.map((r) => [r.field, r.op, r.value].join(" ")).join(s.source.mode === "all" ? " and " : " or ")}</span>}
           {showAgent ? <span>{showAgent}</span> : null}
           {!w.enabled ? <span className="run-chip">Paused</span> : null}
           {s.error ? <span className="bad">{s.error}</span> : null}
@@ -63,11 +80,25 @@ function WatchRow({ w, onChanged, onError, showAgent }: { w: Watch; onChanged: (
           {s.changed_at ? <span className="good">Woke {relativeTime(s.changed_at)}</span> : null}
           {s.fired ? <span className="faint">{s.fired}× so far</span> : null}
         </span>
-        {s.last_change?.added?.length ? (
-          <span className="watch-change">
-            New: {s.last_change.added.slice(0, 2).join(" · ")}
-          </span>
-        ) : null}
+        {s.source && (
+          <details>
+            <summary>Connection details</summary>
+            <p style={{ overflowWrap: "anywhere" }}>
+              {s.source.account} {s.source.target} {s.source.path}
+            </p>
+            <p style={{ overflowWrap: "anywhere" }}>{w.url}</p>
+            <small>This invalidates the previous X-Checkme-Secret. Update your sender afterwards.</small>
+            <button
+              type="button"
+              className="btn secondary small"
+              disabled={!!busy}
+              onClick={() => void act("rotate", async () => onSetup(await renewWatchSecret(w.id)))}
+            >
+              Replace webhook secret
+            </button>
+          </details>
+        )}
+        {s.last_change?.added?.length ? <span className="watch-change">New: {s.last_change.added.slice(0, 2).join(" · ")}</span> : null}
       </div>
       <div className="watch-actions">
         <button className="btn secondary small" type="button" disabled={!!busy || !w.enabled} onClick={() => act("check", () => checkWatch(w.id))}>
@@ -83,12 +114,32 @@ function WatchRow({ w, onChanged, onError, showAgent }: { w: Watch; onChanged: (
 }
 
 /** Watches for one agent (agentId) or all of them, with a form to add one. */
-export function Watches({ agentId, agentName, agents, compact = false }: { agentId?: string | null; agentName?: string; agents?: WorkspaceAgent[]; compact?: boolean }) {
+export function Watches({
+  agentId,
+  agentName,
+  agents,
+  compact = false,
+}: {
+  agentId?: string | null;
+  agentName?: string;
+  agents?: WorkspaceAgent[];
+  compact?: boolean;
+}) {
   const [rows, setRows] = useState<Watch[] | null>(null);
   const [error, setError] = useState("");
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState({ trigger_type: "page" as "page" | "inbox", name: "", trigger: "", condition: "", every: "60", action: "", agent: agentId || "" });
+  const [cfg, setCfg] = useState<Config>(initial("api"));
+  const [setup, setSetup] = useState<Watch | null>(null);
+  const [form, setForm] = useState({
+    trigger_type: "page" as "page" | "inbox" | "source",
+    name: "",
+    trigger: "",
+    condition: "",
+    every: "60",
+    action: "",
+    agent: agentId || "",
+  });
 
   async function refresh() {
     try {
@@ -110,15 +161,20 @@ export function Watches({ agentId, agentName, agents, compact = false }: { agent
     setBusy(true);
     setError("");
     try {
-      await createWatch({
+      const saved = await createWatch({
+        source: form.trigger_type === "source" ? cfg : undefined,
         trigger_type: form.trigger_type,
-        name: form.name.trim() || (form.trigger_type === "page" ? `Watch ${host(form.trigger)}` : "Inbox watch"),
+        name:
+          form.name.trim() ||
+          (form.trigger_type === "source" ? names[cfg.kind] + " watch" : form.trigger_type === "page" ? `Watch ${host(form.trigger)}` : "Inbox watch"),
         trigger: form.trigger,
         condition: form.trigger_type === "page" ? form.condition : "",
         every_minutes: Number(form.every),
         action: form.action,
         agent_id: agentId || form.agent || null,
       });
+      if (saved.secret) setSetup(saved);
+      setCfg(initial("api"));
       setAdding(false);
       setForm((f) => ({ ...f, name: "", trigger: "", condition: "", action: "" }));
       await refresh();
@@ -134,34 +190,64 @@ export function Watches({ agentId, agentName, agents, compact = false }: { agent
     <section className={`watches${compact ? " compact" : ""}`} aria-label="Watches">
       <div className="watches-head">
         <h3>Watches</h3>
-        <button className="btn secondary small" type="button" onClick={() => setAdding((v) => !v)} aria-expanded={adding}>
+        <button
+          className="btn secondary small"
+          type="button"
+          disabled={!!setup}
+          onClick={() => {
+            setCfg(initial("api"));
+            setAdding((v) => !v);
+          }}
+          aria-expanded={adding}
+        >
           {adding ? "Cancel" : "Add a watch"}
         </button>
       </div>
       {!compact ? (
-        <p className="muted watches-intro">Wake an agent when something changes, not just on a schedule: a web page, or your inbox filling up.</p>
+        <p className="muted watches-intro">Wake an agent when something changes, not just on a schedule: a page, inbox, connected app or data feed.</p>
       ) : null}
       {error ? <p className="err">{error}</p> : null}
+      {setup && <WatchSetup watch={setup} close={() => setSetup(null)} refresh={refresh} />}
       {adding ? (
         <form className="watch-form" onSubmit={add}>
-          <div className="watch-type" role="radiogroup" aria-label="Watch">
-            {(["page", "inbox"] as const).map((t) => (
-              <button key={t} type="button" role="radio" aria-checked={form.trigger_type === t} className={`pill${form.trigger_type === t ? " on" : ""}`} onClick={() => setForm({ ...form, trigger_type: t, trigger: "" })}>
-                {t === "page" ? "A web page" : "My inbox"}
-              </button>
-            ))}
-          </div>
+          <Select
+            label="Watch source"
+            value={form.trigger_type === "source" ? cfg.kind : form.trigger_type}
+            options={Object.entries({ page: "A web page", inbox: "My inbox", ...names }).map(([value, label]) => ({ value, label }))}
+            onChange={(value) => {
+              if (value !== "page" && value !== "inbox") setCfg(initial(value as Config["kind"]));
+              setForm({ ...form, trigger_type: value === "page" || value === "inbox" ? value : "source", trigger: "", condition: "" });
+            }}
+          />
           {!agentId && agents?.length ? (
             <label className="vault-field">
               <span>Agent</span>
               <AgentSelect value={form.agent} onChange={(v) => setForm({ ...form, agent: v })} label="Agent" agents={agents.filter((a) => !a.archived)} />
             </label>
           ) : null}
-          {form.trigger_type === "page" ? (
+          {form.trigger_type === "source" ? (
+            <>
+              <SourceFields cfg={cfg} set={setCfg} />
+              <label className="vault-field">
+                <span>Fallback interval</span>
+                <Select
+                  value={form.every}
+                  onChange={(v) => setForm({ ...form, every: v })}
+                  label="Fallback interval"
+                  options={EVERY.map((m) => ({ value: String(m), label: everyLabel(m) }))}
+                />
+              </label>
+            </>
+          ) : form.trigger_type === "page" ? (
             <>
               <label className="vault-field">
                 <span>Page address</span>
-                <input required placeholder="https://competitor.com/pricing" value={form.trigger} onChange={(e) => setForm({ ...form, trigger: e.target.value })} />
+                <input
+                  required
+                  placeholder="https://competitor.com/pricing"
+                  value={form.trigger}
+                  onChange={(e) => setForm({ ...form, trigger: e.target.value })}
+                />
               </label>
               <div className="watch-form-row">
                 <label className="vault-field">
@@ -172,31 +258,58 @@ export function Watches({ agentId, agentName, agents, compact = false }: { agent
                 </label>
                 <label className="vault-field">
                   <span>Check every</span>
-                  <Select value={form.every} onChange={(v) => setForm({ ...form, every: v })} label="Check every" options={EVERY.map((m) => ({ value: String(m), label: everyLabel(m) }))} />
+                  <Select
+                    value={form.every}
+                    onChange={(v) => setForm({ ...form, every: v })}
+                    label="Check every"
+                    options={EVERY.map((m) => ({ value: String(m), label: everyLabel(m) }))}
+                  />
                 </label>
               </div>
             </>
           ) : (
             <label className="vault-field">
               <span>Wake when more than this many cards are waiting</span>
-              <input required inputMode="numeric" placeholder="20" value={form.trigger} onChange={(e) => setForm({ ...form, trigger: e.target.value.replace(/\D/g, "") })} />
+              <input
+                required
+                inputMode="numeric"
+                placeholder="20"
+                value={form.trigger}
+                onChange={(e) => setForm({ ...form, trigger: e.target.value.replace(/\D/g, "") })}
+              />
             </label>
           )}
           <label className="vault-field">
             <span>Then {agentName || "the agent"} should</span>
-            <textarea required rows={2} placeholder={form.trigger_type === "page" ? "Tell me what changed and whether we should respond." : "Triage the oldest cards and draft replies for the urgent ones."} value={form.action} onChange={(e) => setForm({ ...form, action: e.target.value })} />
+            <textarea
+              required
+              rows={2}
+              placeholder={
+                form.trigger_type === "source"
+                  ? "Describe the action"
+                  : form.trigger_type === "page"
+                    ? "Tell me what changed and whether we should respond."
+                    : "Triage the oldest cards and draft replies for the urgent ones."
+              }
+              value={form.action}
+              onChange={(e) => setForm({ ...form, action: e.target.value })}
+            />
           </label>
           <label className="vault-field">
             <span>
               Name <em>optional</em>
             </span>
-            <input placeholder={form.trigger_type === "page" ? "Competitor pricing" : "Inbox overflow"} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+            <input
+              placeholder={form.trigger_type === "source" ? names[cfg.kind] + " watch" : form.trigger_type === "page" ? "Competitor pricing" : "Inbox overflow"}
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+            />
           </label>
           <div className="row">
-            <button className="btn small" disabled={busy || !form.trigger.trim() || !form.action.trim()}>
+            <button className="btn small" disabled={busy || (form.trigger_type !== "source" && !form.trigger.trim()) || !form.action.trim()}>
               {busy ? "Adding…" : "Add watch"}
             </button>
-            <span className="faint watch-note">Checks cost nothing; the agent only runs when it fires, and asks before anything sensitive.</span>
+            <span className="faint watch-note">Checks can use provider quotas. Sensitive actions require approval.</span>
           </div>
         </form>
       ) : null}
@@ -204,7 +317,7 @@ export function Watches({ agentId, agentName, agents, compact = false }: { agent
       {rows && rows.length === 0 && !adding ? <p className="muted">No watches yet.</p> : null}
       <div className="watch-list">
         {(rows || []).map((w) => (
-          <WatchRow key={w.id} w={w} onChanged={refresh} onError={setError} showAgent={!agentId ? nameOf(w.agent_id) : undefined} />
+          <WatchRow onSetup={setSetup} key={w.id} w={w} onChanged={refresh} onError={setError} showAgent={!agentId ? nameOf(w.agent_id) : undefined} />
         ))}
       </div>
     </section>

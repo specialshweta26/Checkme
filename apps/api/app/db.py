@@ -207,6 +207,7 @@ async def _migrate_channels(conn) -> None:
 async def _migrate_jobs(conn) -> None:
     """agent_jobs / job_events come from create_all; keep later columns and indexes in step."""
     for stmt in (
+        "CREATE INDEX IF NOT EXISTS ix_watch_due ON automations (((state->>'next')::bigint), id) WHERE enabled IS TRUE AND trigger_type='source'",
         "ALTER TABLE agent_jobs ADD COLUMN IF NOT EXISTS scheduled_task_id UUID",
         "ALTER TABLE agent_jobs ADD COLUMN IF NOT EXISTS attempts INTEGER DEFAULT 0",
         "ALTER TABLE agent_jobs ADD COLUMN IF NOT EXISTS heartbeat_at TIMESTAMPTZ",
