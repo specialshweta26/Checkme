@@ -24,6 +24,7 @@ mod os;
 mod system;
 mod apps;
 mod meeting_audio;
+mod sandbox;
 
 const STDOUT_LIMIT: usize = 200_000;
 const FILE_TEXT_LIMIT: usize = 80_000;
@@ -31,7 +32,14 @@ const TABLE_MAX: u64 = 64 * 1024 * 1024;
 const PUBLISH_LIMIT: usize = 8 * 1024 * 1024;
 /// What this app can do that older ones can't, sent when it asks for work. `browser-spaces`: agents' own browsers.
 /// `shell-approval`: shell and Python ask the user in a native prompt instead of needing Terminal switched on.
+/// `sandbox`, `sandbox-seatbelt`, `docker`: see `sandbox::features`.
 const FEATURES: &str = "browser-spaces,shell-approval";
+
+fn features() -> String {
+    let mut all = vec![FEATURES.to_string()];
+    all.extend(sandbox::features().into_iter().map(String::from));
+    all.join(",")
+}
 
 struct Sidecar {
     token: Mutex<Option<String>>,
@@ -599,6 +607,10 @@ fn shell_dir(cwd: Option<&str>) -> Result<PathBuf, Value> {
 
 /// A shell command, after the user allows it in the native prompt (`approval.rs`).
 async fn run_exec(command: &str, cwd: Option<&str>, timeout_s: u64) -> Value {
+    run_exec_in(command, cwd, timeout_s, &sandbox::Policy::off()).await
+}
+
+async fn run_exec_in(command: &str, cwd: Option<&str>, timeout_s: u64, policy: &sandbox::Policy) -> Value {
     if command.trim().is_empty() {
         return json!({ "ok": false, "error": "command is required", "ran_on": "local_computer" });
     }
@@ -609,19 +621,51 @@ async fn run_exec(command: &str, cwd: Option<&str>, timeout_s: u64) -> Value {
     if let Err(refused) = approval::approve("command", command, &dir.to_string_lossy()).await {
         return refused;
     }
-    spawn_shell(command, &dir, timeout_s).await
+    spawn_sandboxed(command, &dir, timeout_s, policy, Vec::new()).await
 }
 
-async fn spawn_shell(command: &str, dir: &Path, timeout_s: u64) -> Value {
+/// Run a command line under the user's sandbox policy (`sandbox.rs`), or as before when it is off.
+async fn spawn_sandboxed(command: &str, dir: &Path, timeout_s: u64, policy: &sandbox::Policy, scripts: Vec<PathBuf>) -> Value {
+    let paths = sandbox::Paths {
+        dir,
+        granted: grants::snapshot().folders.iter().map(|f| PathBuf::from(&f.path)).collect(),
+        scripts,
+        data_dir: grants::data_dir(),
+        home: dirs::home_dir(),
+    };
+    let launch = match sandbox::launch(policy, command, &paths) {
+        Ok(launch) => launch,
+        Err(reason) => {
+            return json!({ "ok": false, "error": reason, "need": "sandbox", "ran_on": "local_computer" });
+        }
+    };
+    let backend = launch.as_ref().map(|l| l.backend).unwrap_or("none");
+    let mut out = spawn_launch(command, dir, timeout_s, launch).await;
+    sandbox::explain(&mut out, backend);
+    out
+}
+
+async fn spawn_launch(command: &str, dir: &Path, timeout_s: u64, launch: Option<sandbox::Launch>) -> Value {
     let timeout_s = timeout_s.clamp(10, 300);
-    let mut cmd = if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.args(["/C", command]);
-        c
-    } else {
-        let mut c = Command::new("bash");
-        c.args(["-lc", command]);
-        c
+    let mut cmd = match launch {
+        Some(launch) => {
+            let mut c = Command::new(&launch.program);
+            c.args(&launch.args);
+            if let Some(env) = launch.env {
+                c.env_clear().envs(env);
+            }
+            c
+        }
+        None if cfg!(windows) => {
+            let mut c = Command::new("cmd");
+            c.args(["/C", command]);
+            c
+        }
+        None => {
+            let mut c = Command::new("bash");
+            c.args(["-lc", command]);
+            c
+        }
     };
     cmd.current_dir(dir)
         .stdout(Stdio::piped())
@@ -680,6 +724,10 @@ async fn spawn_shell(command: &str, dir: &Path, timeout_s: u64) -> Value {
 }
 
 async fn run_code(code: &str, timeout_s: u64) -> Value {
+    run_code_in(code, timeout_s, &sandbox::Policy::off()).await
+}
+
+async fn run_code_in(code: &str, timeout_s: u64, policy: &sandbox::Policy) -> Value {
     if code.trim().is_empty() {
         return json!({ "ok": false, "error": "code is required" });
     }
@@ -706,7 +754,11 @@ async fn run_code(code: &str, timeout_s: u64) -> Value {
         Some(runner) => format!("{} '{}' '{}'", python_bin(), runner.to_string_lossy().replace('\'', "'\\''"), quoted),
         None => format!("{} '{}'", python_bin(), quoted),
     };
-    let mut out = spawn_shell(&command, &dir, timeout_s).await;
+    let mut scripts = vec![file.clone()];
+    if let Some(runner) = &analysis {
+        scripts.push(runner.clone());
+    }
+    let mut out = spawn_sandboxed(&command, &dir, timeout_s, policy, scripts).await;
     let _ = fs::remove_file(&file);
     if analysis.is_some() {
         if let Some(obj) = out.as_object_mut() {
@@ -1090,6 +1142,27 @@ mod local_tool_tests {
         assert!(python["stdout"].as_str().unwrap_or("").contains("42"));
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn sandboxed_python_and_shell_work_in_the_granted_folder_only() {
+        let _lock = lock_tests();
+        let root = isolate();
+        let folder = root.join("work");
+        fs::create_dir_all(&folder).unwrap();
+        grants::add_folder(&folder).unwrap();
+        crate::approval::TEST_ASKING.store(false, std::sync::atomic::Ordering::SeqCst);
+        let policy = sandbox::Policy::from_args(&json!({"sandbox": {"enabled": true, "backend": "os"}}));
+        let python = run_code_in("print(6 * 7)\nopen('made.txt','w').write('x')", 20, &policy).await;
+        let shell = run_exec_in("cat \"$HOME/.ssh/id_rsa\" 2>&1; echo done", None, 20, &policy).await;
+        crate::approval::TEST_ASKING.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(python["ok"], true, "{python}");
+        assert_eq!(python["sandbox"], "seatbelt");
+        assert!(python["stdout"].as_str().unwrap_or("").contains("42"));
+        assert!(folder.join("made.txt").exists());
+        assert_eq!(shell["sandbox"], "seatbelt");
+        assert!(!shell["stdout"].as_str().unwrap_or("").contains("PRIVATE KEY"), "{shell}");
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn shell_is_refused_and_nothing_runs_when_the_user_says_no() {
         let _lock = lock_tests();
@@ -1129,12 +1202,12 @@ async fn run_job(tool: &str, args: &Value, state: &Sidecar) -> Value {
             let command = args.get("command").and_then(Value::as_str).unwrap_or("");
             let cwd = args.get("cwd").and_then(Value::as_str);
             let timeout = args.get("timeout").and_then(Value::as_u64).unwrap_or(60);
-            run_exec(command, cwd, timeout).await
+            run_exec_in(command, cwd, timeout, &sandbox::Policy::from_args(args)).await
         }
         "run_code" => {
             let code = args.get("code").and_then(Value::as_str).unwrap_or("");
             let timeout = args.get("timeout").and_then(Value::as_u64).unwrap_or(120);
-            run_code(code, timeout).await
+            run_code_in(code, timeout, &sandbox::Policy::from_args(args)).await
         }
         "list_dir" => run_list_dir(args),
         "list_grants" | "list_folder_grants" => grants::list_roots(),
@@ -1207,7 +1280,7 @@ async fn poll_loop(state: Arc<Sidecar>) {
             continue;
         };
         let url = format!("{api_base}/api/desktop/jobs?wait=20");
-        let response = client.get(&url).header("X-Lumio-Agent", &token).header("X-Lumio-Features", FEATURES).send().await;
+        let response = client.get(&url).header("X-Lumio-Agent", &token).header("X-Lumio-Features", features()).send().await;
         match response {
             Ok(res) if res.status().is_success() => {
                 let body = res.json::<JobsBody>().await.ok();
