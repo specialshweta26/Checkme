@@ -698,3 +698,32 @@ async def test_source_delivery_to_worker(factory, monkeypatch, kind):
     async with factory() as db:
         assert (await db.get(AgentJob, job_id)).result == "Matched " + kind
         await sources.service.delete(db, user, aid)
+
+
+@pytest.mark.asyncio
+async def test_watch_key_upgrade(factory, monkeypatch):
+    from app.automations import sources
+    from app.models import Automation
+    from app.security import encrypt
+
+    user, agent = await _user_and_agent(factory)
+    settings = sources.get_settings()
+    monkeypatch.setattr(settings, "token_encryption_key", "api-local-test")
+    monkeypatch.setattr(settings, "watch_encryption_key", "shared-test")
+    credentials = {"token": "demo-only", "signing": "test-signature"}
+    async with factory() as db:
+        row = Automation(user_id=user.id, agent_id=agent.id, trigger_type="source", trigger="api", action="sample",
+                         name="key upgrade", state={"private": encrypt(credentials), "failures": 2, "next": 99})
+        db.add(row)
+        await db.commit()
+        await sources.upgrade_watch_keys(factory)
+        await db.refresh(row)
+        value = row.state["private"]
+        assert value.startswith("w1:") and "demo-only" not in value and row.state["next"] == 0
+        monkeypatch.setattr(settings, "token_encryption_key", "worker-local-test")
+        assert sources.unseal(value) == credentials
+        await sources.upgrade_watch_keys(factory)
+        await db.refresh(row)
+        assert row.state["private"] == value
+        monkeypatch.setattr(settings, "watch_encryption_key", "unexpected")
+        assert sources.unseal(value) == {}

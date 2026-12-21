@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import re
 import secrets
 import socket
@@ -19,11 +20,13 @@ from typing import Literal
 from urllib.parse import quote, urlsplit
 
 import httpx
+from cryptography.fernet import Fernet, InvalidToken
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.auth.tokens import ReauthRequired
 from app.automations import service
+from app.config import get_settings
 from app.models import Account, Automation
 from app.security import decrypt_json, encrypt
 
@@ -31,6 +34,82 @@ GOOGLE = {"gmail", "sheets", "drive"}
 FEEDS = {"database", "sales", "api", "multi"}
 MAX_RECORDS = 100
 MAX_BYTES = 512 * 1024
+
+
+def watch_cipher():
+    key = get_settings().watch_encryption_key
+    if not key:
+        return None
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(key.encode()).digest()))
+
+
+def seal(credentials):
+    cipher = watch_cipher()
+    if cipher is None:
+        return encrypt(credentials)
+    return "w1:" + cipher.encrypt(json.dumps(credentials).encode()).decode()
+
+
+def unseal(value):
+    if not value or not value.startswith("w1:"):
+        return decrypt_json(value)
+    cipher = watch_cipher()
+    if cipher is None:
+        return {}
+    try:
+        return json.loads(cipher.decrypt(value[3:].encode()))
+    except InvalidToken:
+        return {}
+
+
+async def upgrade_watch_keys(factory):
+    """The web role owns legacy ciphertext. Lock each batch against concurrent delivery."""
+    if watch_cipher() is None:
+        return
+    after = 0
+    while True:
+        async with factory() as db:
+            rows = list(
+                await db.scalars(
+                    select(Automation)
+                    .where(
+                        Automation.id > after,
+                        Automation.trigger_type == "source",
+                        Automation.state["private"].astext.is_not(None),
+                        ~Automation.state["private"].astext.startswith("w1:"),
+                    )
+                    .order_by(Automation.id)
+                    .limit(50)
+                    .with_for_update(skip_locked=True)
+                )
+            )
+            if not rows:
+                return
+            for row in rows:
+                after = row.id
+                credentials = unseal(row.state["private"])
+                if "token" not in credentials or "signing" not in credentials:
+                    logging.getLogger(__name__).warning("cannot migrate legacy watch %s", after)
+                    continue
+                private = seal(credentials) if any(credentials.values()) else None
+                state = {**row.state, "private": private}
+                if state.get("failures"):
+                    state["next"] = 0
+                row.state = state
+            await db.commit()
+        await asyncio.sleep(0.1)
+
+
+async def migrate_watch_keys():
+    from app.db import SessionLocal
+
+    # A second sweep covers in-flight webhook locks and outgoing web instances.
+    for delay in (0, 90, 600):
+        await asyncio.sleep(delay)
+        try:
+            await upgrade_watch_keys(SessionLocal)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("legacy watch migration failed: %s", type(exc).__name__)
 
 
 class Rule(BaseModel):
@@ -169,7 +248,7 @@ async def create(db, user, agent, body):
     owner = await service._routine_owner(db, user, agent)
     secret = secrets.token_urlsafe(32)
     spec = cfg.model_dump(exclude={"token", "signing_key"})
-    private = encrypt(dict(token=cfg.token, signing=cfg.signing_key)) if cfg.token or cfg.signing_key else None
+    private = seal(dict(token=cfg.token, signing=cfg.signing_key)) if cfg.token or cfg.signing_key else None
     row = Automation(
         user_id=user.id,
         agent_id=owner.id,
@@ -318,7 +397,7 @@ async def read_source(db, row):
     if kind in FEEDS or kind == "shopify":
         private = row.state["private"]
         if private is not None:
-            creds = decrypt_json(private)
+            creds = unseal(private)
             if "token" not in creds:
                 raise ValueError("Saved source credentials cannot be decrypted.")
         elif kind == "shopify":
@@ -426,7 +505,7 @@ async def deliver(db, source_id, headers, raw):
     shop = headers.get("x-shopify-hmac-sha256")
     google = headers.get("x-goog-channel-token")
     if shop:
-        key = decrypt_json(state["private"])["signing"]
+        key = unseal(state.get("private")).get("signing", "")
         signature = base64.b64encode(hmac.digest(key.encode(), raw, "sha256")).decode()
         if (
             row.trigger != "shopify"
@@ -505,7 +584,6 @@ async def poll(db, row, *, manual=False):
         LookupError,
     ) as exc:
         failures = min(6, state.get("failures", 0) + 1)
-        import logging
 
         known = {
             "Saved source credentials cannot be decrypted.",
@@ -576,8 +654,6 @@ async def run_due(factory):
                     out = await poll(db, row)
                     return int(bool(out.get("job_id")))
             except Exception as exc:
-                import logging
-
                 logging.getLogger(__name__).warning("watch %s failed: %s", ident, type(exc).__name__)
             return 0
 
@@ -586,9 +662,6 @@ async def run_due(factory):
 
 async def subscribe(client, row, headers):
     """A Google push channel carries a wake-up only. Always reread under the owner's OAuth identity."""
-    import logging
-
-    from app.config import get_settings
 
     settings = get_settings()
     cfg = row.state["spec"]
@@ -682,7 +755,6 @@ def google_keys():
 
 
 async def gmail_push(db, payload, secret, bearer=""):
-    from app.config import get_settings
 
     settings = get_settings()
     expected = settings.gmail_watch_push_secret
@@ -726,7 +798,6 @@ async def gmail_push(db, payload, secret, bearer=""):
 
 
 async def source_loop():
-    import logging
 
     from app.db import SessionLocal
     from app.jobs.worker import wake

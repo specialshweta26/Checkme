@@ -137,7 +137,7 @@ async def lifespan(_app: FastAPI):
     from app.inbox.push import start_mail_push
     from app.automations.triggers import start_meeting_triggers
     from app.automations.watches import start_watches
-    from app.automations.sources import source_loop
+    from app.automations.sources import migrate_watch_keys, source_loop
     from app.channels.mail import start_email_channel
     from app.channels.signal import start_signal_channel
     from app.jobs.worker import start_job_worker
@@ -155,6 +155,8 @@ async def lifespan(_app: FastAPI):
         await start_usage_flusher(),
     ]
     if role in ("all", "web"):
+        if _s.watch_encryption_key:
+            workers.append(asyncio.create_task(migrate_watch_keys(), name="upgrade-watch-keys"))
         workers.append(asyncio.create_task(_sync_builtins_later(), name="startup-sync"))
         from app.channels.registry import startup as channels_startup
 
