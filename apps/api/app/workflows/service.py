@@ -37,6 +37,7 @@ UNTRUSTED_TRIGGERS = ("webhook", "mail", "meeting", "page")
 DELIVER_ON = ("always", "success", "failure")
 SCHEDULE_KINDS = ("interval", "daily", "weekdays", "weekly")
 MAX_STEPS = 8
+MAX_INSTRUCTION = 40_000  # characters of one step's instruction, about 10k tokens
 MAX_WORKFLOWS = 30
 MIN_INTERVAL = 15
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
@@ -469,7 +470,7 @@ def clean_step(raw: dict, index: int) -> dict:
             "config": clean_block(kind, raw.get("config"), index),
             **({"condition": clean_condition(raw.get("condition"))} if raw.get("condition") else {}),
         }
-    instruction = _text(raw.get("instruction"), 6000)
+    instruction = _text(raw.get("instruction"), MAX_INSTRUCTION)
     if not instruction:
         raise WorkflowError(f"Step {index + 1} needs an instruction.")
     return {
@@ -513,7 +514,10 @@ def clean_schedule(raw: dict | None) -> dict:
     out = {"kind": kind, "at": f"{hh:02d}:{mm:02d}"}
     if kind == "weekly":
         try:
-            wd = int(raw.get("weekday", 0))
+            day = str(raw.get("weekday", 0)).strip().lower()
+            names = [d.lower() for d in WEEKDAYS]
+            wd = next((i for i, d in enumerate(names) if len(day) >= 3 and d.startswith(day)), None)
+            wd = int(day) if wd is None else wd
         except (TypeError, ValueError) as exc:
             raise WorkflowError("Pick a day of the week.") from exc
         if not 0 <= wd <= 6:
@@ -677,7 +681,7 @@ def clean_workflow(body: dict, *, partial: bool = False, current: Workflow | Non
             # The router is a small-model decision, not an agent turn.
             "agent_id": None if mode == "router" else _agent_ref(m.get("agent_id")),
             "role": _text(m.get("role"), 1000),
-            "instruction": _text(m.get("instruction"), 6000) or instruction,
+            "instruction": _text(m.get("instruction"), MAX_INSTRUCTION) or instruction,
             **({"scope": clean_scope(m.get("scope"))} if mode != "router" and clean_scope(m.get("scope")) else {}),
             **({"model": clean_model(m.get("model"))} if mode != "router" and clean_model(m.get("model")) else {}),
         }

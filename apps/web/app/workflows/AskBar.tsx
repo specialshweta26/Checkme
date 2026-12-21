@@ -26,7 +26,6 @@ export function BuildBox({ busy, onBuild, children }: { busy: boolean; onBuild: 
           ref={box}
           rows={3}
           value={text}
-          maxLength={4000}
           disabled={busy}
           aria-label="Describe the workflow"
           placeholder="Say when it starts, what should happen and where the result goes. Lumio draws the workflow and you adjust it."
@@ -74,7 +73,7 @@ export function ChangeBar({ busy, onAsk }: { busy: boolean; onAsk: (prompt: stri
       }}
     >
       <WfIcon name="spark" size={17} />
-      <input value={text} maxLength={4000} disabled={busy} aria-label="Describe a change to this workflow" placeholder="Describe a change, e.g. check facts before sending" onChange={(e) => setText(e.target.value)} />
+      <input value={text} disabled={busy} aria-label="Describe a change to this workflow" placeholder="Describe a change, e.g. check facts before sending" onChange={(e) => setText(e.target.value)} />
       <button type="submit" className="btn small" disabled={busy || !text.trim()}>
         {busy ? "Changing…" : "Change"}
       </button>

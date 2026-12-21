@@ -50,6 +50,8 @@ async def init_db() -> None:
             if dns and attempt >= 3:
                 break
             await asyncio.sleep(2 if dns else min(8, attempt))
+    if "lock timeout" in str(last):
+        raise RuntimeError(f"Postgres is up, but a table stayed locked by other work, so the schema change could not run. {last}") from last
     raise RuntimeError(
         f"Could not reach Postgres at {cfg.database_host}. "
         "On Render, DATABASE_HOSTPORT must be the checkme-postgres hostport, not Docker host 'postgres'. "
@@ -61,15 +63,18 @@ class _GuardedConn:
     """Runs migration statements without locking tables that need no change.
 
     `ALTER TABLE … ADD COLUMN IF NOT EXISTS` and `CREATE INDEX IF NOT EXISTS` take a table lock in Postgres even when
-    the column or index is already there. During a deploy the old instance is still serving, and one of its open
+    the column or index is already there, and so do `SET/DROP NOT NULL` and `DROP COLUMN IF EXISTS`. During a deploy the old instance is still serving, and one of its open
     transactions makes that lock wait, and every other query on the table then queues behind the waiting ALTER: the
-    live app stalls. So statements whose column/index already exists are skipped, and the rest run under a short
+    live app stalls. So statements that would change nothing are skipped, and the rest run under a short
     lock_timeout (init_db retries) instead of waiting indefinitely."""
 
     _ADD_COLUMN = re.compile(r"^\s*ALTER TABLE (\w+) ADD COLUMN IF NOT EXISTS (\w+)", re.I)
     _CREATE_INDEX = re.compile(r"^\s*CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)", re.I)
 
-    def __init__(self, conn, columns: set[tuple[str, str]], indexes: set[str]):
+    _NOT_NULL = re.compile(r"^\s*ALTER TABLE (\w+) ALTER COLUMN (\w+) (SET|DROP) NOT NULL\s*$", re.I)
+    _DROP_COLUMN = re.compile(r"^\s*ALTER TABLE (?:IF EXISTS )?(\w+) DROP COLUMN IF EXISTS (\w+)\s*$", re.I)
+
+    def __init__(self, conn, columns: dict[tuple[str, str], bool], indexes: set[str]):
         self._conn = conn
         self._columns = columns
         self._indexes = indexes
@@ -85,16 +90,25 @@ class _GuardedConn:
         if m and m.group(1).lower() in self._indexes:
             self.skipped += 1
             return None
+        m = self._NOT_NULL.match(sql)
+        if m and self._columns.get((m.group(1).lower(), m.group(2).lower())) is (m.group(3).upper() == "DROP"):
+            self.skipped += 1
+            return None
+        m = self._DROP_COLUMN.match(sql)
+        if m and (m.group(1).lower(), m.group(2).lower()) not in self._columns:
+            self.skipped += 1
+            return None
         return await self._conn.execute(statement, *args, **kwargs)
 
     def __getattr__(self, name):
         return getattr(self._conn, name)
 
 
-async def _existing_schema(conn) -> tuple[set[tuple[str, str]], set[str]]:
-    cols = await conn.execute(text("SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'"))
+async def _existing_schema(conn) -> tuple[dict[tuple[str, str], bool], set[str]]:
+    """The columns, each with whether it may be null, and the indexes."""
+    cols = await conn.execute(text("SELECT table_name, column_name, is_nullable FROM information_schema.columns WHERE table_schema = 'public'"))
     idx = await conn.execute(text("SELECT indexname FROM pg_indexes WHERE schemaname = 'public'"))
-    return {(t.lower(), c.lower()) for t, c in cols.all()}, {i.lower() for (i,) in idx.all()}
+    return {(t.lower(), c.lower()): n == "YES" for t, c, n in cols.all()}, {i.lower() for (i,) in idx.all()}
 
 
 async def _migrate() -> None:

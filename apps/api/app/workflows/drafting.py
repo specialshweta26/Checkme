@@ -19,7 +19,7 @@ from app.models import User
 from app.workflows import engine, plugins, service
 
 log = logging.getLogger(__name__)
-MAX_PROMPT = 4000
+MAX_PROMPT = 200_000  # characters, about 50k tokens: room for a pasted spec beside the rules and the reply in a 128k context
 TIMEOUT_S = 90
 PER_HOUR = 40
 KEEP = ("id", "name", "role", "instruction", "condition", "output_schema", "for_each", "retry", "type", "config")
@@ -29,18 +29,21 @@ SYSTEM = """You design workflows for a visual builder. Reply with one JSON objec
 
 {"name": short name, "description": one sentence on what it does,
  "mode": "single" | "sequential" | "parallel" | "router" | "supervisor",
- "trigger": {"type": "manual"} | {"type": "schedule", "schedule": {"kind": "daily"|"weekdays"|"weekly"|"interval", "at": "HH:MM", "weekday": 0-6 (Monday 0), "every_minutes": at least 15}} | {"type": "webhook"} | {"type": "mail", "sender": address, @domain or name} | {"type": "meeting", "minutes": n} | {"type": "page", "url": "https://...", "every_minutes": n, "phrase": optional},
+ "trigger": {"type": "manual"} | {"type": "schedule", "schedule": {"kind": "daily"|"weekdays"|"weekly"|"interval", "at": "HH:MM", "weekday": "monday".."sunday", "every_minutes": at least 15}} | {"type": "webhook"} | {"type": "mail", "sender": address, @domain or name} | {"type": "meeting", "minutes": n} | {"type": "page", "url": "https://...", "every_minutes": n, "phrase": optional},
  "steps": [1 to 8 steps],
  "merge": {"name", "instruction", "role"?, "agent"?} only for parallel (how to combine), router (how to choose) and supervisor (the goal),
  "options": {"memory": true when a later run needs what an earlier one found, "deliver": {"on": "always"|"success"|"failure", "email": true, "channels": [channel ids]}},
  "summary": one or two plain sentences telling the user what you built,
- "needs": [short things the user must connect or fill in before it works]}
+ "needs": [short things the user must connect or fill in before it works; not things they already have]}
 
 An agent step: {"name": 2-4 words, "instruction": what to do and what to hand on, "role"?, "agent"?: one of the user's agent names (leave out for the default), "tools"?: [names from the user's tools and APIs, only to limit the step], "knowledge"?: [names of knowledge bases it should search], "hand_over"?: [agent names it may pass part of the work to], "model"?: "fast" for simple steps, "condition"?: {"type": "contains"|"not_contains"|"judge", "value": text or yes/no question}, "for_each"?: {"from": "previous"|"input"}, "retry"?: {"attempts": 2}}
 A step without an agent, in single, sequential and parallel only: {"name", "type": "transform", "config": {"from": "previous", "pick"?: path, "template"?: "{{field}} ..."}} | {"name", "type": "dedup", "config": {"from": "previous", "key"?: field}} (lets through only items not handled before) | {"name", "type": "code", "config": {"code": python without imports; input, prev and steps hold data; last line is the result}}
 
 Rules:
-- Use the fewest steps that do the job well. Sequential unless branches are independent (parallel), one of several paths fits each input (router), or the plan can't be known ahead (supervisor).
+- Sequential unless branches are independent (parallel), one of several paths fits each input (router), or the plan can't be known ahead (supervisor).
+- The trigger is what the request says starts it. "When X comes in / arrives / happens" is never manual: use mail when it comes by email from a sender, domain or name the request gives, page for a change on a web page, and otherwise webhook, with a line in "needs" on what should call it. Manual only when nothing says when it runs.
+- One step per distinct job, so each can be seen, changed and retried on its own: looking something up, deciding or drafting, and acting or asking are separate steps. Don't fold them into one, and don't split a single job.
+- When the user must choose or approve before something happens, the last step lays out the facts and the choices in a short message to them, delivered on the channel they named. Never have a step take the action itself before they answer.
 - Agents have web search, a browser, files, a computer and the user's connected apps. Write each instruction for an agent that sees only the run's input and the previous step's output.
 - End an instruction whose result people read with: lead with a one-line result, then the details in short bullets or a table, no raw JSON or raw links.
 - Sending the finished result to the user is options.deliver, not a step. A message to someone else is a step.
@@ -166,7 +169,7 @@ async def _ask(db: AsyncSession, user: User, msgs: list[dict]) -> dict:
     tokens = await llm_gateway.enter(db, user)
     try:
         _meter("workflow:drafts", user.id)
-        resp = await asyncio.wait_for(chat_complete(msgs, response_format={"type": "json_object"}, max_tokens=5000), TIMEOUT_S)
+        resp = await asyncio.wait_for(chat_complete(msgs, response_format={"type": "json_object"}, max_tokens=12000), TIMEOUT_S)
     finally:
         llm_gateway.leave(tokens)
     out = engine.parse_json((resp.choices[0].message.content if hasattr(resp, "choices") else str(resp)) or "")
@@ -177,7 +180,9 @@ async def _ask(db: AsyncSession, user: User, msgs: list[dict]) -> dict:
 
 async def draft(db: AsyncSession, user: User, prompt: str, current: dict | None = None, *, ask=None) -> dict:
     """{"body", "summary", "needs"} for a prompt. The body has passed the builder's checks. ``ask`` is for tests."""
-    prompt = (prompt or "").strip()[:MAX_PROMPT]
+    prompt = (prompt or "").strip()
+    if len(prompt) > MAX_PROMPT:
+        raise DraftError(f"That is {len(prompt):,} characters; the most is {MAX_PROMPT:,}. Shorten it, or put the details in a knowledge base.")
     if not prompt:
         raise DraftError("Say what the workflow should do.")
     cat = await plugins.catalog(db, user)

@@ -5624,6 +5624,9 @@ button.wf-card:hover { border-color: var(--line-strong); background: var(--lift)
 .wf-checks legend { padding: 0; margin-bottom: 4px; }
 
 /* Workflow proposal card in chat (components/WorkflowProposalCard.tsx) and the proposal banner on the workflows page. */
+.chat-footer .wf-proposal { width: min(760px, 100%); box-sizing: border-box; margin-inline: auto; max-height: min(52vh, 460px); overflow-y: auto; }
+.chat-footer .wf-proposal-actions { position: sticky; bottom: -12px; margin: 0 -14px -12px; padding: 10px 14px 12px; background: var(--surface); }
+.chat-footer .wfd { max-height: 200px; overflow: auto; }
 .wf-proposal { display: grid; gap: 8px; margin: 0 0 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: calc(12px * var(--radius-k, 1)); background: var(--surface); min-width: 0; overflow-wrap: anywhere; }
 .wf-proposal-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .wf-proposal-badge { display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: var(--text-2xs); font-weight: var(--weight-semibold); }
