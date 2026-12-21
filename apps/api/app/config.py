@@ -144,6 +144,12 @@ class Settings(BaseSettings):
     computer_provider: str = ""
     e2b_api_key: str = ""
     e2b_template: str = ""  # empty = E2B's public "desktop" template
+    # Your own always-on server for scheduled and event jobs (apps/runner, docs/SERVER_RUNNER.md). When set, those
+    # jobs run on it; a job moves to E2B only for desktop-only steps, sites that block the headless browser, or
+    # when the server is down or full.
+    server_runner_url: str = ""
+    server_runner_token: str = ""
+    server_runner_jobs: bool = True
     # Cloud shell toolchain (docs/COMPUTER.md). Every agent's shell runs on the cloud computer; missing runtimes and
     # CLIs (node/npm, pnpm, yarn, python/pip, git, gh, vercel, render, uv, ...) are installed on demand in user space.
     computer_toolchain_env: bool = True  # PATH/npm prefix prelude on every cloud shell command (~/.npm-global, ~/.local)

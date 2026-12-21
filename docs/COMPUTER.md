@@ -23,6 +23,9 @@ browser, live screen, boot, and teaching never open E2B from the desktop app, in
   allow it (**Sandbox and your computer**, on by default) and the app can sandbox commands (or they turned the sandbox
   off). The turn decides once when it starts and then runs as a desktop turn; background jobs it starts stay on the
   cloud computer. Otherwise the website uses the cloud computer. See [SANDBOX.md](SANDBOX.md).
+- Scheduled routines and event automations run on your own server when `SERVER_RUNNER_URL` is set: shell, files,
+  Python and a headless browser in a per-user container. A job moves to the cloud computer only for desktop-only steps,
+  sites that block the headless browser, or when the server is down or full. See [SERVER_RUNNER.md](SERVER_RUNNER.md).
 - When the sidecar is offline, desktop shell/files return `computer_unavailable` ("The Lumio desktop app is not connected") instead of running on E2B, where paths on the user's Mac don't exist. Background jobs started from the desktop app record `meta.client = "desktop"` and run as desktop turns, so the same holds for them and for the jobs they delegate.
 - When no local computer is connected, `user_computer_shell` is not offered. If an older prompt or skill still calls it, the
   command runs on the cloud computer (`LOCAL_SHELL_FALLBACK_TO_CLOUD=1`) and the result says `ran_on: cloud_computer`.

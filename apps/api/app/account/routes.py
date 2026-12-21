@@ -238,6 +238,12 @@ async def _outside_copies(db: AsyncSession, user: User) -> dict:
     except Exception:  # noqa: BLE001
         log.warning("delete account: computers", exc_info=True)
     try:
+        from app.connectors import server_box
+
+        await server_box.delete_user_box(user.id)  # the user's computer and files on your own server
+    except Exception:  # noqa: BLE001
+        log.warning("delete account: server computer", exc_info=True)
+    try:
         keys = await asyncio.to_thread(storage.list_keys, f"{user.id}/")
         await asyncio.to_thread(storage.delete_keys, keys)
         done["files"] = len(keys)

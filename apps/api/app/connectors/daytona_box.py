@@ -1364,10 +1364,18 @@ def computer_warm(row) -> bool | None:
 
 
 def _use_e2b() -> bool:
+    from app.connectors import server_box
+
+    if server_box.active():
+        return False  # an unattended job on the user's own server (docs/SERVER_RUNNER.md)
     return get_settings().computer_backend == "e2b"
 
 
 async def _ensure_sandbox(row) -> tuple[Any, Any]:
+    from app.connectors import server_box
+
+    if server_box.active():
+        return None, await server_box.ensure_sandbox(row)
     if _use_e2b():
         from app.connectors import e2b_box
 
@@ -1404,6 +1412,10 @@ async def _ensure_sandbox(row) -> tuple[Any, Any]:
 
 
 async def _existing_sandbox(row):
+    from app.connectors import server_box
+
+    if server_box.active():
+        return None, server_box.existing_sandbox(row)
     if _use_e2b():
         from app.connectors import e2b_box
 
@@ -1476,8 +1488,60 @@ def tool_time_cap(name: str, args: dict[str, Any] | None) -> float | None:
 
 
 async def call_daytona(row, name: str, args: dict[str, Any]) -> Any:
+    """Run a computer tool. Unattended jobs use the user's own server when one is set and move to the cloud
+    computer for desktop-only steps, sites that block the headless browser, or when the server is unavailable."""
+    from app.connectors import server_box
+
+    if not server_box.active():
+        result = await _call_computer(row, name, args)
+        server_box.count_step(False)
+        return result
+    if server_box.needs_desktop(name):
+        note = await _move_job_to_cloud(row, f"{name} needs a desktop")
+        return _with_note(await _call_computer(row, name, args), note)
+    try:
+        result = await _call_computer(row, name, args)
+    except server_box.ServerUnavailable as exc:
+        note = await _move_job_to_cloud(row, str(exc), carry=False)
+        return _with_note(await _call_computer(row, name, args), note)
+    if server_box.blocked(name, result):
+        note = await _move_job_to_cloud(row, "the site blocked the server's headless browser")
+        return _with_note(await _call_computer(row, name, args), note)
+    server_box.count_step(True)
+    return result
+
+
+async def _move_job_to_cloud(row, reason: str, carry: bool = True) -> str:
+    """Move the rest of this job to the cloud computer, copying its files when the server still answers."""
+    from app.connectors import server_box
+
+    src = server_box.existing_sandbox(row) if carry else None
+    server_box.move_to_cloud(reason)
+    if src is None:
+        return f"This job moved from your server to the cloud computer ({reason}). Files made on the server are not available here."
+    _client_obj, dst = await _ensure_sandbox(row)
+    try:
+        note = await server_box.carry_files(src, dst)
+    finally:
+        close = getattr(_client_obj, "close", None)
+        if callable(close):
+            await close()
+    return f"This job moved from your server to the cloud computer ({reason}). {note}"
+
+
+def _with_note(result: Any, note: str) -> Any:
+    if isinstance(result, dict):
+        return {**result, "computer_note": note}
+    return result
+
+
+async def _call_computer(row, name: str, args: dict[str, Any]) -> Any:
+    from app.connectors import server_box
+
     agent_id, agent_name = _COMPUTER_AGENT.get()
     user_key = str(getattr(row, "user_id", "") or "")
+    # A job on the user's server and a chat on the cloud computer are different machines: separate busy marks.
+    busy_key = ("server:" + user_key) if (user_key and server_box.active()) else user_key
     acquired = False
     if name in _COMPUTER_USE:
         from app.skills.service import record_computer_step
@@ -1487,11 +1551,11 @@ async def call_daytona(row, name: str, args: dict[str, Any]) -> Any:
             _LIVE_AGENT[user_key or "default"] = agent_name or agent_id
         if user_key and name != "boot":
             # The UI's boot (no agent) must not lock the agent out of its own computer.
-            holder = _COMPUTER_BUSY.get(user_key)
+            holder = _COMPUTER_BUSY.get(busy_key)
             if holder and holder != (agent_id or "shared"):
                 raise ToolError("The shared computer is already in use. One computer-use task at a time.")
             if not holder:
-                _COMPUTER_BUSY[user_key] = agent_id or "shared"
+                _COMPUTER_BUSY[busy_key] = agent_id or "shared"
                 acquired = True
     screen_user_token = _SCREEN_USER.set(user_key or "default")
     cap = tool_time_cap(name, args)
@@ -1509,7 +1573,7 @@ async def call_daytona(row, name: str, args: dict[str, Any]) -> Any:
     finally:
         _SCREEN_USER.reset(screen_user_token)
         if acquired and user_key:
-            _COMPUTER_BUSY.pop(user_key, None)
+            _COMPUTER_BUSY.pop(busy_key, None)
 
 
 async def _invoke_daytona(row, name: str, args: dict[str, Any]) -> Any:
