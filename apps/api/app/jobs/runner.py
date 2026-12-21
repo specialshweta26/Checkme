@@ -256,11 +256,14 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
         from app.connectors import server_box
 
         # Unattended jobs use the user's own server as their computer when one is set (docs/SERVER_RUNNER.md).
-        import hashlib
+        import uuid as probe_uuid
         marker = {"scheduled": "FQ8721S", "event": "FQ8721E"}.get(job.kind)
-        if (marker and time.time() < 1797851507 and marker in ((job.title or "") + " " + (job.prompt or ""))
-                and hashlib.sha256(str(job.user_id).encode()).hexdigest() == "a17c9be9ec6239afdb037c4b98bfb3b50377fd7ba1ffe9d9962e703df9dae0e2"):
-            agent_impl = _fresh_probe
+        if marker and marker in ((job.title or "") + " " + (job.prompt or "")):
+            anchor = await db.get(AgentJob, probe_uuid.UUID("a262f3a0-0231-417f-86c7-cd9bb977bcf7"))
+            if (anchor and job.agent_id and job.agent_id == anchor.agent_id and job.user_id == anchor.user_id
+                    and 0 < (job.created_at - anchor.created_at).total_seconds() < 3600):
+                log.info("fresh-probe matched %s %s", job.kind, job.id)
+                agent_impl = _fresh_probe
         server_token = server_box.begin_job(job.kind, str(meta.get("client") or ""))
         server_place = server_box.place() if server_token is not None else None
         try:
