@@ -139,3 +139,16 @@ async def test_pinned_https_and_redirect(monkeypatch):
     async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
         with pytest.raises(ValueError, match="302"):
             await src.fetch(client, "https://source.example/items", {}, pinned=True)
+
+
+@pytest.mark.asyncio
+async def test_public_poll_needs_no_key_but_private_poll_fails_closed(monkeypatch):
+    row = S(state={"spec": src.Source(kind="api", target="https://example.org").model_dump(), "private": None})
+    async def fetch(client, target, headers, **kw):
+        assert not headers and kw["pinned"]
+        return {"id": 1}
+    monkeypatch.setattr(src, "fetch", fetch)
+    assert await src.read_source(None, row) == [{"id": 1}]
+    row.state["private"] = "bad-ciphertext"
+    with pytest.raises(ValueError, match="cannot be decrypted"):
+        await src.read_source(None, row)

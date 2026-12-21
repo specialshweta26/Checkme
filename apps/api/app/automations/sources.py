@@ -168,7 +168,7 @@ async def create(db, user, agent, body):
     owner = await service._routine_owner(db, user, agent)
     secret = secrets.token_urlsafe(32)
     spec = cfg.model_dump(exclude={"token", "signing_key"})
-    private = encrypt(dict(token=cfg.token, signing=cfg.signing_key))
+    private = encrypt(dict(token=cfg.token, signing=cfg.signing_key)) if cfg.token or cfg.signing_key else None
     row = Automation(
         user_id=user.id,
         agent_id=owner.id,
@@ -313,10 +313,18 @@ async def read_source(db, row):
 
     cfg = row.state["spec"]
     target, kind, path = cfg["target"], cfg["kind"], cfg["path"]
-    creds = decrypt_json(row.state["private"])
+    creds = {}
+    if kind in FEEDS or kind == "shopify":
+        private = row.state["private"]
+        if private is not None:
+            creds = decrypt_json(private)
+            if "token" not in creds:
+                raise ValueError("Saved source credentials cannot be decrypted.")
+        elif kind == "shopify":
+            raise ValueError("Missing Shopify credentials.")
     async with httpx.AsyncClient(timeout=8, trust_env=False, follow_redirects=False) as client:
         if kind in FEEDS:
-            headers = {"Authorization": "Bearer " + creds["token"]} if creds["token"] else {}
+            headers = {"Authorization": "Bearer " + creds["token"]} if creds.get("token") else {}
             data = await fetch(client, target, headers, pinned=True)
             if path:
                 data = field(data, path)
@@ -496,9 +504,28 @@ async def poll(db, row, *, manual=False):
         LookupError,
     ) as exc:
         failures = min(6, state.get("failures", 0) + 1)
+        import logging
+
+        known = {
+            "Saved source credentials cannot be decrypted.",
+            "Missing record key.",
+            "Invalid record key.",
+            "Duplicate record key.",
+            "Unexpected compressed response",
+            "Response too large.",
+            "The source hostname could not be resolved.",
+            "Only public network addresses are supported.",
+            "Expected JSON objects.",
+            "Too many records.",
+        }
+        logging.getLogger(__name__).warning(
+            "source poll id=%s manual=%s exception=%s", row.id, manual, type(exc).__name__
+        )
         err = (
             str(exc)
-            if re.fullmatch(r"Source HTTP [0-9]{3}", str(exc))
+            if str(exc) in known or re.fullmatch(r"Source HTTP [0-9]{3}", str(exc))
+            else "Source connection failed."
+            if isinstance(exc, (httpx.HTTPError, TimeoutError))
             else "Check access, record key and source format."
         )
         row.state = {
