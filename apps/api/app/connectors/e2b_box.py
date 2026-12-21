@@ -304,7 +304,7 @@ def _ensure_stream(sbx: Any, key: str) -> str:
     return key
 
 
-def _create(user_key: str, *, disposable=False) -> Any:
+def _create(user_key: str) -> Any:
     sdk = _sdk()
     s = get_settings()
     kwargs: dict[str, Any] = {
@@ -320,9 +320,6 @@ def _create(user_key: str, *, disposable=False) -> Any:
     if (s.e2b_template or "").strip():
         kwargs["template"] = s.e2b_template.strip()
     log.info("e2b: creating desktop sandbox user=%s template=%s", user_key, kwargs.get("template") or "desktop")
-    if disposable:
-        kwargs.update(timeout=120, network={"allow_public_traffic": False})
-        return sdk.Sandbox.create(**kwargs)
     try:
         # Pause instead of delete on idle timeout so files, logins and running processes come back.
         return sdk.Sandbox.create(lifecycle={"on_timeout": "pause", "auto_resume": False}, **kwargs)

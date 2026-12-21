@@ -235,15 +235,7 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
         capped = await _over_user_cap(db, job, user)
         if capped:
             return capped
-        import uuid as probe_uuid
-        marker = {"scheduled": "FQ8721S", "event": "FQ8721E"}.get(job.kind)
-        if marker and marker in ((job.title or "") + " " + (job.prompt or "")):
-            anchor = await db.get(AgentJob, probe_uuid.UUID("a262f3a0-0231-417f-86c7-cd9bb977bcf7"))
-            if (anchor and job.agent_id and job.agent_id == anchor.agent_id and job.user_id == anchor.user_id
-                    and 0 < (job.created_at - anchor.created_at).total_seconds() < 3600):
-                log.info("fresh-probe matched %s %s", job.kind, job.id)
-                agent_impl = _fresh_probe
-        if agent_impl is not _fresh_probe and job.kind == "event" and not meta.get("triage") and not meta.get("history") and not meta.get("next_query"):
+        if job.kind == "event" and not meta.get("triage") and not meta.get("history") and not meta.get("next_query"):
             skipped = await _triage_event(db, job, user, agent)
             if skipped:
                 return skipped
@@ -555,35 +547,3 @@ async def _notify_default(db, job: AgentJob) -> None:
     except Exception as exc:  # noqa: BLE001
         log.warning("default-channel notify for job %s failed: %s", job.id, type(exc).__name__)
         await db.rollback()
-
-async def _fresh_probe(*args, job, **kwargs):
-    from app.jobs import computer_lock
-    from app.connectors import e2b_box as box
-    await computer_lock.ensure()
-
-    def probe():
-        label = f"fresh-{job.kind}-{job.id}"
-        sbx = box._create(label, disposable=True)
-        sid = sbx.sandbox_id
-        try:
-            log.info("fresh-probe %s created=%s", label, sid)
-            box._ensure_desktop(sbx)
-            response = box.E2BProcess(sbx)._run("python3 -c 'print(sorted([31,7,22]))'", None, None, 20)
-            if response.exit_code != 0 or response.result.strip() != "[7, 22, 31]":
-                raise RuntimeError("unexpected diagnostic output")
-            log.info("fresh-probe %s sid=%s exit=0 stdout=%s", label, sid, response.result.strip())
-        finally:
-            for attempt in range(3):
-                try:
-                    sbx.kill()
-                except Exception:
-                    pass
-                if box._info_state(sid) == "":
-                    log.info("fresh-probe %s deleted=%s", label, sid)
-                    break
-                time.sleep(1)
-            else:
-                raise RuntimeError("sandbox removal unconfirmed")
-        return {"text": f"Fresh E2B {job.kind} check passed. Python returned [7, 22, 31] with exit 0. Sandbox removed."}
-
-    return await asyncio.to_thread(probe)
