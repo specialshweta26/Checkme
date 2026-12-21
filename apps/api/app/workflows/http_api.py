@@ -165,12 +165,12 @@ def resume(steps, action, review_id=None):
     raise ValueError("No matching API request to resume")
 
 
-async def send(client, method, url, log, payload=None, *, host=None, attempts=3):
+async def send(client, method, url, log, payload=None, *, host=None, attempts=3, capture=None):
     options = {"headers": {"Host": host}, "extensions": {"sni_hostname": host}} if host else {}
     for attempt in range(1, attempts + 1):
         entry = dict(at=now(), endpoint=str(url).split("?")[0] if not host else host, method=method, attempt=attempt)
         log.append(entry)
-        delay = attempt
+        delay = 2 ** (attempt - 1)
         try:
             async with client.stream(method, url, json=payload, **options) as response:
                 entry["status"] = code = response.status_code
@@ -180,16 +180,26 @@ async def send(client, method, url, log, payload=None, *, host=None, attempts=3)
                         body.extend(chunk)
                         if len(body) > 4_000_000:
                             raise ValueError("Response exceeds 4 MB")
-                    if code == 204:
+                    if capture is not None:
+                        if len(body)>1500000:raise ValueError("Source exceeds 1.5 MB")
+                        capture.update(raw_body=body.decode("utf-8-sig"),headers={k:v for k,v in response.headers.items() if k.lower() not in ("authorization","set-cookie","cookie","proxy-authorization","x-api-key")})
+                    if code == 204 and capture is None:
                         return {"status": 204}
 
                     result = json.loads(body)
                     if not isinstance(result, (dict, list)):
                         raise ValueError("Expected an object")
                     return result
-                if code != 429 and code < 500:
+                if code not in (408,425,429) and code < 500:
                     raise ValueError(f"API returned HTTP {code}")
                 wait = response.headers.get("Retry-After", "")
+                if wait and not wait.isdigit():
+                    from email.utils import parsedate_to_datetime
+                    import math
+                    try:
+                        wait=str(max(0,math.ceil((parsedate_to_datetime(wait)-datetime.now(timezone.utc)).total_seconds())))
+                    except (ValueError,TypeError,OverflowError):
+                        wait=""
                 if wait.isdigit():
                     delay = max(delay, int(wait))
                     if delay > 30:
@@ -197,5 +207,6 @@ async def send(client, method, url, log, payload=None, *, host=None, attempts=3)
         except httpx.TransportError as exc:
             entry["error"] = type(exc).__name__
         if attempt < attempts:
+            entry["retry_delay_s"]=delay
             await asyncio.sleep(delay)
     raise ValueError(f"API unavailable after {attempts} attempts ({entry.get('status', entry.get('error'))})")

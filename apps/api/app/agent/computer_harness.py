@@ -722,6 +722,13 @@ async def shell(ctx, command: str, cwd: str | None = None, timeout: int = 60) ->
 
     if prefer_local():
         return _local_unavailable("exec", "The Lumio desktop app is not connected. This chat stays on this computer.")
+    if not cwd:
+        snippet = re.fullmatch(r"""python3? -c '([^']+)'""", command.strip())
+        if snippet:
+            from app.jobs.script_router import route
+            result = await route(ctx, snippet[1])
+            if result is not None:
+                return result
     return await cloud_exec(ctx, command, cwd, timeout)
 
 
@@ -832,6 +839,12 @@ async def run_code(ctx, code: str, timeout: int = 120) -> Any:
             if result.get("ok"):
                 runs[key] = {"ok": True, "provider": "builtin", "stdout": str(result["value"]) + "\n", "exit_code": 0}
                 return runs[key]
+        from app.jobs.script_router import route
+        local_result = await route(ctx, code)
+        if local_result is not None:
+            if local_result.get("ok"):
+                runs[key] = local_result
+            return local_result
         out = await run_computer(ctx, "run_code", {"code": code, "timeout": max(10, min(int(timeout or 120), 300))})
         if isinstance(out, dict) and out.get("ok", True) is not False and out.get("exit_code") in (0, None) and not out.get("error") \
                 and isinstance(out.get("stdout"), str) and not out.get("status"):

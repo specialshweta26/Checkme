@@ -446,6 +446,7 @@ async def execute(
     steps = list(workflow.get("steps") or [])
     notes = list(workflow.get("notes") or [])
     name = workflow.get("name") or "Workflow"
+    from . import collection
     recs = records if records is not None else new_records(workflow)
     lock = asyncio.Lock()
 
@@ -478,14 +479,16 @@ async def execute(
                     problems = ["the reply has no JSON"] if data is None else check_schema(data, schema)
                     if problems:
                         raise SchemaMismatch("The output didn't match the schema: " + "; ".join(problems[:5]), res)
-                    if isinstance(data, dict):
-                        # Only interpret explicit execution signals, never a quoted error in a report.
-                        status = str(data.get("status", "")).casefold()
-                        if (data.get("success") is False or data.get("ok") is False
-                                or status in ("failed", "error", "blocked", "incomplete")
-                                or (isinstance(data.get("status"), int) and 400 <= data["status"] < 600)):
-                            raise StepIncomplete({"next_step": "Check the failed operation before retrying.", "root_cause": str(data.get("error") or "Step reported failure")[:500]}, res)
                     rec["data"] = data
+                    why = collection.failure(data)
+                    if why:
+                        raise StepIncomplete({"next_step": "Check the failed operation before retrying.", "root_cause": why}, res)
+                elif not res.get("pending") and text.strip().startswith("{"):
+                    data = parse_json(text)
+                    if isinstance(data, dict) and "responses" in data and (why := collection.failure(data)):
+                        raise StepIncomplete({"next_step": "Check the source before retrying.", "root_cause": why}, res)
+                if res.get("structured_rows"):
+                    rec.update(data=res["structured_rows"], backend="model_analysis")
                 rec["output"] = _clip(text, MAX_OUTPUT)
                 rec["used_tools"] = list(res.get("used_tools") or [])[:40]
                 rec["session_id"] = res.get("session_id")
@@ -576,8 +579,24 @@ async def execute(
         await changed()
         t0 = time.monotonic()
         try:
-            res = await blocks.run_block(spec, run_input=run_input, prev=prev, by_id=by_id, order=order,
-                                         seen=seen, run_sub=run_sub, rec=rec, save=changed, run_id=run_id)  # fmt: skip
+            if spec.get("type") == "collect_json":
+                rec.update(backend="public_api", used_tools=["worker_http"], kind_detail="collect_json")
+                data = await collection.collect(spec["sources"], run_id, rec.get("data"))
+                rec["data"] = data
+                rec["http_log"] = [dict(endpoint=r["endpoint"], status=r["status"], attempts=r["attempts"]) for r in data["responses"] + data["errors"]]
+                rec["output"] = json.dumps(collection.log_summary(data))
+                if why := collection.failure(data):
+                    raise ValueError(why + " " + (data["errors"][0]["error"] if data["errors"] else ""))
+                if problems := check_schema(data, spec.get("output_schema") or {}):
+                    raise ValueError(str(problems[:3]))
+                res = {"data": data, "text": rec["output"]}
+            elif spec.get("type") == "join_json":
+                data = collection.normalize(prev["data"])
+                rec.update(backend="worker_join", used_tools=["worker_join"])
+                res = {"data":data, "text":json.dumps({"counts":data["counts"],"duplicates":data["duplicates"],"relationships":{k:len(v) for k,v in data["links"].items()}})}
+            else:
+                res = await blocks.run_block(spec, run_input=run_input, prev=prev, by_id=by_id, order=order,
+                                             seen=seen, run_sub=run_sub, rec=rec, save=changed, run_id=run_id)  # fmt: skip
             rec["output"] = _clip(res.get("text") or "", MAX_OUTPUT)
             if res.get("data") is not None:
                 rec["data"] = res["data"]
@@ -597,10 +616,21 @@ async def execute(
         return ok
 
     async def run_one(i: int, spec: dict, rec: dict, where: str, prev: dict | None, untrusted: bool) -> bool:
+        if sources := collection.plan(spec):
+            spec = dict(spec, type="collect_json", sources=sources) if spec.get("output_schema") else dict(spec,type="api",config={"url":sources[0]})
+        elif (spec.get("type") or "agent") == "agent" and collection.normalize_step(spec, prev):
+            spec = dict(spec, type="join_json")
         if (spec.get("type") or "agent") != "agent":
             ran = {r["id"]: r for r in recs[:i] if r["status"] == "succeeded"} if mode in ("single", "sequential") else {}
             return await block(spec, rec, prev, ran, [r["id"] for r in recs[:i]])
-        earlier = [(prev["name"], passed_on(prev))] if prev else []
+        history = collection.context(recs[:i]) if mode == "sequential" else []
+        if history:
+            earlier = [(name, value if isinstance(value,str) else json.dumps(value)) for name,value in history]
+            spec = dict(spec, _history=history)
+            if prev and prev.get("backend")=="worker_join":
+                spec["_joined"] = prev
+        else:
+            earlier = [(prev["name"], passed_on(prev))] if prev else []
         if spec.get("for_each"):
             return await loop(spec, rec, prev, where, earlier, untrusted)
         return await one(i, spec, rec, build_prompt(name, spec, where, run_input, earlier, notes,

@@ -4464,6 +4464,7 @@ def system_prompt(
         "information (other retailers, the brand or insurer's own site, comparison and review sites, news). "
         'Never invent what a blocked page says. '
         f"{prompt_rules.for_visible(hidden)}"
+        "Use worker_json for public JSON collection and calculation from supplied URLs. For pure Python use run_code directly, without shell or ensure_toolchain. Never send secrets. "
         "Cheapest path first: a connector or API tool, then web_search + web_fetch; switch to the computer browser when "
         "the answer needs interaction (search forms, dates, filters, logins, pages that only render in a browser) or the cheap "
         "path came back empty or blocked. On the computer run a tight loop: act, read the returned snapshot (each "

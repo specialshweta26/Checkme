@@ -53,8 +53,9 @@ async def invoke(spec, data):
     kwargs = {"user": 65534, "group": 65534, "extra_groups": []} if os.geteuid() == 0 else {}
     # uvloop rejects user/group/extra_groups on asyncio subprocesses. Keep
     # privilege dropping in Popen, with a child timeout even on cancellation.
+    child = CHILD.with_name("script_child.py") if spec["operation"] == "isolated_python" else CHILD
     launch = partial(
-        subprocess.run, [sys.executable, "-I", "-B", str(CHILD), spec["operation"]],
+        subprocess.run, [sys.executable, "-I", "-B", "-S" if child != CHILD else "-E", str(child), spec["operation"]],
         input=header + data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         cwd="/", env={}, close_fds=True, timeout=20, **kwargs,
     )

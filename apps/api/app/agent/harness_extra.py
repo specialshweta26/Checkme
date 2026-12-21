@@ -542,7 +542,7 @@ def extra_harness_tools(ctx) -> list[StructuredTool]:
         return _dumps(await computer.run_computer(ctx, "browser_close_tab", {"tab": tab}))
 
     async def run_code(code: str, timeout: int = 120) -> str:
-        """Run a Python snippet on this user's cloud computer. Use for deep-dive analysis of a downloaded CSV/Excel/JSON/PDF extract: pandas groupby, joins, correlations, outliers. Open the saved path from browser_act downloads. Print real figures (do not invent). Write charts or cleaned tables under /tmp then attach_file. Install pandas/openpyxl with pip --user if missing. Returns stdout."""
+        """Run self-contained print calculations on the restricted worker first. File, package and desktop scripts use the configured computer. Use for deep-dive analysis of a downloaded CSV/Excel/JSON/PDF extract: pandas groupby, joins, correlations, outliers. Open the saved path from browser_act downloads. Print real figures (do not invent). Write charts or cleaned tables under /tmp then attach_file. Install pandas/openpyxl with pip --user if missing. Returns stdout."""
         ctx.used_tools.append("run_code")
         return _dumps(computer.fit_output(ctx, await computer.run_code(ctx, code, timeout)), 40000)
 
@@ -730,6 +730,13 @@ def extra_harness_tools(ctx) -> list[StructuredTool]:
         _untrusted(ctx)  # public web pages are third-party content
         data = await web_tools._browser_search(ctx, query, max(1, min(int(count or 8), 12)))
         return _dumps(_guard(ctx, "web search", data) if data is not None else computer.computer_missing())
+
+    async def worker_json(urls: list[str], code: str) -> str:
+        """Read 1–8 public HTTPS JSON endpoints from the request concurrently, then run restricted Python on their complete parsed responses. Use responses[0], responses[1] etc. Print a result or set result. No imports, secrets, files or network in code. Prefer this to a computer for API calculations, joins and summaries."""
+        from app.jobs.script_router import route
+        ctx.used_tools.append("worker_json")
+        result = await route(ctx, code, urls)
+        return _dumps(result if result is not None else {"error":"Use a self-contained calculation or an authorized connector."}, 40000)
 
     async def web_fetch(url: str) -> str:
         """Fetch one public http(s) page and return its text, server-side (fast; does not need the computer). For several pages use web_read. If the site blocks automated access it tries other ways to read the same page (Tavily's copy, proxy/hosted browser when configured, mobile/AMP version, reader, archive) and marks the copy read_only; if everything fails it returns blocked_source: name that site to the user plainly and use other sources. Never invent page content."""
@@ -1025,6 +1032,7 @@ def extra_harness_tools(ctx) -> list[StructuredTool]:
         StructuredTool.from_function(coroutine=web_search, name="web_search", description=web_search.__doc__, args_schema=WebSearchRecencyInput),
         StructuredTool.from_function(coroutine=web_read, name="web_read", description=web_read.__doc__, args_schema=WebReadInput),
         StructuredTool.from_function(coroutine=browser_search, name="browser_search", description=browser_search.__doc__, args_schema=WebSearchInput),
+        StructuredTool.from_function(coroutine=worker_json, name="worker_json", description=worker_json.__doc__),
         StructuredTool.from_function(coroutine=web_fetch, name="web_fetch", description=web_fetch.__doc__, args_schema=FetchInput),
         StructuredTool.from_function(coroutine=research_crawl, name="research_crawl", description=research_crawl.__doc__, args_schema=ResearchInput),
         StructuredTool.from_function(coroutine=browser_rank_links, name="browser_rank_links", description=browser_rank_links.__doc__, args_schema=RankLinksInput),
