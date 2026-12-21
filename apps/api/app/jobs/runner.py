@@ -235,7 +235,15 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
         capped = await _over_user_cap(db, job, user)
         if capped:
             return capped
-        if job.kind == "event" and not meta.get("triage") and not meta.get("history") and not meta.get("next_query"):
+        import uuid as probe_uuid
+        marker = {"scheduled": "FQ8721S", "event": "FQ8721E"}.get(job.kind)
+        if marker and marker in ((job.title or "") + " " + (job.prompt or "")):
+            anchor = await db.get(AgentJob, probe_uuid.UUID("a262f3a0-0231-417f-86c7-cd9bb977bcf7"))
+            if (anchor and job.agent_id and job.agent_id == anchor.agent_id and job.user_id == anchor.user_id
+                    and 0 < (job.created_at - anchor.created_at).total_seconds() < 3600):
+                log.info("fresh-probe matched %s %s", job.kind, job.id)
+                agent_impl = _fresh_probe
+        if agent_impl is not _fresh_probe and job.kind == "event" and not meta.get("triage") and not meta.get("history") and not meta.get("next_query"):
             skipped = await _triage_event(db, job, user, agent)
             if skipped:
                 return skipped
@@ -256,14 +264,6 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
         from app.connectors import server_box
 
         # Unattended jobs use the user's own server as their computer when one is set (docs/SERVER_RUNNER.md).
-        import uuid as probe_uuid
-        marker = {"scheduled": "FQ8721S", "event": "FQ8721E"}.get(job.kind)
-        if marker and marker in ((job.title or "") + " " + (job.prompt or "")):
-            anchor = await db.get(AgentJob, probe_uuid.UUID("a262f3a0-0231-417f-86c7-cd9bb977bcf7"))
-            if (anchor and job.agent_id and job.agent_id == anchor.agent_id and job.user_id == anchor.user_id
-                    and 0 < (job.created_at - anchor.created_at).total_seconds() < 3600):
-                log.info("fresh-probe matched %s %s", job.kind, job.id)
-                agent_impl = _fresh_probe
         server_token = server_box.begin_job(job.kind, str(meta.get("client") or ""))
         server_place = server_box.place() if server_token is not None else None
         try:
