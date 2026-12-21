@@ -1,0 +1,19 @@
+{
+  "format": "lumio.workflow",
+  "version": 1,
+  "name": "Invoice reconciliation",
+  "description": "Catch duplicate invoices and price differences before payment.",
+  "mode": "sequential",
+  "trigger": {
+    "type": "manual"
+  },
+  "steps": [
+    {
+      "type": "code",
+      "name": "Compare invoices",
+      "config": {
+        "code": "orders={r[\"id\"]:r[\"cents\"] for r in input[\"orders\"]}\nseen=set()\nflags=[]\nfor bill in input[\"bills\"]:\n    reason=\"duplicate\" if bill[\"id\"] in seen else \"unknown order\" if bill[\"order\"] not in orders else \"amount mismatch\" if bill[\"cents\"]!=orders[bill[\"order\"]] else \"\"\n    if reason: flags.append(dict(invoice=bill[\"id\"],reason=reason))\n    seen.add(bill[\"id\"])\nresult=dict(review=flags,checked=len(input[\"bills\"]))"
+      }
+    }
+  ]
+}

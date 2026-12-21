@@ -1,0 +1,27 @@
+{
+  "input": {
+    "orders": [
+      {
+        "id": "P1",
+        "cents": 15000
+      }
+    ],
+    "bills": [
+      {
+        "id": "A",
+        "order": "P1",
+        "cents": 15000
+      },
+      {
+        "id": "B",
+        "order": "P1",
+        "cents": 17000
+      },
+      {
+        "id": "A",
+        "order": "P1",
+        "cents": 15000
+      }
+    ]
+  }
+}

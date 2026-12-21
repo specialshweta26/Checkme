@@ -1,0 +1,22 @@
+{
+  "status": "succeeded",
+  "steps": [
+    "succeeded"
+  ],
+  "calls": [],
+  "reviews": [],
+  "output": {
+    "review": [
+      {
+        "invoice": "B",
+        "reason": "amount mismatch"
+      },
+      {
+        "invoice": "A",
+        "reason": "duplicate"
+      }
+    ],
+    "checked": 3
+  },
+  "error": ""
+}

@@ -1,0 +1,14 @@
+{
+  "status": "succeeded",
+  "steps": [
+    "succeeded"
+  ],
+  "calls": [],
+  "reviews": [],
+  "output": {
+    "ticket": "T-12",
+    "queue": "On-call",
+    "urgent": true
+  },
+  "error": ""
+}

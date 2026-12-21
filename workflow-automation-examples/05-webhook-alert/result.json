@@ -1,0 +1,14 @@
+{
+  "status": "succeeded",
+  "steps": [
+    "succeeded"
+  ],
+  "calls": [],
+  "reviews": [],
+  "output": {
+    "service": "checkout",
+    "escalate": true,
+    "event": "evt-7"
+  },
+  "error": ""
+}

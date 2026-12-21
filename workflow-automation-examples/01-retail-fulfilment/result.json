@@ -1,0 +1,80 @@
+{
+  "status": "succeeded",
+  "steps": [
+    "succeeded",
+    "succeeded",
+    "succeeded",
+    "succeeded",
+    "succeeded",
+    "succeeded",
+    "succeeded",
+    "succeeded"
+  ],
+  "calls": [
+    "GET https://dummyjson.com/carts?limit=0",
+    "GET https://dummyjson.com/products?limit=0",
+    "GET https://dummyjson.com/users?limit=0",
+    "POST https://dummyjson.com/todos/add",
+    "PATCH https://dummyjson.com/carts/1",
+    "GET https://dummyjson.com/carts/1"
+  ],
+  "reviews": [
+    "approve",
+    "approve"
+  ],
+  "output": {
+    "run": "sandbox-demo",
+    "summary": {
+      "carts": 2,
+      "customers": 1,
+      "products": 2,
+      "ready": 1,
+      "highValue": 1,
+      "inventoryExceptions": 1,
+      "dataExceptions": 0,
+      "units": 4,
+      "value": 1550.0,
+      "proposals": 1
+    },
+    "writes": "DummyJSON simulations only",
+    "tasksCreated": 1,
+    "tasksDeclined": false,
+    "changesDeclined": false,
+    "verifiedPersistent": 0,
+    "checks": [
+      {
+        "cart": 1,
+        "matches": false,
+        "status": "Simulated"
+      }
+    ],
+    "exceptions": [
+      {
+        "cart": 1,
+        "customer": 1,
+        "units": 3,
+        "value": 1350.0,
+        "lines": [
+          {
+            "product": 10,
+            "requested": 3,
+            "stock": 1,
+            "covered": 1,
+            "shortage": 2,
+            "alternative": 11
+          }
+        ],
+        "missing": [],
+        "ready": false
+      }
+    ],
+    "managementAlerts": [
+      {
+        "cart": 1,
+        "customer": 1,
+        "amount": 1350.0
+      }
+    ]
+  },
+  "error": ""
+}

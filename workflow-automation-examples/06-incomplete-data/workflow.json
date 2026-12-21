@@ -1,0 +1,26 @@
+{
+  "format": "lumio.workflow",
+  "version": 1,
+  "name": "Stop on incomplete data",
+  "description": "Prevent a partial response from producing a misleading total.",
+  "mode": "sequential",
+  "trigger": {
+    "type": "manual"
+  },
+  "steps": [
+    {
+      "type": "code",
+      "name": "Require complete input",
+      "config": {
+        "code": "if len(input[\"rows\"])!=input[\"total\"]: raise ValueError(\"Incomplete dataset\")\nresult=input[\"rows\"]"
+      }
+    },
+    {
+      "type": "code",
+      "name": "Calculate total",
+      "config": {
+        "code": "sum(prev)"
+      }
+    }
+  ]
+}

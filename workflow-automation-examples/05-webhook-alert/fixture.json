@@ -1,0 +1,7 @@
+{
+  "input": {
+    "service": "checkout",
+    "eventId": "evt-7",
+    "errorRate": 0.08
+  }
+}

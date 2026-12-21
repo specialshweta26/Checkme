@@ -1,0 +1,31 @@
+{
+  "format": "lumio.workflow",
+  "version": 1,
+  "name": "Scheduled sales summary",
+  "description": "Calculate sales metrics from a small sample each morning.",
+  "mode": "sequential",
+  "trigger": {
+    "type": "schedule",
+    "schedule": {
+      "kind": "daily",
+      "at": "09:00"
+    }
+  },
+  "steps": [
+    {
+      "name": "Read orders",
+      "type": "api",
+      "config": {
+        "url": "https://dummyjson.com/carts?limit=5",
+        "method": "GET"
+      }
+    },
+    {
+      "type": "code",
+      "name": "Calculate sales",
+      "config": {
+        "code": "rows=prev[\"carts\"]\nif not rows: raise ValueError(\"Missing sample\")\nresult=dict(count=len(rows),gross=round(sum(r[\"total\"] for r in rows),2),average=round(sum(r[\"total\"] for r in rows)/len(rows),2))"
+      }
+    }
+  ]
+}

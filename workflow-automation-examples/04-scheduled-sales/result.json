@@ -1,0 +1,17 @@
+{
+  "status": "succeeded",
+  "steps": [
+    "succeeded",
+    "succeeded"
+  ],
+  "calls": [
+    "GET https://dummyjson.com/carts?limit=5"
+  ],
+  "reviews": [],
+  "output": {
+    "count": 2,
+    "gross": 350,
+    "average": 175.0
+  },
+  "error": ""
+}

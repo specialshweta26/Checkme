@@ -1,0 +1,19 @@
+{
+  "format": "lumio.workflow",
+  "version": 1,
+  "name": "Support ticket triage",
+  "description": "Route tickets with explicit categories without a model call.",
+  "mode": "sequential",
+  "trigger": {
+    "type": "manual"
+  },
+  "steps": [
+    {
+      "type": "code",
+      "name": "Assign queue",
+      "config": {
+        "code": "queues={\"billing\":\"Finance\",\"outage\":\"On-call\",\"login\":\"Account access\"}\nresult=dict(ticket=input[\"id\"],queue=queues.get(input[\"category\"].lower(),\"Manual review\"),urgent=input[\"priority\"]==\"critical\")"
+      }
+    }
+  ]
+}

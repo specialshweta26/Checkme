@@ -1,0 +1,19 @@
+{
+  "format": "lumio.workflow",
+  "version": 1,
+  "name": "Service health event",
+  "description": "Identify service incidents from incoming events.",
+  "mode": "sequential",
+  "trigger": {
+    "type": "webhook"
+  },
+  "steps": [
+    {
+      "type": "code",
+      "name": "Check threshold",
+      "config": {
+        "code": "if not 0<=input[\"errorRate\"]<=1:raise ValueError(\"Invalid error rate\")\nresult=dict(service=input[\"service\"],escalate=input[\"errorRate\"]>=0.05,event=input[\"eventId\"])"
+      }
+    }
+  ]
+}

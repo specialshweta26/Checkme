@@ -1,0 +1,80 @@
+{
+  "input": {},
+  "responses": {
+    "GET https://dummyjson.com/carts?limit=0": {
+      "total": 2,
+      "carts": [
+        {
+          "id": 1,
+          "userId": 1,
+          "products": [
+            {
+              "id": 10,
+              "quantity": 3
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "userId": 1,
+          "products": [
+            {
+              "id": 11,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "GET https://dummyjson.com/products?limit=0": {
+      "total": 2,
+      "products": [
+        {
+          "id": 10,
+          "price": 450,
+          "stock": 1,
+          "category": "desk"
+        },
+        {
+          "id": 11,
+          "price": 200,
+          "stock": 6,
+          "category": "desk"
+        }
+      ]
+    },
+    "GET https://dummyjson.com/users?limit=0": {
+      "total": 1,
+      "users": [
+        {
+          "id": 1
+        }
+      ]
+    },
+    "POST https://dummyjson.com/todos/add": {
+      "id": 201
+    },
+    "PATCH https://dummyjson.com/carts/1": {
+      "id": 1,
+      "products": [
+        {
+          "id": 11,
+          "quantity": 3
+        }
+      ]
+    },
+    "GET https://dummyjson.com/carts/1": {
+      "id": 1,
+      "products": [
+        {
+          "id": 10,
+          "quantity": 3
+        }
+      ]
+    }
+  },
+  "reviews": [
+    "approve",
+    "approve"
+  ]
+}

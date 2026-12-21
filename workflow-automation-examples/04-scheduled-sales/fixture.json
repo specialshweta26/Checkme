@@ -1,0 +1,15 @@
+{
+  "input": {},
+  "responses": {
+    "GET https://dummyjson.com/carts?limit=5": {
+      "carts": [
+        {
+          "total": 100
+        },
+        {
+          "total": 250
+        }
+      ]
+    }
+  }
+}

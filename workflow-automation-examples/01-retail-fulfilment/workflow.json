@@ -1,0 +1,78 @@
+{
+  "format": "lumio.workflow",
+  "version": 1,
+  "name": "Retail stock and fulfilment",
+  "description": "Find shortages, suggest substitutes and verify simulated updates.",
+  "mode": "sequential",
+  "trigger": {
+    "type": "manual"
+  },
+  "steps": [
+    {
+      "name": "Fetch carts",
+      "type": "api",
+      "config": {
+        "method": "GET",
+        "url": "https://dummyjson.com/carts?limit=0"
+      }
+    },
+    {
+      "name": "Fetch products",
+      "type": "api",
+      "config": {
+        "method": "GET",
+        "url": "https://dummyjson.com/products?limit=0"
+      }
+    },
+    {
+      "name": "Fetch users",
+      "type": "api",
+      "config": {
+        "method": "GET",
+        "url": "https://dummyjson.com/users?limit=0"
+      }
+    },
+    {
+      "name": "Calculate stock and cart totals",
+      "type": "code",
+      "config": {
+        "code": "\ndef rows(step, key):\n    data = steps[step]\n    if len(data[key]) != data[\"total\"] or len(set(x[\"id\"] for x in data[key])) != data[\"total\"]:\n        raise ValueError(\"Incomplete or duplicate \" + key)\n    return data[key]\ncarts = rows(\"s1\",\"carts\")\ncatalog = {p[\"id\"]:p for p in rows(\"s2\",\"products\")}\ncustomers = {u[\"id\"] for u in rows(\"s3\",\"users\")}\nrecords, tasks, changes, alerts = [], [], [], []\nfor cart in carts:\n    cid,uid = cart[\"id\"],cart[\"userId\"]\n    lines,short,missing = [],[],[]\n    total = 0\n    if uid not in customers:\n        missing.append(\"customer\")\n    used = {i[\"id\"] for i in cart[\"products\"]}\n    proposed = []\n    for item in cart[\"products\"]:\n        pid,q = item[\"id\"],item[\"quantity\"]\n        product = catalog.get(pid)\n        if not product:\n            missing.append(pid)\n            continue\n        total += round(product[\"price\"]*100)*q\n        stock = product[\"stock\"]\n        line = dict(product=pid,requested=q,stock=stock,covered=min(q,stock),shortage=max(0,q-stock))\n        lines.append(line)\n        new = pid\n        if q>stock:\n            options = [p[\"id\"] for p in catalog.values() if p[\"category\"]==product[\"category\"] and p[\"stock\"]>=q and p[\"id\"] not in used]\n            new = options[0] if options else None\n            used.add(new)\n            line[\"alternative\"] = new\n            short.append(line)\n        proposed.append(dict(id=new,quantity=q))\n    if total>100000:\n        alerts.append(dict(cart=cid,customer=uid,amount=total/100))\n    records.append(dict(cart=cid,customer=uid,units=sum(i[\"quantity\"] for i in cart[\"products\"]),value=total/100 if len(lines)==len(cart[\"products\"]) else None,lines=lines,missing=missing,ready=not short and not missing))\n    for issue,details in [(\"Inventory Exception\",short),(\"Data Exception\",missing)]:\n        if details:\n            tasks.append(dict(key=f\"{run_id}:{cid}:{issue}\",body=dict(userId=uid,completed=False,todo=f\"Cart {cid}, customer {uid}: {issue} {details}\")))\n    if short and not missing and all(p[\"id\"] for p in proposed):\n        changes.append(dict(key=f\"{run_id}:{cid}:substitute\",id=cid,customer=uid,reason=\"Replace short items with in-stock alternatives in the same category\",shortages=short,body=dict(merge=False,products=proposed)))\nresult = dict(summary=dict(carts=len(carts),customers=len(customers),products=len(catalog),ready=sum(r[\"ready\"] for r in records),highValue=len(alerts),inventoryExceptions=sum(any(i[\"shortage\"] for i in r[\"lines\"]) for r in records),dataExceptions=sum(bool(r[\"missing\"]) for r in records),units=sum(r[\"units\"] for r in records),value=round(sum(r[\"value\"] or 0 for r in records),2),proposals=len(changes)),records=records,alerts=alerts,tasks=tasks,changes=changes)\n"
+      }
+    },
+    {
+      "name": "Simulate follow-up tasks",
+      "type": "api",
+      "config": {
+        "method": "POST",
+        "url": "https://dummyjson.com/todos/add",
+        "batch": true,
+        "from": "s4",
+        "pick": "tasks"
+      }
+    },
+    {
+      "name": "Prepare substitutions",
+      "type": "code",
+      "config": {
+        "code": "steps[\"s4\"][\"changes\"]"
+      }
+    },
+    {
+      "name": "Simulate and check substitutions",
+      "type": "api",
+      "config": {
+        "method": "PATCH",
+        "url": "https://dummyjson.com/carts/{id}",
+        "batch": true,
+        "verify": true
+      }
+    },
+    {
+      "name": "Management report",
+      "type": "code",
+      "config": {
+        "code": "\nanalysis = steps[\"s4\"]\ntasks = steps[\"s5\"]\nupdates = steps[\"s7\"]\nchecks=[]\ndef quantities(items):\n    return sorted((p[\"id\"],p[\"quantity\"]) for p in items)\nfor row in updates if isinstance(updates,list) else []:\n    expected = [c for c in analysis[\"changes\"] if c[\"key\"]==row[\"key\"]][0]\n    checks.append(dict(cart=expected[\"id\"],matches=quantities(expected[\"body\"][\"products\"])==quantities(row[\"fresh\"][\"products\"]),status=\"Simulated\"))\nresult=dict(run=run_id,summary=analysis[\"summary\"],writes=\"DummyJSON simulations only\",tasksCreated=len(tasks) if isinstance(tasks,list) else 0,tasksDeclined=isinstance(tasks,dict),changesDeclined=isinstance(updates,dict),verifiedPersistent=0,checks=checks,exceptions=[r for r in analysis[\"records\"] if not r[\"ready\"]],managementAlerts=analysis[\"alerts\"])\n"
+      }
+    }
+  ]
+}
