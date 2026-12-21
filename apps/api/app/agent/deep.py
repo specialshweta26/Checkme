@@ -3703,7 +3703,7 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         prev, steps}; transform: {from, pick?, rename?, template?}; dedup: {from, path?, key?}; sub_workflow:
         {workflow_id, from}; merge: {how: concat|object|zip, from: [step ids]}). merge: the lead
         step for parallel (merge), router (how to choose) or supervisor (goal). trigger: {type: manual} | {type: schedule,
-        schedule: {kind: daily|weekdays|weekly|interval, at: "HH:MM", weekday: 0-6, every_minutes}} | {type: webhook} |
+        schedule: {kind: daily|weekdays|weekly|interval, at: "HH:MM", weekday: "monday".."sunday", every_minutes}} | {type: webhook} |
         {type: mail, sender} | {type: meeting, minutes} | {type: page, url, every_minutes, phrase?}. options: {memory,
         approve_before_run, budget: {runs_per_day, turns_per_run}, deliver: {on: always|success|failure, email: true,
         channels: ["slack", "teams", ...]}} (deliver sends the result to the user's own email or linked channels). The card

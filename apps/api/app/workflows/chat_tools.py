@@ -161,6 +161,8 @@ def _proposal_card(ctx, row: Workflow, agents: list, *, changed: bool = False) -
         "link": link(row.id),
         "text": _summary(body, agents),
     }
+    # A proposal corrected in the same turn replaces its earlier card.
+    ctx.pending[:] = [p for p in ctx.pending if not ((p.get("preview") or {}).get("kind") == "workflow_proposal" and p["preview"].get("id") == str(row.id))]
     token = sign_confirm("tool", {"slug": SLUG, "tool": ENABLE, "args": {"id": str(row.id)}})
     ctx.pending.append({"needs_confirm": True, "token": token, "title": f"Save & enable workflow: {row.name}"[:200], "preview": preview})
     return {"status": "proposed", "id": str(row.id), "preview": {"text": preview["text"]}, "link": link(row.id),

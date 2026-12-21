@@ -239,3 +239,31 @@ async def test_a_step_runs_with_its_helpers_model_and_a_link_to_its_run(factory,
         msg = (await db.execute(select(ChatMessage).where(ChatMessage.session_id == uuid.UUID(res["session_id"]), ChatMessage.role == "user"))).scalar_one()
         brief = readable.message_meta(msg.role, msg.content, msg.meta)["workflow_step"]
     assert (brief["workflow_id"], brief["run_id"]) == ids and "ask_teammate" not in msg.content
+
+
+@pytest.mark.asyncio
+async def test_a_long_prompt_is_read_whole_and_one_too_long_says_so(monkeypatch):
+    async def catalog(db, user):
+        return CAT
+
+    monkeypatch.setattr(drafting.plugins, "catalog", catalog)
+    seen = {}
+
+    async def ask(msgs):
+        seen["text"] = msgs[1]["content"]
+        raise RuntimeError("stop")
+
+    long = "word " * 20_000 + "THE END"
+    with pytest.raises(drafting.DraftError, match="couldn't be reached"):
+        await drafting.draft(None, None, long, ask=ask)
+    assert "THE END" in seen["text"]
+    with pytest.raises(drafting.DraftError, match="200,000"):
+        await drafting.draft(None, None, "x" * 200_001, ask=ask)
+
+
+def test_weekdays_can_be_named():
+    for given in ("Monday", "mon", 0, "0"):
+        t = service.clean_trigger({"type": "schedule", "schedule": {"kind": "weekly", "weekday": given, "at": "09:00"}})
+        assert service.schedule_label(t) == "Every Monday at 09:00"
+    with pytest.raises(service.WorkflowError):
+        service.clean_trigger({"type": "schedule", "schedule": {"kind": "weekly", "weekday": "someday", "at": "09:00"}})

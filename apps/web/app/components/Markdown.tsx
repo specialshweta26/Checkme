@@ -27,7 +27,7 @@ export function shortUrl(url: string): string {
 }
 
 export function inline(text: string): ReactNode[] {
-  const parts = text.split(/(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\([^)]+\)|https?:\/\/[^\s<>]+)/g);
+  const parts = text.split(/(\*\*[^*]+\*\*|(?<!\\)\*[^*]+\*|`[^`]+`|!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\([^)]+\)|https?:\/\/[^\s<>]+)/g);
   return parts.map((part, i) => {
     if (part.startsWith("**") && part.endsWith("**")) return <strong key={i}>{part.slice(2, -2)}</strong>;
     if (part.startsWith("*") && part.endsWith("*")) return <em key={i}>{part.slice(1, -1)}</em>;
@@ -53,7 +53,7 @@ export function inline(text: string): ReactNode[] {
         </a>
       );
     }
-    return <Fragment key={i}>{part}</Fragment>;
+    return <Fragment key={i}>{part.replace(/\\([\\`*_{}[\]()#+.!|~-])/g, "$1")}</Fragment>;
   });
 }
 

@@ -40,7 +40,7 @@ class FromTemplateIn(BaseModel):
 
 
 class DraftIn(BaseModel):
-    prompt: str = Field(min_length=1, max_length=4000)
+    prompt: str = Field(min_length=1)  # drafting.MAX_PROMPT, with a message people can read
     # The workflow open in the canvas, with its unsaved edits: the answer is then a changed version, not saved.
     current: WorkflowIn | None = None
 

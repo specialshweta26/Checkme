@@ -1229,7 +1229,7 @@ export default function ChatPage() {
           </div>
         </div>
         <div className="chat-footer">
-        {pending.filter(isWorkflowProposal).map((p) => (
+        {pending.filter(isWorkflowProposal).filter((p, i, all) => !all.slice(i + 1).some((q) => q.preview.id === p.preview.id)).map((p) => (
           <WorkflowProposalCard
             key={p.token}
             proposal={p.preview}

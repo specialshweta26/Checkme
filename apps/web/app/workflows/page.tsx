@@ -858,10 +858,10 @@ function Editor({
           </button>
         </p>
       ) : null}
-      {built && (built.summary || built.needs.length) ? (
+      {built && (built.summary || built.needs.length || built.undo) ? (
         <div className="wf-built" role="status">
           <div>
-            {built.summary ? <p>{built.summary}</p> : null}
+            {built.summary || built.undo ? <p>{built.summary || "Changed. Look over the canvas, then save it."}</p> : null}
             {built.needs.length ? (
               <>
                 <strong>Before it works</strong>
