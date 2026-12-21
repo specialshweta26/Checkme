@@ -429,7 +429,7 @@ async def _triage_event(db, job: AgentJob, user, agent) -> str | None:
         user.id, "watch" if watch else "event", context + "\n" + (job.prompt or ""),
         [decisions.predicate("relevant", "Does this event match the automation condition and merit action?"),
          decisions.URGENCY, decisions.CAPABILITY, decisions.DOCUMENT],
-        agent_id=agent.id, reference={"relevant": t.kind != inbound.IGNORE},
+        agent_id=agent.id, watch_id=row.id if watch else None, reference={"relevant": t.kind != inbound.IGNORE},
     )
     if evaluation:
         meta["decision_shadow"] = evaluation["answers"]

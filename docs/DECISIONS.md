@@ -12,3 +12,5 @@ The API and worker need the same Redis and provider configuration. Account mode 
 Default limits on both services are DECISIONS_DAILY_LIMIT=100 attempts per user and DECISIONS_RPM=120 per provider key. Four requests can be in flight per process. The daily reservation includes retries and requests blocked by the minute limit. Limits use Redis and are operational controls, not billing guarantees. Set DECISIONS_ENABLED=false to disable all calls. Existing worker pools and database claims remain unchanged. No new Render service is needed.
 
 Provider reference https://developers.openai.com/api/docs/guides/decisions
+
+For a scoped trial, start with Decisions off and select a single watch in Quality. Compare only this watch uses a 30-minute Redis expiry and processes only the selected watch’s event triage. Choose Off to stop it early.

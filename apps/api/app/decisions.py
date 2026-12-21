@@ -163,22 +163,24 @@ async def request(key, body):
         return response.json()
 
 
-async def evaluate(uid, feature, evidence, questions, *, agent_id=None, reference=None, probe=False):
+async def evaluate(uid, feature, evidence, questions, *, agent_id=None, reference=None, probe=False, watch_id=None):
     if not uid or not get_settings().decisions_enabled:
         return {}
     try:
         async with asyncio.timeout(5):
-            return await _evaluate(uid, feature, evidence, questions, agent_id, reference, probe)
+            return await _evaluate(uid, feature, evidence, questions, agent_id, reference, probe, watch_id)
     except Exception as exc:  # noqa: BLE001
         logging.getLogger(__name__).warning("decision fallback feature=%s error=%s", feature, type(exc).__name__)
         # Missing Redis, exhausted timeout or provider problems must never stop real work.
         return {}
 
 
-async def _evaluate(uid, feature, evidence, questions, agent_id, reference, probe):
+async def _evaluate(uid, feature, evidence, questions, agent_id, reference, probe, watch_id):
     r = get_redis()
     mode_key, day = keys(uid)
     mode = (await r.get(mode_key) or b"off").decode()
+    if mode.startswith("watch:") and feature == "watch" and watch_id and mode == f"watch:{watch_id}":
+        mode = "shadow"
     if not probe and mode not in ("shadow", "workflow"):
         return {}
     from app.db import SessionLocal

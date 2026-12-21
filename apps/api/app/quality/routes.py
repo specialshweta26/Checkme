@@ -130,7 +130,7 @@ async def decision_stats(user: User = Depends(current_user)):
 
 
 @router.post("/decisions")
-async def decision_settings(body: DecisionChange, user: User = Depends(current_user)):
+async def decision_settings(body: DecisionChange, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     from app import decisions
     from app.cache import get_redis
 
@@ -141,6 +141,18 @@ async def decision_settings(body: DecisionChange, user: User = Depends(current_u
             [decisions.predicate("relevant", "Is payment due today?"), decisions.DOCUMENT, decisions.URGENCY],
             probe=True,
         )
+    elif body.action.startswith("watch:"):
+        from app.models import Automation
+        ident = body.action[6:]
+        if not ident.isascii() or not ident.isdigit() or len(ident) > 18:
+            raise HTTPException(400, "Invalid watch.")
+        row = await db.get(Automation, int(ident))
+        if not row or row.user_id != user.id or row.trigger_type not in ("page","source","inbox"):
+            raise HTTPException(404, "Watch not found.")
+        try:
+            await get_redis().set(decisions.keys(user.id)[0], f"watch:{row.id}", ex=1800)
+        except Exception:
+            raise HTTPException(503, "Unable to save the decision setting.") from None
     elif body.action in decisions.MODES:
         try:
             await get_redis().set(decisions.keys(user.id)[0], body.action)

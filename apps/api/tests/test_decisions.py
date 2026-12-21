@@ -133,3 +133,13 @@ async def test_fallback_retry_limits_and_unsupported_provider(configured):
     service.load_choices.return_value = {"small": d.llm_gateway.ModelSpec("anthropic", "other", api_key="test")}
     assert not await d.evaluate("a", "judge", "test", [Q])
     assert d.request.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_scoped_comparison_isolated(configured):
+    configured[d.keys("a")[0]] = b"watch:42"
+    for uid, feature, ident in (("b", "watch", 42), ("a", "watch", 43), ("a", "inbox", 42), ("a", "scheduled", None)):
+        assert not await d.evaluate(uid, feature, "test", [Q], watch_id=ident)
+    d.request.assert_not_awaited()
+    assert (await d.evaluate("a", "watch", "test", [Q], watch_id=42))["mode"] == "shadow"
+    d.request.assert_awaited_once()
