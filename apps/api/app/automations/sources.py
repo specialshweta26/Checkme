@@ -347,7 +347,7 @@ async def apply(db, row, records, via, event_id):
         else {"matches": len(hits), "preview": text[:12000], "truncated": True}
     )
     prompt = f"Watch: {row.name}\nSource: {row.trigger}\nAction: {row.action}\n" + _event_data("watch_records", data)
-    return await service.queue_event(db, row, event_id, f"{row.trigger} via {via}", prompt)
+    return await service.queue_event(db, row, event_id, f"{row.trigger} via {via}", prompt, records=hits)
 
 
 async def fetch(client, url, headers, *, pinned=False, params=None, body=None):

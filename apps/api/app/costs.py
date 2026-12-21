@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import logging
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 
@@ -68,6 +68,23 @@ def decision(info):
     u["decisions"] += ((n - read - write) * 0.10 + read * 0.01 + write * 0.125) / 1e6
 
 
+@contextmanager
+def routing_cost():
+    """Capture the routing subset of this attempt without double charging it."""
+    r = CURRENT.get()
+    if not r or "user_id" not in r:
+        yield
+        return
+    u = r["usage"]
+    before = {k: list(v) for k, v in u["models"].items()}
+    start = u["decisions"]
+    try:
+        yield
+    finally:
+        u["route_decisions"] = u["decisions"] - start
+        u["route_models"] = {k: [a - b for a, b in zip(v, before.get(k, [0] * 4))] for k, v in u["models"].items()}
+
+
 def sandbox():
     r = CURRENT.get()
     if r and "user_id" in r:
@@ -110,7 +127,12 @@ async def track(factory=None):
                     if not rate:
                         u["missing"] = True
                     u["e2b"] = rate * u["seconds"]
-                price(u, {**RATES, **prices()})
+                rates = {**RATES, **prices()}
+                price(u, rates)
+                if "route_models" in u:
+                    part = {"models": u.pop("route_models")}
+                    price(part, rates)
+                    u["route_llm"] = None if part.get("missing") else part["llm"]
                 async with asyncio.timeout(4), (factory or SessionLocal)() as db:
                     db.add(ProcessingCost(**r))
                     await db.commit()
@@ -184,6 +206,9 @@ def summarize(records):
                 feature=r.feature,
                 mode=r.mode,
                 path=path,
+                route_llm=u.get("route_llm"),
+                route_decisions=u.get("route_decisions"),
+                compact_draft=u.get("compact_draft", False),
                 models=u["models"],
                 llm=u["llm"],
                 decisions=u["decisions"],

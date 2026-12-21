@@ -165,10 +165,14 @@ def make_step_runner(user_id, wf_name: str, run_id=None):
             # Plain values: after a rollback the ORM objects can't be read without a query.
             sess_id, sess_title, agent_id, uid = sess.id, sess.title, agent.id, user.id
             try:
-                result = await run_deep_agent(
-                    db, user, sess.id, request_id, [], prompt + _helpers_text(helpers),
-                    auto_confirm=True, workspace_agent=agent, untrusted_input=untrusted, teammates=[agent, *helpers] if helpers else None,
-                )  # fmt: skip
+                from app.optimization import draft_support
+                spec = (run_row.meta or {}).get("spec", {}) if run_row is not None else {}
+                result = await draft_support(db,user,agent,spec,step,prompt) if not helpers and not picked else None
+                if result is None:
+                    result = await run_deep_agent(
+                        db, user, sess.id, request_id, [], prompt + _helpers_text(helpers),
+                        auto_confirm=True, workspace_agent=agent, untrusted_input=untrusted, teammates=[agent, *helpers] if helpers else None,
+                    )  # fmt: skip
             except Exception as exc:  # noqa: BLE001 - keep the conversation so run history can link to it
                 await db.rollback()
                 why = (str(exc) or type(exc).__name__)[:800]
@@ -244,6 +248,10 @@ def make_decider(user_id):
 
     async def typed(feature, evidence, options, messages):
         from app.decisions import workflow_decision
+        if feature=="route":
+            from app.costs import routing_cost
+            with routing_cost():
+                return await workflow_decision(user_id, feature, evidence, options, lambda: decide(messages))
         return await workflow_decision(user_id, feature, evidence, options, lambda: decide(messages))
 
     decide.typed = typed

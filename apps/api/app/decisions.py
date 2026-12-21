@@ -286,6 +286,14 @@ async def workflow_decision(uid, feature, evidence, options, fallback):
     if feature == "route":
         if not 2 <= len(options) <= 20:
             return await fallback()
+        from app import optimization
+        if await optimization.enabled(uid):
+            picked=optimization.local_route(evidence,options)
+            if picked:
+                costs.mark(path="local route")
+                return {"step":picked,"reason":"Matched a single routing rule."}
+            if len(str(evidence))>6000:
+                return await fallback()
         labels = {
             f"step{i}": REDACT.sub("[redacted]", str(opt["name"]) + " " + str(opt["role"]) + " " + str(opt["does"]))[
                 :450

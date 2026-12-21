@@ -170,10 +170,10 @@ async def accept_webhook(
         "If the condition does not match, explain briefly that the event was skipped and take no action.\n"
         f"<webhook_payload>{event_text}</webhook_payload>"
     )
-    return await queue_event(db, row, event_id, event_name or row.trigger, prompt, agent=agent)
+    return await queue_event(db, row, event_id, event_name or row.trigger, prompt, agent=agent, records=[payload])
 
 
-async def queue_event(db: AsyncSession, row: Automation, event_id: str, event_name: str, prompt: str, *, agent=None) -> dict:
+async def queue_event(db: AsyncSession, row: Automation, event_id: str, event_name: str, prompt: str, *, agent=None, records=None) -> dict:
     """Queue one job for an event. Each event runs once per automation, however many times it's delivered."""
     automation_id = row.id  # a rollback below expires the row
     from app.workflows import runner as workflow_runner
@@ -209,6 +209,11 @@ async def queue_event(db: AsyncSession, row: Automation, event_id: str, event_na
         AgentJob.user_id == row.user_id, AgentJob.kind == "event", AgentJob.status == "done",
         AgentJob.meta["automation_id"].astext == str(row.id),
     ).order_by(AgentJob.created_at.desc()).limit(1))
+    if records:
+        from app.optimization import field_verdict
+        verdict=field_verdict(row.condition,records)
+        if verdict:
+            job.meta["field_verdict"]=verdict
     job.meta["automation_id"] = row.id
     job.meta["event_id"] = event_id
     job.meta["requires_approval"] = bool(row.requires_approval)

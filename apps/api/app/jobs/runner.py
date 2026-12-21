@@ -436,15 +436,18 @@ async def _triage_event(db, job: AgentJob, user, agent) -> str | None:
             f"Condition: {row.condition or 'No additional condition.'}\nAction: {row.action}"
         )
     from app import decisions, optimization
-    evaluation,skip=await optimization.event(user.id,agent.id,row,job.prompt,context)
+    evaluation,skip=await optimization.event(user.id,agent.id,row,job.prompt,context,(job.meta or {}).get("field_verdict"))
     if skip:
-        t=inbound.Triage(inbound.IGNORE,reason="High-confidence mismatch with your condition.",by="decisions")
+        if evaluation.get("local"):
+            t=inbound.Triage(inbound.IGNORE,reason="The record field did not match your condition.",by="rule")
+        else:
+            t=inbound.Triage(inbound.IGNORE,reason="High-confidence mismatch with your condition.",by="decisions")
     else:
         t=await inbound.triage(job.prompt or "", source=inbound.EVENT, context=context, db=db, user=user, agent=agent)
-        if evaluation:
+        if evaluation.get("answers"):
             await decisions.compare(user.id,evaluation,"relevant",t.kind!=inbound.IGNORE)
     meta=dict(job.meta or {})
-    if evaluation:
+    if evaluation.get("answers"):
         meta["decision_shadow"] = evaluation["answers"]
     meta["triage"] = t.as_meta()
     db.add(service.event(job, "step", inbound.summary_line(t), {"step": "triage", "triage": meta["triage"]}))

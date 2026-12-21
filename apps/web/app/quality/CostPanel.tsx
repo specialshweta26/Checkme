@@ -4,7 +4,7 @@ import {useEffect,useState} from "react";
 import styles from "./costs.module.css";
 
 type Row = {feature:string; runs:number; calls:number; llm:number; decisions:number; e2b:number; tokens:number; seconds:number; requests:number; model_tokens:number; missing:number; optimized:number; matched:number; baseline:number; compared:number; paths:Record<string,number>};
-type Run = {id:string;at:string;feature:string;mode:string;path:string;models:Record<string,number[]>;llm:number;decisions:number;e2b:number;seconds:number;tokens:number;missing:boolean;failed:boolean};
+type Run = {route_llm?:number|null;route_decisions?:number|null;compact_draft?:boolean;id:string;at:string;feature:string;mode:string;path:string;models:Record<string,number[]>;llm:number;decisions:number;e2b:number;seconds:number;tokens:number;missing:boolean;failed:boolean};
 type Report = {rows:Row[];recent:Run[];capped:boolean};
 const labels:Record<string,string>={scheduled:"Scheduled jobs", event:"Events & watches", inbox:"Inbox", workflow:"Workflows"};
 const dollars=(v:number)=>v===0?"$0":(v<0?"−":"")+"$"+Math.abs(v).toFixed(7).replace(/0+$/,"").replace(/\.$/,"");
@@ -47,6 +47,7 @@ export function CostPanel({days}:{days:number}){
    <details><summary>Recent executions · {data.recent.length}</summary>
    {data.recent.map(r=><div className={styles.entry} key={r.id}>
      <b>{labels[r.feature]} · {r.path}</b> · {r.mode} · {new Date(r.at).toLocaleString()} · {dollars(total(r))}{r.missing?" (partial)":""}{r.failed?" · failed":""}
+     {r.route_llm!=null && r.route_decisions!=null && <small>Routing included above · LLM {dollars(r.route_llm)} · Decisions {dollars(r.route_decisions)}{r.compact_draft?" · Drafted without tools":""}</small>}
      <small>{Object.entries(r.models).map(([m,[i,o,c]])=>m+" · "+i+" in / "+o+" out / "+c+" cached").join(" · ")||"No LLM tokens recorded"} · Models {dollars(r.llm)} · Decisions {r.tokens} tokens ({dollars(r.decisions)}) · E2B {r.seconds.toFixed(2)} s ({dollars(r.e2b)})</small>
    </div>)}</details>
    </>}

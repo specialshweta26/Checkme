@@ -26,3 +26,11 @@ Scheduled shortcuts accept exact, bounded integer arithmetic instructions such a
 LLM estimates use per-call input, cached input and output at configured MODEL_PRICES, with standard short-context defaults for gpt-6-luna and gpt-5.4-nano. Decisions is priced separately from generation. E2B measures elapsed execution time from a confirmed sandbox handle to the end of the attempt. The default desktop price is $0.000148/s for eight vCPUs and eight GiB. Set E2B_USD_PER_SECOND for custom templates. Unknown rates show partial results. Shared idle time, sandbox startup before a handle is returned, fees, provider discounts and unreported tokens are outside this attribution. These are usage estimates, not provider invoices.
 
 Net savings uses the mean earlier standard LLM and attributed E2B cost for matching work in the same account and reporting window, less optimized LLM, Decisions and E2B costs. Comparison-only Decisions charges are excluded from the reference. Scheduled work is grouped by routine, instruction and trigger route. Event work is grouped by automation and agent, inbox work by connector and triage tier, and workflows by ID and definition. Different inputs can cost different amounts. Missing matches do not generate savings. Compare real outcomes before widening rollout.
+
+### Local event filters and workflow routing
+
+Optimize checks simple field conditions such as `Only when status is urgent` against the original record. A definite mismatch skips processing. Matching events continue through normal execution safeguards. Missing fields, mixed results and changed conditions fall back to normal evaluation.
+
+For structured workflows, use `Route by field issue.team` to match a JSON value to one unique branch name, ignoring case. The support template can also route clear single-topic requests locally. Ambiguous requests retain model routing. Eligible draft-only support steps use a short tool-free generation with normal execution as fallback.
+
+The recent costs view includes routing charges in each workflow total. Adding the routing line to the total would count those charges twice. Compare only keeps the original execution path.
