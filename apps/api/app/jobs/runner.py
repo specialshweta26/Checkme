@@ -85,6 +85,16 @@ def client_args(meta: dict) -> dict:
     return {"client_kind": "desktop"} if (meta or {}).get("client") == "desktop" else {}
 
 
+async def _on_its_computer(server_token, run):
+    """Run the agent, then leave the job's server placement however the run ends."""
+    from app.connectors import server_box
+
+    try:
+        return await run
+    finally:
+        server_box.end_job(server_token)
+
+
 def job_query(job: AgentJob) -> str:
     query = service.next_query(job)
     if (job.meta or {}).get("history"):
@@ -223,8 +233,13 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
 
         tracer = job_trace.Tracer(job, session_factory, agent.name)
         trace_token = job_trace.CURRENT.set(tracer)
+        from app.connectors import server_box
+
+        # Unattended jobs use the user's own server as their computer when one is set (docs/SERVER_RUNNER.md).
+        server_token = server_box.begin_job(job.kind, str(meta.get("client") or ""))
+        server_place = server_box.place() if server_token is not None else None
         try:
-            result = await agent_impl(
+            result = await _on_its_computer(server_token, agent_impl(
                 db,
                 user,
                 job.session_id,
@@ -240,7 +255,7 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
                 **({"untrusted_input": True} if job.kind == "event" else {}),
                 # Started from the desktop app: files, shell and browser stay on that computer, never the cloud one.
                 **client_args(meta),
-            )
+            ))
         except asyncio.CancelledError:
             job_trace.CURRENT.reset(trace_token)
             await tracer.flush()
@@ -276,6 +291,9 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
             await _notify_channel(db, job)
             return job.status
         job_trace.CURRENT.reset(trace_token)
+        where = server_box.describe(server_place)
+        if where:
+            db.add(service.event(job, "step", where, {"computer": server_box.summary(server_place)}))
         if isinstance(result, dict):
             tracer.reply(str(result.get("text") or ""))
         await tracer.flush()

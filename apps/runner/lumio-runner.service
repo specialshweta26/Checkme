@@ -1,0 +1,19 @@
+[Unit]
+Description=Lumio server runner (computers for scheduled jobs)
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+User=lumio-runner
+Group=docker
+EnvironmentFile=/etc/lumio-runner.env
+ExecStart=/usr/bin/python3 /opt/lumio-runner/runner.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
