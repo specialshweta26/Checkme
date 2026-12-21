@@ -1,10 +1,12 @@
 """Delivering a finished run's result (docs/AGENT_BUILDER.md phase 5).
 
-options["deliver"] = {"on": always | success | failure, "email": bool, "channel": bool, "slack": {enc, hint},
-                      "webhook": {url, secret_enc}}
+options["deliver"] = {"on": always | success | failure, "email": bool, "channel": bool, "channels": [ids],
+                      "slack": {enc, hint}, "teams": {enc, hint}, "webhook": {url, secret_enc}}
 
 - channel: to the user's default messaging channel (WhatsApp, Telegram, ...; docs/CHANNELS.md).
 
+- channels: to the user's own linked account on each named channel (slack, teams, telegram, whatsapp, ...).
+- teams: a Microsoft Teams incoming webhook or Workflows webhook (stored encrypted), as an adaptive card.
 - email: to the user's own sign-in address only, through the mail Lumio itself sends (app/auth/mailer.py).
 - slack: a Slack incoming-webhook URL (stored encrypted), as one message.
 - webhook: a signed JSON POST to an https URL that resolves to a public address: header
@@ -97,6 +99,8 @@ async def deliver(deliver_opts: dict, user: Any, wf: dict, run: dict, *, transpo
             out.append({"to": "email", "ok": bool(ok), "detail": "Sent to your email." if ok else "The email couldn't be sent.", "at": now})
     if deliver_opts.get("channel"):
         out.append(await _to_channel(user, wf, run, word, data["url"], now))
+    for channel in deliver_opts.get("channels") or []:
+        out.append(await _to_channel(user, wf, run, word, data["url"], now, channel))
     slack = deliver_opts.get("slack") or {}
     if slack.get("enc"):
         url = decrypt(slack["enc"]) or ""
@@ -106,6 +110,14 @@ async def deliver(deliver_opts: dict, user: Any, wf: dict, run: dict, *, transpo
         except Exception as exc:  # noqa: BLE001
             ok, detail = False, type(exc).__name__
         out.append({"to": "slack", "ok": ok, "detail": detail, "at": now})
+    teams = deliver_opts.get("teams") or {}
+    if teams.get("enc"):
+        url = decrypt(teams["enc"]) or ""
+        try:
+            ok, detail = await _post(url, json.dumps(teams_card(wf["name"], word, run, data["url"])).encode(), {}, transport)
+        except Exception as exc:  # noqa: BLE001
+            ok, detail = False, type(exc).__name__
+        out.append({"to": "teams", "ok": ok, "detail": detail, "at": now})
     hook = deliver_opts.get("webhook") or {}
     if hook.get("url"):
         from app.connectors.urlsafety import UnsafeUrl, validate_public_url
@@ -133,12 +145,29 @@ CHANNEL_DETAIL = {
 }
 
 
-async def _to_channel(user: Any, wf: dict, run: dict, word: str, url: str, now: str) -> dict:
+def teams_card(name: str, word: str, run: dict, url: str) -> dict:
+    """The message a Teams webhook takes: one adaptive card."""
+    body = [{"type": "TextBlock", "text": f"{name} {word}", "weight": "Bolder", "size": "Medium", "wrap": True},
+            {"type": "TextBlock", "text": (run.get("output") or run.get("error") or "Done.")[:6000], "wrap": True}]  # fmt: skip
+    return {
+        "type": "message",
+        "attachments": [{
+            "contentType": "application/vnd.microsoft.card.adaptive",
+            "content": {"$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "type": "AdaptiveCard", "version": "1.4",
+                        "body": body, "actions": [{"type": "Action.OpenUrl", "title": "Open the run", "url": url}]},
+        }],
+    }  # fmt: skip
+
+
+async def _to_channel(user: Any, wf: dict, run: dict, word: str, url: str, now: str, channel: str = "") -> dict:
     from app.channels.service import notify_user
     from app.db import SessionLocal
 
     text = f"**{wf['name']}** {word}.\n" + ((run.get("output") or run.get("error") or "")[:2800]) + f"\n\n{url}"
     async with SessionLocal() as db:
-        result = await notify_user(db, user.id, text)
+        result = await notify_user(db, user.id, text, channel=channel)
         await db.commit()
-    return {"to": "channel", "ok": result in {"sent", "queued"}, "detail": CHANNEL_DETAIL.get(result, result), "at": now}
+    detail = CHANNEL_DETAIL.get(result, result)
+    if channel:
+        detail = {"sent": "Sent.", "unlinked": "This channel isn't linked to your account (Connectors → Messaging channels)."}.get(result, detail)
+    return {"to": channel or "channel", "ok": result in {"sent", "queued"}, "detail": detail, "at": now}

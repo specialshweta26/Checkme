@@ -3695,14 +3695,20 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         """Propose a new workflow: it is saved as a draft that is off and can't run, and the user turns it on with Save &
         enable on the proposal card (never say it's on before that). Start from a template key, or give
         everything. mode: single | sequential | parallel | router | supervisor. steps: [{name, instruction, role?, agent?
-        (an agent's name; empty = Chief), condition?, output_schema?, for_each?, retry?}], at most 8. A step can instead be
+        (an agent's name; empty = Chief), tools? (connector or API names it is limited to), knowledge? (knowledge base
+        names: documents and their knowledge graph), hand_over? (agent names it may pass part of the work to), model?
+        ("fast" for a cheaper model on simple steps), condition?, output_schema?, for_each?, retry?}], at most 8. Leave the
+        optional ones out unless the user asked or they clearly help. A step can instead be
         a non-agent block: {name, type: code|transform|dedup|sub_workflow|merge, config} (code: {code: python over input,
         prev, steps}; transform: {from, pick?, rename?, template?}; dedup: {from, path?, key?}; sub_workflow:
         {workflow_id, from}; merge: {how: concat|object|zip, from: [step ids]}). merge: the lead
         step for parallel (merge), router (how to choose) or supervisor (goal). trigger: {type: manual} | {type: schedule,
         schedule: {kind: daily|weekdays|weekly|interval, at: "HH:MM", weekday: 0-6, every_minutes}} | {type: webhook} |
         {type: mail, sender} | {type: meeting, minutes} | {type: page, url, every_minutes, phrase?}. options: {memory,
-        approve_before_run, budget: {runs_per_day, turns_per_run}}. Ask the user only for what you can't infer."""
+        approve_before_run, budget: {runs_per_day, turns_per_run}, deliver: {on: always|success|failure, email: true,
+        channels: ["slack", "teams", ...]}} (deliver sends the result to the user's own email or linked channels). The card
+        shows the diagram and Open canvas, where the user can edit it; give the link when they ask for the canvas. Ask
+        the user only for what you can't infer."""
         ctx.used_tools.append("workflow_create")
         return dumps(await wf_tools.request_create(ctx, template, name, mode, steps, merge, trigger, options, description))
 
@@ -4095,7 +4101,8 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
                     coroutine=delegate_tool, name="delegate", description=delegate_tool.__doc__, args_schema=DelegateInput
                 )
             )
-    if ctx.group is not None and ctx.teammate_depth == 0 and ctx.teammates:
+    # In a group thread, or in a workflow step that names agents it may hand work to (docs/AGENT_BUILDER.md "Agent plug-ins").
+    if ctx.teammate_depth == 0 and ctx.teammates:
         tools.append(
             StructuredTool.from_function(
                 coroutine=ask_teammate,
@@ -4104,6 +4111,7 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
                 args_schema=AskTeammateInput,
             )
         )
+    if ctx.group is not None and ctx.teammate_depth == 0 and ctx.teammates:
         tools.append(
             StructuredTool.from_function(
                 coroutine=work_together,
@@ -4348,7 +4356,7 @@ def system_prompt(
         "use list_agents_and_groups, create_agent, update_agent, create_agent_group, add_group_members, remove_group_members, rename_agent_group. "
         "Workflows (one agent or a team running repetitive work on a trigger) are built in too: use workflow_templates, "
         "workflow_list, workflow_create, workflow_update, workflow_run and workflow_runs, never a connector or schedule_task, "
-        "when the user asks to create, change, run or check a workflow, pipeline or multi-step automation. Prefer a template "
+        "when the user asks to create, draw, change, run or check a workflow, workflow diagram, pipeline or multi-step automation, or to open the workflow canvas. Prefer a template "
         "that fits, adapt its steps to what the user said, and let the card do the confirming. "
         "When the user trains or customizes an agent by chat, use update_agent to revise its instructions or role; when they say 'remember this', "
         "use remember_for_me so the fact is saved to your own private memory. "
@@ -4867,12 +4875,18 @@ async def _ask_teammate(ctx: RunContext, agent_id: str, prompt: str) -> dict:
     from_name = getattr(ctx.agent, "name", None) or "a teammate"
     group_name = getattr(ctx.group, "name", None) or "group"
     nested_query = (
-        f"You are posting in the group '{group_name}' as yourself. "
+        f"{from_name} is working on a step of an automated workflow and hands you part of it: {task}"
+        if getattr(ctx, "group", None) is None
+        else f"You are posting in the group '{group_name}' as yourself. "
         f"The user said: {clip(ctx.query, 500)}\n"
         f"{from_name} asked you: {task}"
     )
     peer_key = f"peer:{ctx.task_state['id']}:{member.id}" if ctx.task_state else None
     handed = await _hand_over_state(ctx, member.id, member.name, peer_key) if peer_key else None
+    from app.workflows import scope as step_scope
+
+    # A workflow step's narrower tools are its own agent's: the teammate it hands work to runs with its own.
+    scope_token = step_scope.STEP_SCOPE.set(None)
     try:
         nested = await run_deep_agent(
             ctx.db,
@@ -4903,6 +4917,8 @@ async def _ask_teammate(ctx: RunContext, agent_id: str, prompt: str) -> dict:
         report = outcome.from_exception(exc)
         return {"from": member.name, "agent_id": str(member.id), "state": outcome.INCOMPLETE, "incomplete": report,
                 "reply": outcome.report_text(report)}  # fmt: skip
+    finally:
+        step_scope.STEP_SCOPE.reset(scope_token)
     from app.agent import outcome
 
     report = outcome.incomplete_of(nested)
@@ -5538,7 +5554,7 @@ async def _run_deep_agent(
         try:
             from app.org_knowledge.service import for_user as _knowledge_for
 
-            ctx.org_knowledge = await _knowledge_for(db, user)
+            ctx.org_knowledge = step_scope.filter_knowledge(await _knowledge_for(db, user))
         except Exception:  # noqa: BLE001 - a turn without organisation knowledge still works
             log.info("knowledge bases not loaded", exc_info=True)
             await db.rollback()

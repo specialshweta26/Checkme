@@ -39,6 +39,12 @@ class FromTemplateIn(BaseModel):
     name: str | None = Field(default=None, max_length=120)
 
 
+class DraftIn(BaseModel):
+    prompt: str = Field(min_length=1, max_length=4000)
+    # The workflow open in the canvas, with its unsaved edits: the answer is then a changed version, not saved.
+    current: WorkflowIn | None = None
+
+
 class RunIn(BaseModel):
     input: str = Field(default="", max_length=20000)
 
@@ -91,6 +97,40 @@ async def create_from_template(body: FromTemplateIn, user: User = Depends(curren
     except service.WorkflowError as exc:
         raise _bad(exc) from exc
     return _with_secret(service.serialize(row), secret)
+
+
+@router.get("/plugins")
+async def step_plugins(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """What this user's agent steps can plug in: agents, tools, databases, APIs, knowledge, channels and model keys."""
+    from app.model_keys import service as model_keys
+    from app.workflows import plugins
+
+    models = await model_keys.overview(db, user)
+    return {
+        **await plugins.catalog(db, user),
+        "models": [{k: key.get(k) for k in ("id", "label", "hint", "provider", "models")}
+                   for key in models["keys"] if key.get("runs") and key.get("status") == "ok"],
+        "agent_models": {aid: (c.get("agent") or {}).get("model") or "" for aid, c in models["agents"].items()},
+        "default_model": (models["choices"].get("agent") or {}).get("model") or "",
+    }  # fmt: skip
+
+
+@router.post("/draft")
+async def draft_workflow(body: DraftIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """A workflow from a sentence. New ones are saved as a proposal (off until turned on); with ``current`` the changed
+    workflow is only returned, for the canvas to show before it is saved."""
+    from app.cache import rate_limited
+    from app.workflows import drafting
+
+    if await rate_limited(f"wf-draft:{user.id}", drafting.PER_HOUR, 3600):
+        raise HTTPException(429, "That's a lot of drafts in an hour. Try again a little later.")
+    try:
+        if body.current is not None:
+            return await drafting.draft(db, user, body.prompt, body.current.model_dump())
+        row, summary, needs = await drafting.create(db, user, body.prompt)
+    except (drafting.DraftError, service.WorkflowError) as exc:
+        raise _bad(exc) from exc
+    return {"workflow": service.serialize(row), "summary": summary, "needs": needs}
 
 
 @router.get("/stats")
@@ -180,6 +220,17 @@ async def delete_workflow(wf_id: str, user: User = Depends(current_user), db: As
         raise _bad(exc) from exc
     await service.delete_workflow(db, row)
     return {"ok": True}
+
+
+@router.post("/{wf_id}/enable")
+async def enable_workflow(wf_id: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Turn on a proposal from the canvas: the same as Save & enable on its card in chat, by the signed-in user."""
+    try:
+        row = await service.get_owned(db, user, wf_id)
+        row, secret = await service.enable_proposal(db, user, row)
+    except (LookupError, service.WorkflowError) as exc:
+        raise _bad(exc) from exc
+    return _with_secret(service.serialize(row), secret)
 
 
 @router.get("/{wf_id}/export")

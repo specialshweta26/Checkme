@@ -8,6 +8,7 @@ import json
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
@@ -80,12 +81,56 @@ MAX_TURNS_PER_RUN = 200
 MAX_NOTES = 12
 
 
+MAX_HANDOFF = 4  # agents one step may hand part of its work to
+
+
+def clean_model(raw) -> dict | None:
+    """The model one step runs on: {"use": "fast"} (Lumio's small model) or {"key_id", "model"} (one of the user's own
+    keys). Empty means the agent's own. Ownership is checked in check_agents."""
+    if not raw:
+        return None
+    if isinstance(raw, str):
+        raw = {"use": raw}
+    if not isinstance(raw, dict):
+        raise WorkflowError("A step's model must be an object.")
+    if raw.get("use"):
+        if raw["use"] != "fast":
+            raise WorkflowError('A step\'s model is "fast" or a model on one of your keys.')
+        return {"use": "fast"}
+    if not raw.get("key_id"):
+        return None
+    try:
+        key = str(uuid.UUID(str(raw["key_id"])))
+    except (TypeError, ValueError) as exc:
+        raise WorkflowError("A step names a model key you don't have.") from exc
+    name = _text(raw.get("model"), 160)
+    if not name:
+        raise WorkflowError("Pick a model for the step, or use the agent's own.")
+    return {"key_id": key, "model": name}
+
+
+def clean_handoff(raw, agent_id: str | None) -> list[str]:
+    """Agents a step may hand part of its work to (docs/HANDOFFS.md)."""
+    if not raw:
+        return []
+    if not isinstance(raw, list):
+        raise WorkflowError("A step's handoff must be a list of agents.")
+    out = [a for a in dict.fromkeys(_agent_ref(v) for v in raw) if a and a != agent_id]
+    if len(out) > MAX_HANDOFF:
+        raise WorkflowError(f"A step can hand work to at most {MAX_HANDOFF} agents.")
+    return out
+
+
+SCOPE_KEYS = ("connectors", "skills", "apis", "knowledge")
+
+
 def clean_scope(raw) -> dict:
-    """A step's narrower tools: {"connectors": [...], "skills": [...], "apis": [...]}; a missing key means all."""
+    """A step's narrower tools: {"connectors": [...], "skills": [...], "apis": [...], "knowledge": [...]}; a missing key
+    means all."""
     if not isinstance(raw, dict):
         return {}
     out = {}
-    for key in ("connectors", "skills", "apis"):
+    for key in SCOPE_KEYS:
         value = raw.get(key)
         if value is None:
             continue
@@ -158,8 +203,21 @@ def clean_budget(raw) -> dict:
     return out
 
 
+TEAMS_HOSTS = (".webhook.office.com", ".logic.azure.com", ".api.powerplatform.com")
+
+
+def _teams_url(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+        return (parts.scheme == "https" and len(url) <= 1000 and parts.port in (None, 443) and not parts.username
+                and (parts.hostname or "").endswith(TEAMS_HOSTS))  # fmt: skip
+    except ValueError:
+        return False
+
+
 def clean_deliver(raw, current: dict) -> dict:
-    """{"on": always|success|failure, "email": bool, "slack_url": str|"" , "webhook_url": str|""}. A URL left out keeps
+    """{"on": always|success|failure, "email": bool, "channel": bool, "channels": [channel ids], "slack_url": str|"",
+    "teams_url": str|"", "webhook_url": str|""}. A URL left out keeps
     the saved one; an empty string removes it."""
     from app.security import encrypt
 
@@ -177,6 +235,26 @@ def clean_deliver(raw, current: dict) -> dict:
         out["email"] = bool(raw["email"])
     if "channel" in raw:
         out["channel"] = bool(raw["channel"])
+    if "channels" in raw:
+        from app.channels import registry
+
+        if not isinstance(raw["channels"] or [], list):
+            raise WorkflowError("deliver.channels must be a list.")
+        picked = list(dict.fromkeys(str(c).strip().lower() for c in raw["channels"] or [] if str(c).strip()))
+        unknown = [c for c in picked if c not in registry.ids()]
+        if unknown:
+            raise WorkflowError(f"Unknown channel {unknown[0]}. Use: {', '.join(registry.ids())}.")
+        out["channels"] = picked
+        if not picked:
+            out.pop("channels")
+    if "teams_url" in raw:
+        url = str(raw.get("teams_url") or "").strip()
+        if not url:
+            out.pop("teams", None)
+        else:
+            if not _teams_url(url):
+                raise WorkflowError("A Teams delivery needs the address of a Teams incoming webhook or its Workflows webhook (https://…webhook.office.com or …logic.azure.com).")
+            out["teams"] = {"enc": encrypt(url), "hint": urlsplit(url).hostname or "Teams"}
     if "slack_url" in raw:
         url = str(raw.get("slack_url") or "").strip()
         if not url:
@@ -206,7 +284,9 @@ def public_options(options: dict | None) -> dict:
             "on": d.get("on") or "always",
             "email": bool(d.get("email")),
             "channel": bool(d.get("channel")),
+            "channels": list(d.get("channels") or []),
             "slack": (d.get("slack") or {}).get("hint") or "",
+            "teams": (d.get("teams") or {}).get("hint") or "",
             "webhook_url": (d.get("webhook") or {}).get("url") or "",
         }
     opts.pop("automation_id", None)
@@ -404,6 +484,8 @@ def clean_step(raw: dict, index: int) -> dict:
             ("output_schema", clean_output_schema(raw.get("output_schema"))),
             ("for_each", clean_for_each(raw.get("for_each"))),
             ("retry", clean_retry(raw.get("retry"))),
+            ("model", clean_model(raw.get("model"))),
+            ("handoff", clean_handoff(raw.get("handoff"), _agent_ref(raw.get("agent_id")))),
         ) if v},
     }
 
@@ -596,6 +678,8 @@ def clean_workflow(body: dict, *, partial: bool = False, current: Workflow | Non
             "agent_id": None if mode == "router" else _agent_ref(m.get("agent_id")),
             "role": _text(m.get("role"), 1000),
             "instruction": _text(m.get("instruction"), 6000) or instruction,
+            **({"scope": clean_scope(m.get("scope"))} if mode != "router" and clean_scope(m.get("scope")) else {}),
+            **({"model": clean_model(m.get("model"))} if mode != "router" and clean_model(m.get("model")) else {}),
         }
     if not partial or "trigger" in body:
         out["trigger"] = clean_trigger(body.get("trigger"))
@@ -612,6 +696,8 @@ def _agent_ids(wf: dict) -> set[str]:
     ids = {s.get("agent_id") for s in wf.get("steps") or [] if s.get("agent_id")}
     if (wf.get("merge") or {}).get("agent_id"):
         ids.add(wf["merge"]["agent_id"])
+    for s in wf.get("steps") or []:
+        ids.update(s.get("handoff") or [])
     return ids
 
 
@@ -632,6 +718,14 @@ async def check_subworkflows(db: AsyncSession, user: User, steps: list, self_id=
 
 async def check_agents(db: AsyncSession, user: User, wf: dict) -> None:
     await check_subworkflows(db, user, wf.get("steps") or [], wf.get("_self"))
+    for step in [*(wf.get("steps") or []), wf.get("merge") or {}]:
+        if step.get("model"):
+            from app.model_keys import service as model_keys
+
+            try:
+                await model_keys.check_step_model(db, user, step["model"])
+            except model_keys.ModelKeyError as exc:
+                raise WorkflowError(f'"{step.get("name") or "Step"}": {exc}') from exc
     ids = _agent_ids(wf)
     if not ids:
         return
@@ -804,7 +898,7 @@ async def enable_proposal(db: AsyncSession, user: User, row: Workflow) -> tuple[
 
 async def update(db: AsyncSession, user: User, row: Workflow, body: dict) -> tuple[Workflow, str | None]:
     if is_proposed(row) and body.get("enabled"):
-        raise WorkflowError("This workflow is a proposal. Turn it on with Save & enable on its card in chat.")
+        raise WorkflowError("This workflow is a proposal. Turn it on with Save & enable, in the canvas or on its card in chat.")
     data = clean_workflow(body, partial=True, current=row)
     await check_agents(db, user, {"steps": data.get("steps") or [], "merge": data.get("merge") or {}, "_self": row.id})
     was_webhook = (row.trigger or {}).get("type") == "webhook"

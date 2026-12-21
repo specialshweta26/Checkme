@@ -73,6 +73,9 @@ CHOICES: ContextVar[dict | None] = ContextVar("model_choices", default=None)
 # Every choice the user made ({scope: {purpose: ModelSpec}}, scope "user" or an agent id), loaded once by the outermost
 # run, so a teammate's nested run picks its own agent's model without asking the database again.
 ALL_CHOICES: ContextVar[dict | None] = ContextVar("all_model_choices", default=None)
+# The model a workflow step picked for its own agent: (agent id, ModelSpec). Only that agent's run uses it; an agent the
+# step hands work to keeps its own model.
+STEP_MODEL: ContextVar[tuple | None] = ContextVar("workflow_step_model", default=None)
 
 
 def _chosen(ctx: Any, purpose: str) -> ModelSpec | None:
@@ -118,7 +121,11 @@ async def enter(db: Any, user: Any, agent: Any = None) -> list:
             except Exception as exc:  # noqa: BLE001
                 logging.getLogger(__name__).warning("model choices not loaded: %s", type(exc).__name__)
         tokens.append((ALL_CHOICES, ALL_CHOICES.set(every)))
-    tokens.append((CHOICES, CHOICES.set(for_agent(every, getattr(agent, "id", None)))))
+    chosen = for_agent(every, getattr(agent, "id", None))
+    step = STEP_MODEL.get()
+    if step and agent is not None and str(step[0]) == str(getattr(agent, "id", "")):
+        chosen = {**chosen, "agent": step[1]}
+    tokens.append((CHOICES, CHOICES.set(chosen)))
     return tokens
 
 

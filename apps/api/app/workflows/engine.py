@@ -273,8 +273,10 @@ def build_prompt(
     earlier: list[tuple[str, str]],
     notes: list | None = None,
     item: tuple[str, Any] | None = None,
+    for_people: bool = True,
 ) -> str:
-    """The message one step's agent gets. Input, earlier outputs and the workflow's notes are wrapped as data."""
+    """The message one step's agent gets. Input, earlier outputs and the workflow's notes are wrapped as data.
+    ``for_people`` is off when a later step reads the output as data (a loop, a block or a field condition)."""
     lines = [
         f'This is an automated run of the workflow "{workflow_name}", {position} ("{step.get("name") or "Step"}").',
         "Complete the work now with your own tools and memory. Don't create schedules or ask follow-up questions; "
@@ -303,7 +305,21 @@ def build_prompt(
         lines.append("Reply with JSON only (no prose, no code fence) that matches this JSON Schema:\n" + json.dumps(schema, ensure_ascii=False))
     else:
         lines.append("Reply with the finished result of your task only.")
+        if for_people:
+            lines.append(
+                "Unless the task asks for another format, write it for a person to read at a glance: the result in one "
+                "sentence first, then short bullets or a table. No raw JSON, tags or bare file addresses; name a file "
+                "and link it as [name](address)."
+            )
     return "\n\n".join(lines)
+
+
+def read_as_data(steps: list[dict], i: int) -> bool:
+    """Does a later step of a sequential workflow take step ``i``'s output apart, rather than hand it to an agent?"""
+    later = steps[i + 1 :]
+    if any((s.get("type") or "agent") != "agent" for s in later):
+        return True
+    return bool(later) and bool(later[0].get("for_each") or (later[0].get("condition") or {}).get("type") == "field")
 
 
 def _record(rid: str, name: str, agent_id, kind: str) -> dict:
@@ -518,7 +534,7 @@ async def execute(
             if subs[i]["status"] in ("succeeded", "needs_approval"):
                 return True
             async with sem:
-                p = build_prompt(name, spec, f"{where}, item {i + 1} of {len(items)}", run_input, earlier, notes, (f"item {i + 1}", item))
+                p = build_prompt(name, spec, f"{where}, item {i + 1} of {len(items)}", run_input, earlier, notes, (f"item {i + 1}", item), for_people=False)
                 return await one(i, spec, subs[i], p, untrusted)
 
         results = await asyncio.gather(*(do(i, it) for i, it in enumerate(items)))
@@ -578,7 +594,8 @@ async def execute(
         earlier = [(prev["name"], passed_on(prev))] if prev else []
         if spec.get("for_each"):
             return await loop(spec, rec, prev, where, earlier, untrusted)
-        return await one(i, spec, rec, build_prompt(name, spec, where, run_input, earlier, notes), untrusted)
+        return await one(i, spec, rec, build_prompt(name, spec, where, run_input, earlier, notes,
+                                                    for_people=not (mode == "sequential" and read_as_data(steps, i))), untrusted)
 
     async def gate(spec: dict, rec: dict, prev: dict | None) -> bool:
         """Check a step's condition. False marks it skipped, with the reason."""

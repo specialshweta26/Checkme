@@ -3,6 +3,8 @@
 // The card under a chat reply that proposes a workflow (apps/api/app/workflows/chat_tools.py). The workflow is saved
 // as a draft that is off; Save & enable is the only way to turn it on (it approves the card's token).
 
+import { WorkflowDiagram } from "./WorkflowDiagram";
+
 export type WorkflowProposal = {
   kind: "workflow_proposal";
   id: string;
@@ -11,7 +13,7 @@ export type WorkflowProposal = {
   mode: string;
   trigger: string;
   lead?: { name: string; does: string } | null;
-  steps: { name: string; who: string; does: string; extras?: string[] }[];
+  steps: { name: string; type?: string; who: string; does: string; extras?: string[] }[];
   link: string;
 };
 
@@ -58,6 +60,9 @@ export function WorkflowProposalCard({
         <span aria-hidden>·</span>
         <span>{MODE_WORDS[proposal.mode] || proposal.mode}</span>
       </p>
+      <WorkflowDiagram mode={proposal.mode} trigger={proposal.trigger} steps={proposal.steps} lead={proposal.lead} />
+      <details className="wf-proposal-more">
+        <summary>What each step does</summary>
       {proposal.lead && proposal.mode !== "parallel" ? (
         <p className="wf-proposal-lead">
           <strong>{proposal.lead.name}:</strong> {proposal.lead.does}
@@ -80,13 +85,14 @@ export function WorkflowProposalCard({
           <strong>Then {proposal.lead.name}:</strong> {proposal.lead.does}
         </p>
       ) : null}
+      </details>
       <p className="faint wf-proposal-note">Saved as a draft that is off. Nothing runs until you save and enable it.</p>
       <div className="wf-proposal-actions">
         <button className="btn small" type="button" disabled={busy} onClick={onSave}>
           Save &amp; enable
         </button>
         <a className="btn small secondary" href={href}>
-          Open draft
+          Open canvas
         </a>
         <button className="btn small secondary" type="button" disabled={busy} onClick={onDismiss}>
           Not now

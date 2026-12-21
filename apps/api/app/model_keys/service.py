@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any
 
@@ -263,3 +264,48 @@ async def load_all_choices(db: AsyncSession, user_id) -> dict[str, dict[str, llm
 async def load_choices(db: AsyncSession, user_id, agent_id=None) -> dict[str, llm_gateway.ModelSpec]:
     """The choices one agent (or the user's default, with no agent) runs with."""
     return llm_gateway.for_agent(await load_all_choices(db, user_id), agent_id)
+
+
+FAST = "fast"  # a step on Lumio's small model: cheaper and quicker, for simple steps
+
+
+async def check_step_model(db: AsyncSession, user, choice: dict) -> None:
+    """Raise ModelKeyError unless a workflow step may use ``choice`` ({"use": "fast"} or {"key_id", "model"})."""
+    if choice.get("use") == FAST:
+        return
+    row = await _key(db, user.id, str(choice.get("key_id") or ""))
+    p = providers.PROVIDERS.get(row.provider)
+    name = str(choice.get("model") or "").strip()
+    if not (p and p.runs):
+        raise ModelKeyError(f"Lumio can't run agents on {p.name if p else row.provider} yet.")
+    if not name:
+        raise ModelKeyError("Pick a model for the step.")
+    if row.models and name not in row.models:
+        raise ModelKeyError(f"This key can't use {name}. Pick one from its list, or check the key again.")
+    from app.model_keys import capabilities
+
+    if capabilities.lookup(row.provider, name).tools is False:
+        raise ModelKeyError(f"{name} can't call tools, which steps need. Pick another model.")
+
+
+async def step_spec(db: AsyncSession, user_id, choice: dict | None) -> llm_gateway.ModelSpec | None:
+    """The model a workflow step picked, or None to use its agent's (no choice, or the key is gone or unreadable)."""
+    if not choice:
+        return None
+    if choice.get("use") == FAST:
+        from app.model_keys import capabilities
+
+        chosen = (await load_all_choices(db, user_id)).get("user", {}).get("small")
+        if chosen is not None and capabilities.lookup(chosen.provider, chosen.model).tools is False:
+            chosen = None  # fine for background text, but a step needs tools
+        return replace(chosen or llm_gateway.resolve(None, "small"), purpose="agent")
+    try:
+        row = await _key(db, user_id, str(choice.get("key_id") or ""))
+    except ModelKeyError:
+        return None
+    p = providers.PROVIDERS.get(row.provider)
+    secret = decrypt(row.key_enc)
+    if not (p and p.runs) or not secret or not choice.get("model"):
+        return None
+    return llm_gateway.ModelSpec(provider=row.provider, model=str(choice["model"]), api_key=secret, purpose="agent",
+                                 base_url=row.base_url or p.base_url, source="agent")  # fmt: skip

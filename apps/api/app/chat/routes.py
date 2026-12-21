@@ -249,6 +249,8 @@ async def session_messages(session_id: uuid.UUID, user: User = Depends(current_u
     )
     if await _settle_dead_turns(user, rows):
         await db.commit()
+    from app.workflows import readable
+
     return {
         "session": {
             "id": str(sess.id),
@@ -259,6 +261,7 @@ async def session_messages(session_id: uuid.UUID, user: User = Depends(current_u
         # Every reply carries its turn id, so it can be rated (app/quality) even when it was saved without one in meta.
         "messages": [
             {"role": m.role, "content": m.content, "meta": {**{k: v for k, v in (m.meta or {}).items() if k != "timing"}, "request_id": (m.meta or {}).get("request_id") or m.request_id or None,
+                                                       **readable.message_meta(m.role, m.content or "", m.meta),
                                                        "at": m.created_at.isoformat() if m.created_at else None}}
             for m in rows
             if m.role in ("user", "assistant")

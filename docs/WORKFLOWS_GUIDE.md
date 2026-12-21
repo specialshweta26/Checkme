@@ -89,12 +89,22 @@ Under **Team**, pick a mode:
 The flow diagram under the modes shows the steps: **Input → Step 1 → Step 2 → …**, or for parallel,
 **Input → branches → Merge**. A router or supervisor workflow shows the lead first, then its steps.
 
-### Canvas or list
+### Start from a sentence
 
-Under **Team**, switch between **Canvas** and **List**. The canvas draws the trigger, each step and the result as a
-graph, with dashed lines for conditions and an arc for steps that run once per item. After a run, every box shows how
-its step did. Drag boxes to arrange them, then click **Save** to keep the layout; **Reset layout** puts them back.
-Click a box to edit that step.
+On **Profile → Workflows**, type what should happen (or tap an example) and press **Build workflow**. You can also ask
+any agent in chat, for example "make a workflow that checks stock every hour and messages me on Slack". Either way you
+get a draft that is off. Look it over, then press **Save & enable**.
+
+### The canvas
+
+The canvas draws your workflow from left to right: what starts it, each step, and where the result goes.
+
+- Click any box to change it. Click **+** on a line to add a step there.
+- The round icons under an agent are what it can use: its **model**, **memory**, **knowledge**, **databases**, **tools**
+  and the agents it can **hand over** to.
+- Click **Result** to send it by email, Slack, Teams, WhatsApp or another linked channel.
+- Type in **Describe a change** to have Lumio edit the workflow. **Undo change** puts it back.
+- Use **Full screen** for more room, or **List** for a plain list.
 
 ### 3. Add and edit the steps
 
