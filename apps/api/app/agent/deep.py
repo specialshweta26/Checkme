@@ -4627,6 +4627,10 @@ def build_agent(ctx: RunContext, prompt: str):
 
     _exclude_shell()
     tools = harness_tools(ctx)
+    from app import execution
+    request = getattr(ctx, "route_query", "") or getattr(ctx, "query", "")
+    if isinstance(request, str) and (hint := execution.guidance(execution.plan(request))):
+        prompt += "\n" + hint
     agent = getattr(ctx, "agent", None) if ctx is not None else None
     if agent is not None:
         # Tools the agent's own instructions rule out are taken away, not just asked about (agents/instruction_limits.py).
@@ -5307,7 +5311,7 @@ async def run_deep_agent(
         if not confirmations:
             integrity_task = asyncio.create_task(_integrity_block(query, history))
         early: dict | None = None
-        if job is None and workspace_agent is not None:
+        if (job is None or (getattr(job,"meta",None) or {}).get("planner_chat")) and workspace_agent is not None:
             early = await _budget_block(db, workspace_agent)
             if early is None and not teammate_depth and not confirmations and group is None:
                 early = await _role_block(db, user, workspace_agent, query, history)
@@ -5317,6 +5321,20 @@ async def run_deep_agent(
                 return refused
         if early is not None:
             return early
+        from app import execution
+        if not (confirmations or group or teammate_depth or images) and kind != "desktop":
+            if job is not None:
+                choice = execution.job_plan(job)
+            elif not untrusted_input:
+                choice = execution.plan(query.removeprefix(execution.MANUAL))
+            else:
+                choice = execution.AGENT
+            from app.agents.instruction_limits import limits
+            restricted = limits(str(getattr(workspace_agent, "instructions", "") or ""))["search"]
+            if choice.direct and not (restricted and (choice.sources or choice.code)):
+                direct = await execution.run_turn(choice, job)
+                if direct is not None:
+                    return direct
         async with turn_sessions():  # one MCP session per connector for the whole turn (docs/LLD.md)
             return await _run_deep_agent(
                 db,

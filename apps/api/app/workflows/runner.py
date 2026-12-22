@@ -389,9 +389,12 @@ async def execute_run(run_id, *, run_step=None, decide=None) -> None:
         from app.jobs import builtin
         scope = builtin.workflow.set((user_id, run_id) if trigger in ("schedule", *service.UNTRUSTED_TRIGGERS) else None)
         try:
-            from . import collection
-            if any(s.get("type") == "api" or collection.plan(s) for s in spec.get("steps", [])):
+            from app import execution
+            plans = [execution.plan(s.get("instruction"),step=s) for s in spec.get("steps", [])]
+            if any(p.sources or p.stages==("explicit","api") for p in plans):
                 costs.mark(path="Render API workflow")
+            elif any(p.direct for p in plans):
+                costs.mark(path="Render built-in workflow")
             result = await engine.execute(
                 spec,
                 run_input,

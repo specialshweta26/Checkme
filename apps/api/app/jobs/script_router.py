@@ -61,14 +61,17 @@ async def route(ctx, code, urls=None):
     ):
         return None
     allowed = collection.urls(getattr(ctx, "query", "") or "")
-    prepared = prepare(code, allowed)
-    if not prepared:
+    from app import execution
+    planned = execution.script(code, allowed, urls)
+    if planned.stages == ("blocked",):
+        return {"error": "Use up to eight public HTTPS URLs from the request"}
+    if not planned.direct:
         return None
-    code, sources = prepared
-    if urls:
-        if sources or len(urls) > 8 or any(u not in allowed for u in urls):
-            return {"error": "Use up to eight public HTTPS URLs from the request"}
-        sources = urls
+    return await execute_plan(ctx, planned)
+
+
+async def execute_plan(ctx, planned):
+    code, sources = planned.code, planned.sources
     values = []
     if sources:
         from app.agent.deep import note_untrusted

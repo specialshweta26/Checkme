@@ -447,6 +447,7 @@ async def execute(
     notes = list(workflow.get("notes") or [])
     name = workflow.get("name") or "Workflow"
     from . import collection
+    from app import execution
     recs = records if records is not None else new_records(workflow)
     lock = asyncio.Lock()
 
@@ -470,7 +471,13 @@ async def execute(
         for n in range(1, attempts + 1):
             rec["attempts"] = n
             try:
-                res = await run_step(spec, ask, untrusted=untrusted)
+                # Router-selected branches also use the same read-only planner.
+                choice = execution.plan(spec.get("instruction"), step=spec)
+                if choice.direct and mode=="router":
+                    rec["execution_plan"] = choice.label
+                    res = await execution.execute(choice, record=rec)
+                else:
+                    res = await run_step(spec, ask, untrusted=untrusted)
                 text = str(res.get("text") or "")
                 if res.get("incomplete"):
                     raise StepIncomplete(res["incomplete"], res)
@@ -579,7 +586,12 @@ async def execute(
         await changed()
         t0 = time.monotonic()
         try:
-            if spec.get("type") == "collect_json":
+            if spec.get("type") == "planned":
+                plan = spec["_plan"]
+                rec["backend"] = "public_api" if plan.sources else "builtin"
+                res = await execution.execute(plan, previous=prev, record=rec)
+                rec["used_tools"] = res["used_tools"]
+            elif spec.get("type") == "collect_json":
                 rec.update(backend="public_api", used_tools=["worker_http"], kind_detail="collect_json")
                 data = await collection.collect(spec["sources"], run_id, rec.get("data"))
                 rec["data"] = data
@@ -616,10 +628,16 @@ async def execute(
         return ok
 
     async def run_one(i: int, spec: dict, rec: dict, where: str, prev: dict | None, untrusted: bool) -> bool:
-        if sources := collection.plan(spec):
-            spec = dict(spec, type="collect_json", sources=sources) if spec.get("output_schema") else dict(spec,type="api",config={"url":sources[0]})
-        elif (spec.get("type") or "agent") == "agent" and collection.normalize_step(spec, prev):
+        plan = execution.plan(spec.get("instruction"), step=spec, previous=prev)
+        rec["execution_plan"] = plan.label
+        if plan.stages == ("collect",):
+            spec = dict(spec, type="collect_json", sources=plan.sources)
+        elif plan.stages == ("join",):
             spec = dict(spec, type="join_json")
+        elif plan.sources and plan.stages == ("explicit", "api"):
+            spec = dict(spec, type="api", config={"url":plan.sources[0]})
+        elif plan.direct:
+            spec = dict(spec, type="planned", _plan=plan)
         if (spec.get("type") or "agent") != "agent":
             ran = {r["id"]: r for r in recs[:i] if r["status"] == "succeeded"} if mode in ("single", "sequential") else {}
             return await block(spec, rec, prev, ran, [r["id"] for r in recs[:i]])

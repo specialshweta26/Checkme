@@ -214,6 +214,9 @@ async def queue_event(db: AsyncSession, row: Automation, event_id: str, event_na
         verdict=field_verdict(row.condition,records)
         if verdict:
             job.meta["field_verdict"]=verdict
+    # Bind planning to the saved action at delivery, separate from the untrusted payload.
+    job.meta["planner_action"] = row.action
+    job.meta["planner_condition"] = row.condition or ""
     job.meta["automation_id"] = row.id
     job.meta["event_id"] = event_id
     job.meta["requires_approval"] = bool(row.requires_approval)

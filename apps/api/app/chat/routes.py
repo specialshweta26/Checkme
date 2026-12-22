@@ -793,20 +793,30 @@ async def _maybe_start_job(db, user, sess, agent, group, confirms, text, agent_t
     if latest is not None and latest.status in {"waiting_input", "waiting_approval"}:
         # The job asked something and is waiting: this message is the answer, whatever kind of agent this is.
         return await _answer_waiting_job(db, user, sess, agent, latest, text, request_id)
-    if not is_coding_agent(agent):
+    from app import execution
+    from app.desktop.client import prefer_local
+    choice = execution.plan(text,desktop=prefer_local())
+    planned = choice.direct and bool(choice.sources or choice.code) and agent_text == text
+    if planned:
+        from app.desktop.prefs import use_my_computer
+        if await use_my_computer(db,user):
+            return None
+    if not planned and not is_coding_agent(agent):
         return None
-    if latest is not None and continues_job(text, latest.status, str((latest.meta or {}).get("repo") or "")):
+    if not planned and latest is not None and continues_job(text, latest.status, str((latest.meta or {}).get("repo") or "")):
         return await _continue_job(db, user, sess, agent, latest, text, request_id)
-    if not looks_like_coding_task(text):
+    if not planned and not looks_like_coding_task(text):
         return None
     context = "\n".join(f"{m['role']}: {str(m['content'])[:600]}" for m in history[-6:])
-    prompt = agent_text + (f"\n\nRecent conversation for context:\n{context}" if context else "")
+    prompt = agent_text if planned else agent_text + (f"\n\nRecent conversation for context:\n{context}" if context else "")
     try:
-        job = await jobs.create_job(db, user, agent=agent, prompt=prompt, title=text, role="planner", kind="chat", session_id=sess.id)
+        job = await jobs.create_job(db, user, agent=agent, prompt=prompt, title=text, role="worker" if planned else "planner", kind="chat", session_id=sess.id)
+        if planned:
+            job.meta = {**job.meta, "planner_chat":True, "execution_plan":choice.label}
     except jobs.JobError:
         return None
     info = jobs.serialize_job(job)
-    reply = (
+    reply = "Queued for the worker · " + choice.label if planned else (
         f"On it: {first_step(text)}. Follow the live timeline below; pushes, merges and deploys wait for your approval there."
     )
     speaker = {"id": str(agent.id), "name": agent.name, "color": getattr(agent, "color", "") or "", "title": getattr(agent, "title", "") or ""}

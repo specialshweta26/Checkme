@@ -300,11 +300,14 @@ async def _execute_task(db, user, task, *, from_scheduler):
     started = datetime.now(timezone.utc)
     trigger = "schedule" if from_scheduler else "manual"
     try:
-        from app import optimization
-        quick=await optimization.schedule(user.id,task.instruction or task.prompt or "")
+        from app import execution, optimization
+        task_text = task.instruction or task.prompt or ""
+        quick = None if execution.plan(task_text).direct else await optimization.schedule(user.id, task_text)
         result = {"text":quick} if quick is not None else await run_deep_agent(
             db, user, sess.id, request_id, [], instruction, auto_confirm=True, workspace_agent=agent
         )
+        if result.get("execution_plan") and result.get("incomplete"):
+            raise ValueError(result["incomplete"]["root_cause"])
         text = result.get("text") or "Done."
         used = result.get("used_tools") or []
         held = await hold_for_approval(db, user, task, agent, sess, instruction, text, result.get("pending_confirms") or [])

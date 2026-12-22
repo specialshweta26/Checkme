@@ -72,6 +72,7 @@ def serialize_job(job: AgentJob, agent_name: str = "") -> dict:
         "session_id": str(job.session_id) if job.session_id else None,
         "role": job.role,
         "execution_provider": getattr(job, "execution_provider", None),
+        "execution_plan": (job.meta or {}).get("execution_plan"),
         "kind": job.kind,
         "depth": job.depth or 1,
         "title": job.title,

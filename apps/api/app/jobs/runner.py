@@ -97,6 +97,8 @@ async def _on_its_computer(server_token, run):
 
 def job_query(job: AgentJob) -> str:
     query = service.next_query(job)
+    if job.kind == "chat" and (job.meta or {}).get("planner_chat"):
+        return query
     if job.kind in ("scheduled", "event") and (job.meta or {}).get("client") != "desktop":
         query = ("Prefer worker_data for arithmetic, inclusive sum_squares, CSV/JSON analysis and small XLSX or PDF "
                  "reports. Use direct connectors and web_fetch for reads. Use the configured computer only when "
@@ -244,7 +246,12 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
             if skipped:
                 return skipped
             meta = job.meta or {}
-        if job.kind=="scheduled" and not any(meta.get(k) for k in ("history","next_query","confirmations","pending")) and not meta.get("client"):
+        from app import execution
+        choice = execution.job_plan(job)
+        if choice.direct:
+            job.meta = meta = {**meta, "execution_plan": choice.label}
+            db.add(service.event(job,"step","Execution plan · "+choice.label,{"step":"planner","route":choice.label}))
+        if not choice.direct and job.kind=="scheduled" and not any(meta.get(k) for k in ("history","next_query","confirmations","pending")) and not meta.get("client"):
             quick=await optimization.schedule(user.id,job.prompt or "")
             if quick is not None:
                 job.execution_provider="builtin"
@@ -253,7 +260,7 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
                 await service.after_terminal(db,job)
                 await db.commit()
                 return job.status
-        if job.kind == "scheduled" and not meta.get("decision_shadow") and not await optimization.enabled(user.id):
+        if not choice.direct and job.kind == "scheduled" and not meta.get("decision_shadow") and not await optimization.enabled(user.id):
             from app import decisions
             prediction = await decisions.evaluate(
                 user.id, "scheduled", job.prompt,
@@ -340,9 +347,9 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
         if isinstance(result, dict):
             tracer.reply(str(result.get("text") or ""))
         await tracer.flush()
-        if isinstance(result, dict):
+        if isinstance(result, dict) and not result.get("execution_plan"):
             result = await _gave_up_check(job, query, result, progress.steps, db, user, agent)
-        if job.kind in ("event", "scheduled") and isinstance(result, dict) and result.get("text") and not await optimization.enabled(user.id):
+        if job.kind in ("event", "scheduled") and isinstance(result, dict) and result.get("text") and not result.get("execution_plan") and not await optimization.enabled(user.id):
             from app import decisions
             await decisions.evaluate(user.id, "review", {"task": query[:2000], "answer": str(result["text"])[:3500]},
                                      [decisions.QUALITY], agent_id=agent.id)
@@ -435,6 +442,12 @@ async def _triage_event(db, job: AgentJob, user, agent) -> str | None:
             f"Name: {row.name}\nTrigger: {row.trigger_type or 'webhook'} {row.trigger}\n"
             f"Condition: {row.condition or 'No additional condition.'}\nAction: {row.action}"
         )
+    from app import execution
+    if row and row.user_id == job.user_id and (job.meta or {}).get("client") != "desktop":
+        action = execution.event_action(row, job.meta or {})
+        if action and execution.plan(action).direct:
+            job.meta = {**job.meta, "trusted_plan": True, "triage": inbound.Triage(inbound.BRIEF, by="rule").as_meta()}
+            return None
     from app import decisions, optimization
     evaluation,skip=await optimization.event(user.id,agent.id,row,job.prompt,context,(job.meta or {}).get("field_verdict"))
     if skip:

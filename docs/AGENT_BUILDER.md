@@ -469,3 +469,15 @@ Existing agent steps with literal public HTTPS GET sources, JSON instructions an
 A following stable-ID deduplication and join step can operate directly on the saved responses. Each source must expose one nonempty array of records with IDs. Links use exact ID matches with fields like postId or post_id. Per-record text analysis can consume the matching text and related evidence in batches. Model calls still incur usage charges. For other layouts, use explicit API and Code steps. Use connectors for authentication and approval gates for writes.
 
 On supported Linux hosts the shared run_code tool routes self-contained calculations and simple literal requests.get(...).json() assignments through a restricted subprocess and a separate HTTP reader. The worker_json tool accepts public URLs present in the request, exposing parsed data as responses in the same order. Scripts must print a result or set result. Desktop-local sessions keep their routing. Files, packages, GUI work and unsupported programs retain the existing computer path. Avoid retrying a failed collection through a computer merely to bypass an HTTP error.
+
+### Shared execution planner
+
+Checkme evaluates the current instruction on each run. Existing definitions need no migration.
+A complete request like `Fetch JSON from https://dummyjson.com/products?limit=5 and count products`
+uses public HTTP and worker aggregation. Other examples include `Calculate 15 * 6`,
+`Sum products.price from previous step` (structured workflow data), and `Run Python: print(sum([1, 2]))`.
+The Python subset uses the restricted worker subprocess. Literal public GETs are collected outside it.
+Ambiguous instructions, custom agent constraints, approvals and continuations stay with their normal executor.
+An event can take the shortcut only for its saved action with an unchanged condition and a verified match
+or no condition. Desktop preferences take precedence for jobs. Unsupported tasks retain existing computer
+routing including E2B where configured. Failed reads are reported without replaying the request on a computer.
