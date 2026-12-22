@@ -20,11 +20,11 @@ PATH = r"[a-zA-Z][\w-]*(?:\.[\w-]+){0,12}"
 OPERATIONS = r"count|sum|average|mean|min|max|minimum|maximum|total"
 URL = r"https://[^\s<>\"'`]+"
 READ = re.compile(
-    rf"(?:get|read|fetch|retrieve|load)\s+(?:public )?(?:json\s+(?:from )?)?(?P<url>{URL})(?:\s*(?:,|;|and|then)\s*(?:then )?(?:return |calculate |compute |show )?(?P<op>{OPERATIONS})\s+(?:of )?(?P<field>{PATH}))?",
+    rf"(?:get|read|fetch|retrieve|load)\s+(?:public )?(?:json\s+(?:from )?)?(?P<url>{URL})(?:\s*(?:,|;|and|then)\s*(?:then )?(?:return |calculate |compute |show )?(?P<op>{OPERATIONS})\s+(?:of )?(?:the )?(?P<field>{PATH}))?",
     re.I,
 )
 REDUCE = re.compile(
-    rf"(?:calculate |compute |return |show )?(?P<op>{OPERATIONS})\s+(?:of )?(?P<field>{PATH})\s+(?:from|in)\s+(?:the )?(?:json (?:from )?)?(?P<url>{URL}|previous step|previous result)",
+    rf"(?:calculate |compute |return |show )?(?P<op>{OPERATIONS})\s+(?:of )?(?:the )?(?P<field>{PATH})\s+(?:from|in)\s+(?:the )?(?:json (?:from )?)?(?P<url>{URL}|previous step|previous result)",
     re.I,
 )
 PYTHON = re.compile(r"(?:run|execute)\s+(?:this )?python(?: script)?\s*:\s*(.+)", re.I | re.S)

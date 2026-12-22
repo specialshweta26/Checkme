@@ -60,3 +60,7 @@ async def test_api(monkeypatch):
     assert (await ex.run_turn(ex.plan(READ.replace("count products", "sum products.missing"))))["incomplete"]
     prev = {"data": {"items": [1, 2]}}
     assert (await ex.execute(ex.plan("Count items from previous step", previous=prev), previous=prev))["data"] == 2
+
+
+def test_routine_formatter():
+    assert ex.plan(READ.replace("count products", "count the products.")) == ex.plan(READ)
