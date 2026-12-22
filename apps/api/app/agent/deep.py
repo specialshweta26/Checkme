@@ -476,6 +476,12 @@ def inspect_user_result(
     if result_id:
         row = next((item for item in ctx.results if item.get("result_id") == result_id), None) or row
     data = row.get("data")
+    if path == "$profile":
+        from app.agent.profiling import profile
+        if result_id and row.get("result_id") != result_id:
+            return {"error":"Unknown result ID"}
+        summary = row.get("profile") or profile(data)
+        return {"result_id":row.get("result_id"),"profile":summary} if summary else {"error":"No bounded table available"}
     picked = data
     missing = None
     if path:
@@ -2843,8 +2849,10 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
         if on_computer is not None:
             payload = on_computer  # the rows are in a file on the computer: a script there computes the answer
         else:
-            if cacheable and _is_user_mcp(conn) and multiplan.ANALYTICS.search(ctx.query or "") and isinstance(result,(dict,list)):
-                payload = multiplan.analytics(ctx,result,rid)
+            if cacheable and (multiplan.ANALYTICS.search(ctx.query or "") or re.search(r"\b(profile|dataset|schema|aggregate|breakdown|statistics|duplicates|analyze|analyse|totals?)\b",ctx.query or "",re.I)) and isinstance(result,(dict,list)) and tool_name not in BROWSER_PAGE_TOOLS:
+                from app.agent import profiling
+                base = multiplan.analytics(ctx,result,rid) if _is_user_mcp(conn) else fit_payload(result,payload_limit)
+                payload = profiling.attach(ctx,result,base,rid)
             else:
                 payload = compact_payload(result, payload_limit) if tool_name in BROWSER_PAGE_TOOLS else fit_payload(result, payload_limit)
         if isinstance(payload, dict) and (payload.get("too_large") or payload.get("partial")):
@@ -3595,7 +3603,7 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         offset: int = 0,
         limit: int = 80,
     ) -> str:
-        """Read a stored tool result. Use path or search from the user's ask, then page with offset until every requested row is in hand. Do not stop because the first call_tool reply was large."""
+        """Read a stored tool result. Use path $profile for a bounded statistical profile before aggregation. Use path or search from the user's ask, then page with offset until every requested row is in hand. Do not stop because the first call_tool reply was large."""
         return dumps(inspect_user_result(ctx, result_id, path, search, offset, limit), 32000)
 
     async def run_staff_tool(name: str, args: dict[str, Any] | None = None) -> str:
@@ -4522,6 +4530,9 @@ def system_prompt(
         "When the user asks for a chart, plot, HTML report, or downloadable file: fetch the data first, then "
         "render_plot or write_analytics_report with tables and charts, or write_file plus attach_file / publish_file. "
         "Cite the download_url (and preview_url). Never cite sandbox: or /tmp paths — those are not downloadable.\n"
+        "Use data_profile to check grain, missing values, duplicates, date coverage and candidate keys before aggregation. "
+        "Profiles cover examined rows only. Verify joins and filters. Never sum rates or overlapping snapshots. "
+        "Inspect path $profile for omitted columns. Use aggregate_result over the stored rows for totals. "
         "For indexed read candidates use the scoped names directly with call_tool after checking required parameters. "
         "For independent metrics use complementary actions, even across providers or families. Use listed candidates first "
         "when relevant. Search if coverage is missing. Avoid redundant checks when the authoritative source supplies the requested metric. "

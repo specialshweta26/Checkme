@@ -4,7 +4,7 @@ import {useEffect,useState} from "react";
 import styles from "./costs.module.css";
 
 type Row = {feature:string; runs:number; calls:number; llm:number; decisions:number; e2b:number; tokens:number; seconds:number; requests:number; model_tokens:number; missing:number; optimized:number; matched:number; baseline:number; compared:number; paths:Record<string,number>};
-type Run = {request_id?:string;tool_plan?:{status:string;compared:string[];suggested:string[];used:string[];reused:number;tables?:number;local?:string[]};route_llm?:number|null;route_decisions?:number|null;compact_draft?:boolean;id:string;at:string;feature:string;mode:string;path:string;models:Record<string,number[]>;llm:number;decisions:number;e2b:number;seconds:number;tokens:number;missing:boolean;failed:boolean};
+type Run = {request_id?:string;tool_plan?:{status:string;compared:string[];suggested:string[];used:string[];reused:number;tables?:number;profiles?:number;local?:string[]};route_llm?:number|null;route_decisions?:number|null;compact_draft?:boolean;id:string;at:string;feature:string;mode:string;path:string;models:Record<string,number[]>;llm:number;decisions:number;e2b:number;seconds:number;tokens:number;missing:boolean;failed:boolean};
 type Report = {connector_spend?:Record<string,Record<string,number>>;connectors?:Record<string,Record<string,number>>|null;rows:Row[];recent:Run[];capped:boolean};
 const labels:Record<string,string>={chat:"Chat", scheduled:"Scheduled jobs", event:"Events & watches", inbox:"Inbox", workflow:"Workflows"};
 const dollars=(v:number)=>v===0?"$0":(v<0?"−":"")+"$"+Math.abs(v).toFixed(7).replace(/0+$/,"").replace(/\.$/,"");
@@ -69,7 +69,7 @@ export function CostPanel({days}:{days:number}){
      <b>{labels[r.feature]} · {r.path}</b> · {r.mode} · {new Date(r.at).toLocaleString()} · {dollars(total(r))}{r.missing?" (partial)":""}{r.failed?" · failed":""}
      {r.request_id && <small>Request {r.request_id}</small>}
      {r.tool_plan && <details style={{overflowWrap:"anywhere"}}>
-       <summary>Decisions · {r.tool_plan.status} · {r.tool_plan.reused} reused reads · {r.tool_plan.tables||0} tables processed</summary>
+       <summary>Decisions · {r.tool_plan.status} · {r.tool_plan.reused} reused reads · {r.tool_plan.tables||0} tables processed · {r.tool_plan.profiles||0} profiles</summary>
        {r.tool_plan.local?.length && <small>Local shortlist · {r.tool_plan.local.join(", ")}</small>}
        <small>Compared · {r.tool_plan.compared.join(", ")||"None"}</small>
        <small>Suggested · {r.tool_plan.suggested.join(", ")||"None"}</small>

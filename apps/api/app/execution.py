@@ -200,6 +200,7 @@ async def execute(p, *, previous=None, record=None):
     if not p.direct:
         raise ValueError("Requires the original executor")
     tools = []
+    dataset_profile = None
     if p.code:
         from app.jobs.script_router import execute_plan
 
@@ -230,6 +231,10 @@ async def execute(p, *, previous=None, record=None):
             tools.append("worker_http")
         else:
             data = previous["data"]
+        from app.agent.profiling import profile
+        dataset_profile = profile(data)
+        if dataset_profile and record is not None:
+            record["data_profile"] = dataset_profile
         if p.operation:
             data = reduce_json(data, p.operation, p.field)
             tools.append("worker_aggregate")
@@ -241,6 +246,7 @@ async def execute(p, *, previous=None, record=None):
         data=data,
         used_tools=tools,
         execution_plan=p.label,
+        **({"data_profile":dataset_profile} if dataset_profile else {}),
         pending_confirms=[],
         attachments=[],
         jobs_started=[],
