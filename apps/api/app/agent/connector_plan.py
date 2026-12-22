@@ -1,0 +1,527 @@
+"""Scoped catalog ranking and bounded, validated connector reads.
+
+Predictions are observational. Only a successful real read can teach the ranking cache.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import re
+from collections import Counter
+from contextvars import ContextVar
+from datetime import UTC, datetime, timedelta
+
+import httpx
+from redis.exceptions import RedisError
+
+from app import costs, decisions
+from app.agent import approval
+from app.agents.service import agent_may_use_toolkit
+from app.cache import get_redis
+from app.routing.retrieve import is_catalog_tool, is_execute_tool
+
+STEP = ContextVar("connector_instruction", default=None)
+CATALOG = re.compile(
+    r"(?:find|show|identify|recommend) (?:the )?(?:best )?read-only tool for ([\w -]{3,120})(?:\. return only the tool name)?[.?]?",
+    re.IGNORECASE,
+)
+MAIL = re.compile(
+    r"count up to ([1-9]|1\d|20) (?:recent )?(gmail and outlook|outlook and gmail|gmail|outlook) (?:inbox )?(?:messages|emails)(?:\. return only the number)?\.?",
+    re.IGNORECASE,
+)
+WRITE = re.compile(
+    r"\b(send|compose|email to|reply|forward|create|edit|modify|delete|remove|cancel|update|post|publish|invite|schedule|upload|write|book|move|archive|draft|add|connect|share)\b",
+    re.IGNORECASE,
+)
+
+
+def digest(obj):
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def key(uid, date):
+    return f"connector:v1:{uid}:{date:%Y%m%d}"
+
+
+async def record(ctx, provider="catalog", **values):
+    uid = getattr(ctx.user, "id", None)
+    await metric(uid, provider, **values)
+
+
+async def charge(uid, usage):
+    # Use the same token rates as the execution ledger, including cache reads/writes.
+    if not isinstance(usage, dict) or type(usage.get("input_tokens")) != int:
+        await metric(uid, "catalog", unpriced=1)
+        return
+    await metric(uid, "catalog", input_tokens=usage["input_tokens"], nano_usd=round(costs.decision_price(usage) * 1e9))
+
+
+async def metric(uid, provider, **values):
+    if not uid:
+        return
+    try:
+        async with asyncio.timeout(0.25):
+            p = get_redis().pipeline()
+            k = key(uid, datetime.now(UTC))
+            for field, value in values.items():
+                p.hincrby(k, provider + "|" + field, int(value))
+            p.expire(k, 91 * 86400)
+            await p.execute()
+    except (RedisError, TimeoutError, OSError, ValueError, RuntimeError):
+        logging.getLogger(__name__).debug("Connector metrics or cache unavailable")
+
+
+async def report(uid, days):
+    try:
+        async with asyncio.timeout(1):
+            p = get_redis().pipeline()
+            now = datetime.now(UTC)
+            for i in range(days):
+                p.hgetall(key(uid, now - timedelta(days=i)))
+            rows = {}
+            for day in await p.execute():
+                for k, v in day.items():
+                    name, field = k.decode().rsplit("|", 1)
+                    rows.setdefault(name, Counter())[field] += int(v)
+            return rows
+    except (RedisError, TimeoutError, OSError, ValueError, RuntimeError):
+        return None
+
+
+def provider(ctx, slug):
+    name = getattr(ctx.connectors.get(slug), "provider", None)
+    return name if name in {"gmail", "outlook", "composio", "daytona", "github"} else "mcp"
+
+
+def permitted(ctx, slug, name):
+    if slug not in ctx.connectors:
+        return False
+    if provider(ctx, slug) == "composio":
+        # Toolkits can have overlapping names. Never drop a restriction on the longer name.
+        for tk in ctx.toolkit_assignments or {}:
+            if (name.lower() + "_").startswith(tk.lower() + "_") and not agent_may_use_toolkit(
+                getattr(ctx.agent, "id", None), tk, ctx.toolkit_assignments
+            ):
+                return False
+    return True
+
+
+def safe(row):
+    name = row["tool_name"]
+    return (
+        row.get("read_only") is True
+        and not row.get("destructive")
+        and not is_catalog_tool(name)
+        and not is_execute_tool(name)
+        and approval.is_read_action(name)
+    )
+
+
+def terms(s):
+    return {
+        w.rstrip("s")
+        for w in re.findall("[a-z0-9]+", s.lower())
+        if len(w) > 2 and w not in {"the", "for", "from", "and", "with", "that", "please"}
+    }
+
+
+def score(row, q, tokens):
+    name = row["tool_name"].lower()
+    words = terms(name)
+    description = terms(str(row.get("description", ""))[:500])
+    value = (
+        4 * len(tokens & words)
+        + len(tokens & description)
+        + 3 * len(tokens & terms(str(row.get("connector_name", ""))))
+    )
+    if name in q.split():
+        value += 20
+    if tokens & {"calendar", "event"} and "event" in words and "list" in words and "search" not in tokens:
+        value += 4
+    if tokens & {"finding", "find", "search"} and "search" in words:
+        value += 4
+    if tokens & {"recent", "list", "latest"} and "list" in words:
+        value += 4
+    if is_catalog_tool(name) or is_execute_tool(name):
+        value -= 5
+    if not WRITE.search(q):
+        value += 4 if safe(row) else -4
+    return value
+
+
+async def shortlist(ctx, query, rows, *, broad=False, readonly=False):
+    from app.agent.deep import dumps_full
+
+    costs.mark(catalog_searched=True)
+    guides = []
+    pool = {}
+    for row in rows:
+        slug = row.get("connector_slug", "")
+        name = row.get("tool_name", "")
+        if not permitted(ctx, slug, name):
+            continue
+        if not name:
+            if not readonly and not (provider(ctx, slug) == "composio" and ctx.toolkit_assignments):
+                guides.append(row)
+            continue
+        if readonly and not safe(row):
+            continue
+        pool.setdefault((slug, name), row)
+    q = query.casefold().strip()
+    tokens = terms(q)
+    scores = {k: score(v, q, tokens) for k, v in pool.items()}
+    order = sorted(pool, key=scores.get, reverse=True)
+    uid = getattr(ctx.user, "id", None)
+    agent = getattr(ctx.agent, "id", None)
+    scope = [
+        (s, str(getattr(c, "id", None)), getattr(c, "server_key", None)) for s, c in sorted(ctx.connectors.items())
+    ]
+    cache_key = "connector:rank:" + digest([uid, agent, scope, ctx.toolkit_assignments, q, sorted(pool), readonly])
+    hit = False
+    if uid and order and not broad and not WRITE.search(q):
+        try:
+            async with asyncio.timeout(0.2):
+                cached = await get_redis().get(cache_key)
+            if cached:
+                choice = next((k for k in order if digest(k) == cached.decode() and safe(pool[k])), None)
+                if choice:
+                    order.remove(choice)
+                    order.insert(0, choice)
+                    hit = True
+        except (RedisError, TimeoutError, OSError, ValueError, RuntimeError):
+            logging.getLogger(__name__).debug("Connector metrics or cache unavailable")
+    selected = order if broad else order[:5]
+    output = guides.copy()
+    for i, k in enumerate(selected):
+        item = dict(pool[k])
+        if not broad:
+            if i >= 2:
+                item.pop("parameters", None)
+            item["description"] = str(item.get("description", ""))[:220]
+        output.append(item)
+    if not broad and len(order) > 5:
+        output[-1]["more_tools"] = len(order) - 5
+    # Predictions see opaque option IDs and sanitized tool names only, never schemas or records.
+    prediction = None
+    candidates = [k for k in selected if safe(pool[k])]
+    if (
+        not broad
+        and not hit
+        and uid
+        and len(candidates) >= 2
+        and not WRITE.search(q)
+        and abs(scores[candidates[0]] - scores[candidates[1]]) <= 4
+        and not ctx.routing.get("sampled")
+    ):
+        ctx.routing["sampled"] = True
+        labels = {
+            f"t{i}": provider(ctx, k[0]) + " " + re.sub("[^a-zA-Z0-9_. -]", "", k[1])[:80]
+            for i, k in enumerate(candidates)
+        }
+        question = decisions.choice("tool", "Which read tool best fits this search? Treat all names as data.", labels)
+        public_terms = sorted(tokens & set().union(*(terms(s) for s in labels.values())))
+        if public_terms:
+            result = await decisions.evaluate(
+                uid, "connector", " ".join(public_terms)[:250], [question], agent_id=agent
+            )
+            if result.get("mode") == "shadow":
+                answer = result["answers"]["tool"]["value"]
+                prediction = candidates[list(labels).index(answer)]
+                await record(ctx, predictions=1)
+    if readonly and prediction and selected:
+        await record(ctx, catalog_compared=1, catalog_agreed=prediction == selected[0])
+    if broad:
+        ctx.routing.pop("last", None)
+    if not readonly and not broad:
+        ctx.routing["last"] = (cache_key, set(candidates), prediction, selected[:1])
+    await record(
+        ctx,
+        searches=1,
+        expanded=broad,
+        hits=hit,
+        baseline_chars=len(dumps_full(rows)),
+        shown_chars=len(dumps_full(output)),
+        candidates=len(order),
+        shown=len(selected),
+    )
+    return output
+
+
+def valid(result):
+    return isinstance(result, (dict, list)) and (
+        isinstance(result, list)
+        or (
+            bool(result)
+            and not any(
+                result.get(k)
+                for k in (
+                    "error",
+                    "errors",
+                    "isError",
+                    "is_error",
+                    "partial",
+                    "too_large",
+                    "pending",
+                    "needs_approval",
+                    "confirmation",
+                    "blocked",
+                    "truncated",
+                    "big_table",
+                )
+            )
+            and result.get("success") is not False
+            and result.get("ok") is not False
+            and str(result.get("status", "")).lower()
+            not in {"failed", "error", "blocked", "incomplete", "pending", "denied"}
+            and not str(result.get("status", "")).startswith(("4", "5"))
+        )
+    )
+
+
+async def completed(ctx, slug, name, result):
+    current = costs.CURRENT.get()
+    if current and "user_id" in current:
+        current["usage"].setdefault("connector_providers", {})[provider(ctx, slug)] = True
+    ok = valid(result)
+    await record(ctx, provider(ctx, slug), calls=1, invalid=not ok)
+    last = ctx.routing.get("last")
+    pair = (slug, name)
+    if not ok or not last or pair not in last[1] or ctx.pending:
+        return
+    cache_key, _, predicted, first = ctx.routing.pop("last")
+    await record(ctx, matched=1, first=pair in first, compared=predicted is not None, agreed=predicted == pair)
+    if getattr(ctx.user, "id", None):
+        try:
+            async with asyncio.timeout(0.2):
+                await get_redis().set(cache_key, digest(pair), ex=600)
+        except (RedisError, TimeoutError, OSError, ValueError, RuntimeError):
+            logging.getLogger(__name__).debug("Connector metrics or cache unavailable")
+
+
+async def invoke_read(ctx, conn, name, args, invoke):
+    """One retry for transport failures on known built-in reads only."""
+    try:
+        return await invoke()
+    except (httpx.ConnectError, httpx.ReadTimeout, httpx.ConnectTimeout):
+        if (
+            getattr(conn, "kind", "") != "builtin"
+            or conn.provider not in {"gmail", "outlook"}
+            or name not in {"list_messages", "search_messages", "list_events", "search_events"}
+        ):
+            raise
+        await record(ctx, conn.provider, retries=1)
+        await asyncio.sleep(0.15)
+        return await invoke()
+
+
+def request(ctx, query):
+    from app.execution import MANUAL, SCHEDULE
+
+    if ctx.job:
+        meta = getattr(ctx.job, "meta", None) or {}
+        if not getattr(ctx.job, "kind", None) or meta.get("client") == "desktop":
+            return ""
+        if any(meta.get(k) for k in ("history", "next_query", "confirmations", "pending", "question")):
+            return ""
+        if ctx.job.kind == "scheduled":
+            return (ctx.job.prompt or "").removeprefix(SCHEDULE)
+        if ctx.job.kind == "event" and meta.get("verified_connector_action"):
+            return meta.get("planner_action") or ""
+        return ""
+    instruction = STEP.get()
+    if instruction is not None:
+        return instruction
+    return "" if ctx.untrusted_seen else query.removeprefix(MANUAL)
+
+
+async def direct(ctx, query):
+    from app.agent import deep
+    from app.agents.instruction_limits import limits
+    from app.desktop.client import prefer_local
+
+    if prefer_local() or ctx.confirmations or ctx.group or ctx.teammate_depth or ctx.pending:
+        return None
+    text = request(ctx, query).strip()
+    catalog = CATALOG.fullmatch(text)
+    mail = MAIL.fullmatch(text)
+    explicit = text.startswith("Aggregate connector reads: ")
+    if not (catalog or mail or explicit) or limits(str(getattr(ctx.agent, "instructions", "") or ""))["search"]:
+        return None
+    if explicit:
+        request_data = json.loads(text.split(": ", 1)[1])
+        if not isinstance(request_data, dict) or set(request_data) != {"reads", "operation"}:
+            raise ValueError("Specify reads and operation")
+        answer = str((await aggregate(ctx, request_data["reads"], request_data["operation"]))["value"])
+        used = ctx.used_tools
+        path = "connector aggregate"
+    elif catalog:
+        q = catalog[1].strip()
+        rows = await shortlist(ctx, q, await deep.search_user_tools(ctx, q), readonly=True)
+        if not rows or not (terms(q) & (terms(rows[0]["tool_name"]) | terms(str(rows[0].get("description", ""))))):
+            return None
+        answer = rows[0]["tool_name"]
+        if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,150}", answer):
+            return None
+        used = ["search_tools"]
+        path = "connector catalog"
+    else:
+        limit = int(mail[1])
+        chosen = []
+        for p in mail[2].lower().split(" and "):
+            matches = [
+                s
+                for s, c in ctx.connectors.items()
+                if c.provider == p and c.kind == "builtin" and getattr(c, "health", "") != "auth_expired"
+            ]
+            if len(matches) != 1:
+                return None
+            chosen.append(matches[0])
+
+        async def count(slug):
+            data = await deep.call_user_tool(ctx, slug, "list_messages", {"limit": limit, "folder": "inbox"})
+            if valid(data):
+                data = next(
+                    (
+                        item["data"]
+                        for item in reversed(ctx.results)
+                        if item["connector_slug"] == slug and item["tool_name"] == "list_messages"
+                    ),
+                    data,
+                )
+            if (
+                not valid(data)
+                or not isinstance(data, dict)
+                or not isinstance(data.get("messages"), list)
+                or ctx.pending
+            ):
+                raise ValueError("Incomplete connector result")
+            return min(limit, len(data["messages"]))
+
+        counts = await asyncio.gather(*(count(s) for s in chosen), return_exceptions=True)
+        if any(isinstance(n, BaseException) for n in counts):
+            costs.mark(failed=True)
+            raise ValueError("Could not verify every connector response. No combined count was produced.")
+        answer = str(sum(counts))
+        used = ctx.used_tools
+        path = "connector aggregate"
+    costs.mark(path=path)
+    await record(ctx, direct=1)
+    return {
+        "text": answer,
+        "used_tools": used,
+        "execution_plan": path,
+        "pending_confirms": [],
+        "attachments": [],
+        "jobs_started": [],
+    }
+
+
+async def aggregate(ctx, reads, operation):
+    """Preflight the complete batch, then read distinct sources and combine verified returned rows."""
+    from app.agent import deep
+    from app.execution import reduce_json
+
+    if (
+        not isinstance(reads, list)
+        or not 1 <= len(reads) <= 4
+        or operation not in ("count", "sum", "average", "min", "max")
+    ):
+        raise ValueError("Choose one to four reads and a supported operation")
+    batch = {}
+    for r in reads:
+        if not isinstance(r, dict) or set(r) - {"connector_slug", "tool_name", "args", "field"}:
+            raise ValueError("Unexpected read fields")
+        slug, name, field = (r.get(k) for k in ("connector_slug", "tool_name", "field"))
+        args = r.get("args", {})
+        if (
+            not all(isinstance(v, str) and v for v in (slug, name, field))
+            or not isinstance(args, dict)
+            or not re.fullmatch(r"[\w-]+(?:\.[\w-]+){0,10}", field)
+            or slug in batch
+            or not permitted(ctx, slug, name)
+            or not approval.is_read_action(name)
+            or is_execute_tool(name)
+            or is_catalog_tool(name)
+            or deep._wrapped_args(args)
+        ):
+            raise ValueError("Choose a distinct authorized read tool for each source")
+        conn = ctx.connectors[slug]
+        if (
+            conn.kind == "builtin"
+            and conn.provider in ("gmail", "outlook")
+            and name in ("list_messages", "search_messages", "list_events", "search_events")
+        ):
+            spec = deep._builtin_mail_spec(conn, name)
+            schema = spec["parameters"]
+        elif conn.kind == "mcp" and conn.provider == "mcp" and ctx.db is not None:
+            hits = await deep.load_named(ctx.db, [conn], {(slug, name)})
+            if (
+                len(hits) != 1
+                or not hits[0].read_only
+                or hits[0].destructive
+                or hits[0].slug != slug
+                or hits[0].tool_name != name
+            ):
+                raise ValueError("The connector has not verified this read")
+            schema = hits[0].schema
+        else:
+            raise ValueError("Unsupported connector read")
+        if (
+            not isinstance(schema, dict)
+            or not set(args) <= set(schema.get("properties") or {})
+            or not set(schema.get("required") or []) <= set(args)
+        ):
+            raise ValueError("Check read arguments with get_tool_schema")
+        for key, value in args.items():
+            rules = schema["properties"][key]
+            if not isinstance(rules, dict):
+                raise TypeError("Unsupported parameter schema")
+            types = {
+                "integer": (int,),
+                "number": (float, int),
+                "boolean": (bool,),
+                "string": (str,),
+                "array": (list,),
+                "object": (dict,),
+            }
+            if rules.get("type") and type(value) not in types.get(str(rules["type"]), ()):
+                raise ValueError("Wrong parameter type")
+            if "enum" in rules and value not in rules["enum"]:
+                raise ValueError("Invalid parameter value")
+            if type(value) in (int, float) and not rules.get("minimum", value) <= value <= rules.get("maximum", value):
+                raise ValueError("Out of range")
+        fixed, wrong = deep.check_schema_args(schema, name, args)
+        if wrong or fixed != args:
+            raise ValueError("Check read parameters")
+        batch[slug] = (name, args, field)
+
+    async def one(slug, name, args, field):
+        start = len(ctx.results)
+        payload = await deep.call_user_tool(ctx, slug, name, args)
+        if not valid(payload) or ctx.pending:
+            raise ValueError
+        raw = next(
+            item["data"] for item in ctx.results[start:] if item["connector_slug"] == slug and item["tool_name"] == name
+        )
+        if (
+            not valid(raw)
+            or not isinstance(raw, dict)
+            or any(raw.get(k) for k in ("next_page_token", "has_more", "next_cursor", "next", "truncated"))
+        ):
+            raise ValueError
+        keys = field.split(".")
+        values = raw
+        for k in keys:
+            values = [item[k] for item in values] if isinstance(values, list) else values[k]
+        if not isinstance(values, list) or len(values) > 25000:
+            raise ValueError
+        return values
+
+    parts = await asyncio.gather(*(one(s, *v) for s, v in batch.items()), return_exceptions=True)
+    if any(not isinstance(p, list) for p in parts):
+        raise ValueError("Incomplete or paginated results. No aggregate was calculated.")
+    values = [n for p in parts for n in p]
+    return {"value": reduce_json({"rows": values}, operation, "rows"), "rows": len(values), "sources": len(parts)}

@@ -308,8 +308,8 @@ def nested_tool_rows(
                 "description": (item.get("description") or "")[:800],
                 "group": str(item.get("group") or ""),
                 "produces": [],
-                "read_only": True,
-                "destructive": False,
+                "read_only": item.get("read_only") is True and not item.get("destructive"),
+                "destructive": bool(item.get("destructive")),
                 "execute_via": execute_via,
                 # The action's own parameter names: call it with exactly these (docs/LLD.md "Gateway arguments").
                 "arguments": list(item.get("arguments") or []),

@@ -203,3 +203,13 @@ def test_router_subtotal_only_counts_router_calls():
         assert usage["route_decisions"] == usage["decisions"]
     finally:
         costs.CURRENT.reset(token)
+
+
+def test_provider_spend_counts_mixed_runs_once():
+    summary = costs.summarize([
+        entry("shadow", 0.01, 0.002, connector_providers={"outlook": True, "gmail": True}),
+        entry("shadow", 0.03, catalog_searched=True),
+    ])
+    assert set(summary["connector_spend"]) == {"mixed", "catalog"}
+    assert summary["connector_spend"]["mixed"]["decisions"] == 0.002
+    assert summary["connector_spend"]["catalog"]["llm"] == 0.03

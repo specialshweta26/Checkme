@@ -181,6 +181,8 @@ async def _evaluate(uid, feature, evidence, questions, agent_id, reference, prob
     mode = (await r.get(mode_key) or b"off").decode()
     if mode.startswith("watch:") and feature == "watch" and watch_id and mode == f"watch:{watch_id}":
         mode = "shadow"
+    if feature == "connector" and mode != "shadow":
+        return {}
     costs.mode(mode)
     if not probe and mode not in ("shadow", "workflow", "optimize"):
         return {}
@@ -236,6 +238,9 @@ async def _evaluate(uid, feature, evidence, questions, agent_id, reference, prob
                 try:
                     result = await request(spec.api_key, body)
                     costs.decision(result.get("usage"))
+                    if feature == "connector":
+                        from app.agent.connector_plan import charge
+                        await charge(uid, result.get("usage"))
                     answers = parse(result, questions)
                     break
                 except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:

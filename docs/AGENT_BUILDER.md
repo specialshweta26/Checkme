@@ -481,3 +481,39 @@ Ambiguous instructions, custom agent constraints, approvals and continuations st
 An event can take the shortcut only for its saved action with an unchanged condition and a verified match
 or no condition. Desktop preferences take precedence for jobs. Unsupported tasks retain existing computer
 routing including E2B where configured. Failed reads are reported without replaying the request on a computer.
+
+### Connector discovery and execution
+
+Agent turns in chat, workflows, scheduled jobs and events share the scoped connector catalog.
+Search returns up to five ranked actions, plus applicable gateway guidance. The first two actions
+can include compact schemas. Ask for `get_tool_schema` on demand or use `search_tools` with
+`broad=true` to expand results. Only successful read selections can influence the ten-minute
+ranking cache. Cache identity includes the account, agent, connector IDs, toolkit assignments,
+query and eligible candidates. Current permissions and confirmation checks still apply.
+
+Compare only mode samples at most one ambiguous read search per turn. It compares anonymized
+choices using provider and tool names and overlapping search terms. It never authorizes or
+selects the action. A missing or low-quality prediction has no effect on execution.
+
+Use “Find the best read-only tool for finding calendar events. Return only the tool name.”
+to search the catalog without requesting records. “Count up to 5 recent Gmail and Outlook inbox
+messages.” counts at most five from each uniquely resolved account. It does not count the entire inbox.
+
+For explicit bounded aggregation, use a saved instruction like the following with your own slugs.
+
+```text
+Aggregate connector reads: {"operation":"sum","reads":[{"connector_slug":"shop","tool_name":"list_orders","args":{},"field":"orders.amount"},{"connector_slug":"wholesale","tool_name":"list_orders","args":{},"field":"orders.amount"}]}
+```
+
+The agent can also use `aggregate_connector_reads`. It accepts one to four distinct accounts,
+indexed read-only MCP tools with unambiguous read names or supported built-in mail/calendar reads.
+Count, sum, min, max and average operate on returned arrays. Pagination markers, missing fields
+and incomplete results stop aggregation. Gateway execute, writes and unsupported connectors
+remain on their normal path. Only known built-in reads retry a transient connection/read timeout once.
+An unanswered write is never automatically replayed by the planner.
+
+Quality → Cost savings shows scoped search volume, text reduction, observed selections,
+comparison charges and provider spend. The latter attributes the whole tracked run to one
+provider, catalog or mixed, including any unrelated steps. These figures overlap execution totals.
+Chat search counters are included. Chat spend is outside the four-feature ledger.
+Agreement is descriptive and does not establish business correctness.

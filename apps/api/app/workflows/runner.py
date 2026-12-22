@@ -160,6 +160,11 @@ def make_step_runner(user_id, wf_name: str, run_id=None):
             computer = computer_lock.JobComputer(user_id, factory=SessionLocal)
             context = computer_lock.current.set(computer)
             placement = server_box.begin_job("scheduled")
+            from app.agent.connector_plan import STEP
+            plain = not helpers and not picked and not any(step.get(k) for k in (
+                "_history", "output_schema", "for_each", "plugins", "skills", "handoff"
+            ))
+            instruction_token = STEP.set((step.get("instruction") or "") if plain else "")
             scope_token = STEP_SCOPE.set(dict(step.get("scope") or {}) or None)
             model_token = llm_gateway.STEP_MODEL.set((str(agent.id), picked) if picked is not None else None)
             # Plain values: after a rollback the ORM objects can't be read without a query.
@@ -197,6 +202,7 @@ def make_step_runner(user_id, wf_name: str, run_id=None):
                     await keep.commit()
                 raise engine.StepFailed(why, str(sess_id)) from exc
             finally:
+                STEP.reset(instruction_token)
                 STEP_SCOPE.reset(scope_token)
                 llm_gateway.STEP_MODEL.reset(model_token)
                 server_box.end_job(placement)

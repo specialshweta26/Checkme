@@ -5,7 +5,7 @@ import styles from "./costs.module.css";
 
 type Row = {feature:string; runs:number; calls:number; llm:number; decisions:number; e2b:number; tokens:number; seconds:number; requests:number; model_tokens:number; missing:number; optimized:number; matched:number; baseline:number; compared:number; paths:Record<string,number>};
 type Run = {route_llm?:number|null;route_decisions?:number|null;compact_draft?:boolean;id:string;at:string;feature:string;mode:string;path:string;models:Record<string,number[]>;llm:number;decisions:number;e2b:number;seconds:number;tokens:number;missing:boolean;failed:boolean};
-type Report = {rows:Row[];recent:Run[];capped:boolean};
+type Report = {connector_spend?:Record<string,Record<string,number>>;connectors?:Record<string,Record<string,number>>|null;rows:Row[];recent:Run[];capped:boolean};
 const labels:Record<string,string>={scheduled:"Scheduled jobs", event:"Events & watches", inbox:"Inbox", workflow:"Workflows"};
 const dollars=(v:number)=>v===0?"$0":(v<0?"−":"")+"$"+Math.abs(v).toFixed(7).replace(/0+$/,"").replace(/\.$/,"");
 const total=(r:Row|Run)=>r.llm+r.decisions+r.e2b;
@@ -28,6 +28,8 @@ export function CostPanel({days}:{days:number}){
  const sum=(fn:(r:Row)=>number)=>rows.reduce((a,r)=>a+fn(r),0);
  const baseline=sum(r=>r.baseline), net=baseline-sum(r=>r.compared),matched=sum(r=>r.matched);
  const spend=sum(total);
+ const catalog=data?.connectors?.catalog||{};
+ const ratio=(n:number,d:number)=>d?((n||0)/d*100).toFixed(1)+"%":"—";
  return <section aria-label="Cost savings" className={styles.panel}>
    <div className={styles.head}><div><h2>Cost savings</h2><small>Account-wide · {days} days through today UTC · USD</small></div>
    <button className="btn secondary small" onClick={()=>setRefresh(n=>n+1)}>Refresh costs</button></div>
@@ -43,6 +45,24 @@ export function CostPanel({days}:{days:number}){
    <div className={styles.scroll}><table><thead><tr>{["Activity","Runs","LLM","Decisions","E2B","Total","Baseline","Optimized","Net savings"].map(h=><th key={h}>{h}</th>)}</tr></thead>
    <tbody>{rows.map(r=><tr key={r.feature}><th scope="row">{labels[r.feature]}<div className={styles.bar} style={{width:(spend?total(r)/spend*100:0)+"%"}}/></th><td>{r.runs}</td><td>{dollars(r.llm)}<small>{r.calls} calls</small></td><td>{dollars(r.decisions)}<small>{r.requests} calls</small></td><td>{dollars(r.e2b)}<small>{r.seconds.toFixed(2)} s</small></td><td>{dollars(total(r))}{r.missing?"*":""}</td><td>{r.matched?dollars(r.baseline):"—"}</td><td>{r.matched?dollars(r.compared):"—"}</td><td className={r.matched && r.baseline>r.compared?styles.gain:styles.extra}>{r.matched?dollars(r.baseline-r.compared):"—"}<small>{r.matched} matched</small></td></tr>)}</tbody></table></div>
    <p>Total includes all attempts. Baseline and Optimized cover matched work only. Estimates use recorded tokens and E2B time, including usage on your own keys. Provider invoices can include idle time, cache writes, discounts and fees. Tracking starts at deployment.</p>
+   <h3>Connector search and tool calls</h3>
+   {data.connectors==null?<p>Connector metrics unavailable.</p>:<>
+   <div className={styles.tiles}>
+    <div><small>Catalog searches</small><strong>{catalog.searches||0}</strong><small>{catalog.hits||0} ranking cache hits · {catalog.expanded||0} expanded</small></div>
+    <div><small>Catalog text reduction</small><strong>{ratio(catalog.baseline_chars-catalog.shown_chars,catalog.baseline_chars)}</strong><small>Compared with full search results in characters</small></div>
+    <div><small>First choice used</small><strong>{ratio(catalog.first,catalog.matched)}</strong><small>{catalog.first||0} of {catalog.matched||0} matched reads · {catalog.direct||0} direct requests</small></div>
+    <div><small>Decisions comparison cost</small><strong>{dollars((catalog.nano_usd||0)/1e9)}{catalog.unpriced?"*":""}</strong><small>{catalog.input_tokens||0} input tokens · {catalog.agreed||0} of {catalog.compared||0} agreed</small></div>
+   </div>
+   <p>Catalog-only predictions agreed with local ranking on {catalog.catalog_agreed||0} of {catalog.catalog_compared||0} comparisons.</p>
+   <p>Agreement compares the prediction with a successful tool selection. It does not measure answer correctness. Comparison costs may already appear in execution totals. * Some usage was unavailable.</p>
+   <div className={styles.scroll}><table><thead><tr><th>Provider</th><th>Completed calls</th><th>Invalid results</th><th>Read retries</th></tr></thead>
+   <tbody>{Object.entries(data.connectors).filter(([name])=>name!=="catalog").map(([name,r])=><tr key={name}><th>{name}</th><td>{r.calls||0}</td><td>{r.invalid||0}</td><td>{r.retries||0}</td></tr>)}</tbody></table></div></>}
+   {Object.keys(data.connector_spend||{}).length>0&&<>
+    <h3>Spend on runs using connectors</h3>
+    <div className={styles.scroll}><table><thead><tr><th>Provider</th><th>Runs</th><th>LLM</th><th>Decisions</th><th>E2B</th><th>Total</th></tr></thead>
+    <tbody>{Object.entries(data.connector_spend||{}).map(([name,r])=><tr key={name}><th>{name}</th><td>{r.runs}</td><td>{dollars(r.llm)}</td><td>{dollars(r.decisions)}</td><td>{dollars(r.e2b)}</td><td>{dollars(r.llm+r.decisions+r.e2b)}{r.missing?"*":""}</td></tr>)}</tbody></table></div>
+    <p>Whole execution costs already included above. Multiple providers count once under mixed. Standalone chat is excluded from run spend. * Incomplete pricing.</p>
+   </>}
    <details><summary>How savings are calculated</summary><p>Each optimized attempt is compared with the average LLM and E2B cost of earlier standard or comparison attempts for the same routine, trigger, workflow or inbox group in this period. Savings subtract all three optimized costs. Negative means higher spend. Compare-only Decisions charges are excluded from the baseline. Unmatched attempts have no savings estimate.</p></details>
    <details><summary>Recent executions · {data.recent.length}</summary>
    {data.recent.map(r=><div className={styles.entry} key={r.id}>

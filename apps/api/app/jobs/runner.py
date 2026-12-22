@@ -354,6 +354,8 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
             await decisions.evaluate(user.id, "review", {"task": query[:2000], "answer": str(result["text"])[:3500]},
                                      [decisions.QUALITY], agent_id=agent.id)
         await db.refresh(job)  # picks up a cancel (and heartbeats) written by other sessions
+        if isinstance(result, dict) and result.get("execution_plan") and not (job.meta or {}).get("execution_plan"):
+            job.meta = {**(job.meta or {}), "execution_plan": result["execution_plan"]}
         if getattr(job, "_builtin_used", False) and job.execution_provider == "api":
             job.execution_provider = "builtin"
         if server_place and server_place.moved:
@@ -445,6 +447,8 @@ async def _triage_event(db, job: AgentJob, user, agent) -> str | None:
     from app import execution
     if row and row.user_id == job.user_id and (job.meta or {}).get("client") != "desktop":
         action = execution.event_action(row, job.meta or {})
+        if action:
+            job.meta = {**job.meta, "verified_connector_action": True}
         if action and execution.plan(action).direct:
             job.meta = {**job.meta, "trusted_plan": True, "triage": inbound.Triage(inbound.BRIEF, by="rule").as_meta()}
             return None

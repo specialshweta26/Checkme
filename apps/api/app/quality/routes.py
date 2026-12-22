@@ -166,4 +166,7 @@ async def decision_settings(body: DecisionChange, user: User = Depends(current_u
 @router.get("/costs")
 async def cost_report(days: int = 7, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     from app.costs import report
-    return await report(db, user.id, max(1, min(90, days)))
+    from app.agent import connector_plan
+    period = max(1, min(90, days))
+    result = await report(db, user.id, period)
+    return {**result, "connectors": await connector_plan.report(user.id, period)}

@@ -60,12 +60,16 @@ def decision(info):
     if not isinstance(info, dict) or not isinstance(info.get("input_tokens"), int):
         u["missing"] = True
         return
+    u["tokens"] += info["input_tokens"]
+    u["decisions"] += decision_price(info)
+
+
+def decision_price(info):
     details = info.get("input_tokens_details") or {}
     n = info["input_tokens"]
-    u["tokens"] += n
     read = min(n, int(details.get("cached_tokens") or 0))
     write = min(n - read, int(details.get("cache_write_tokens") or 0))
-    u["decisions"] += ((n - read - write) * 0.10 + read * 0.01 + write * 0.125) / 1e6
+    return ((n - read - write) * 0.10 + read * 0.01 + write * 0.125) / 1e6
 
 
 @contextmanager
@@ -163,6 +167,7 @@ def summarize(records):
         for f in FEATURES
     }
     history = {}
+    connector_spend = {}
     recent = []
     for r in records:
         u = r.usage
@@ -177,6 +182,13 @@ def summarize(records):
         ):
             u = {**u, "missing": False}
             price(u, RATES)
+        providers = list(u.get("connector_providers") or {})
+        if providers or u.get("catalog_searched"):
+            name = (providers[0] if len(providers)==1 else "mixed") if providers else "catalog"
+            spend = connector_spend.setdefault(name,dict(runs=0,llm=0.0,decisions=0.0,e2b=0.0,missing=0))
+            spend["runs"] += 1
+            for component in ("llm","decisions","e2b","missing"):
+                spend[component] += u[component]
         row = rows[r.feature]
         row["runs"] += 1
         for k in ("llm", "decisions", "e2b", "seconds", "tokens", "requests", "missing"):
@@ -219,7 +231,7 @@ def summarize(records):
                 failed=u.get("failed", False),
             )
         )
-    return {"rows": list(rows.values()), "recent": recent[-20:][::-1]}
+    return {"rows": list(rows.values()), "recent": recent[-20:][::-1], "connector_spend": connector_spend}
 
 
 async def report(db, uid, days):

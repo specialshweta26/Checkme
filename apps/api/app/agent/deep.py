@@ -173,6 +173,8 @@ class RunContext:
     compression: dict = field(default_factory=dict)
     scout: dict = field(default_factory=dict)  # first-turn scout: sources found, characters, condensed (agent/scout.py)
 
+    routing: dict = field(default_factory=dict)
+
     def __post_init__(self) -> None:
         # Tool calls in one step run at the same time and all use this session: its statements take turns
         # (app/agent/serial_db.py), so parallel connector calls don't break it.
@@ -2482,6 +2484,9 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
         connector_slug = real
         if glued and not str(tool_name).startswith(glued + "__"):
             tool_name = f"{glued}__{tool_name}"  # "gateway__funnel-analytics" + "get_sales_split"
+    from app.agent import connector_plan
+    if not connector_plan.permitted(ctx, connector_slug, tool_name):
+        return {"error": "Tool outside this agent's assigned connectors"}
     conn = ctx.connectors.get(connector_slug)
     qualified = f"{connector_slug}__{tool_name}"
     ctx.used_tools.append(qualified)
@@ -2577,6 +2582,8 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
     from app.agent import approval
     from app.routing.retrieve import is_catalog_tool, is_execute_tool
 
+    if any(not connector_plan.permitted(ctx, connector_slug, action) for action in approval.nested_actions(tool_name, args)):
+        return {"error": "Action outside this agent's assigned toolkits"}
     destructive = bool(hit.destructive if hit is not None else (spec.destructive if spec else False))
     if is_execute_tool(tool_name) and _is_user_mcp(conn):
         # A gateway marks its execute tool destructive because it can run anything; what this call runs is judged by
@@ -2674,7 +2681,10 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
             async with waiting_on(ctx, conn, tool_name):
                 _t0 = _time.monotonic()
                 reused = _sampled_first_page(ctx, connector_slug, tool_name, args) if _is_user_mcp(conn) else None
-                result = reused if reused is not None else await invoke_named(ctx.db, ctx.user, conn, tool_name, args, ctx.attachments)
+                result = reused if reused is not None else await connector_plan.invoke_read(
+                    ctx, conn, tool_name, args,
+                    lambda: invoke_named(ctx.db, ctx.user, conn, tool_name, args, ctx.attachments),
+                )
                 timing = {"connector": connector_slug, "tool": tool_name, "first_ms": int((_time.monotonic() - _t0) * 1000),
                           "prep_ms": int((_t0 - _entered) * 1000)}
                 if reused is not None:
@@ -2717,7 +2727,7 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
             words = source_limit.said(result) if _is_user_mcp(conn) else None
             if words:
                 return await source_limit.mark(ctx.user, connector_slug, words)
-            if cacheable and not (isinstance(result, dict) and result.get("big_table")):  # a sample is not the answer
+            if cacheable and connector_plan.valid(result):  # a sample is not the answer
                 await read_cache.put(ctx.user.id, connector_slug, tool_name, args, result,
                                      ttl=read_cache.ttl_for(args, getattr(ctx.user, "timezone", None)))  # fmt: skip
         # One approval, one action: running the same thing again needs a new card.
@@ -2770,6 +2780,7 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
                     "snippet": compact_payload(payload, 2000),
                 }
             )
+        await connector_plan.completed(ctx, connector_slug, orig_tool, result)
         return payload
     except (ConnectorAuthError, ReauthRequired) as exc:
         conn.health = "auth_expired"
@@ -2885,6 +2896,7 @@ async def run_staff(ctx: RunContext, name: str, args: dict | None = None) -> Any
 
 
 class SearchToolsInput(BaseModel):
+    broad: bool = Field(default=False, description="Expand the scoped catalog if the shortlist misses the right action.")
     query: str = Field(description="The user's request in their own words, with the names, metrics and dates they gave.")
     connector_slug: str | None = Field(
         default=None,
@@ -3425,13 +3437,23 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         """List this user's enabled connectors. Start here when you are unsure which source to use. Other users have different connectors."""
         return dumps_full(await list_user_connectors(ctx))
 
-    async def search_tools_fn(query: str, connector_slug: str | None = None) -> str:
-        """Search this user's tool catalog by capability (what the tool must return). First call without connector_slug so mail, MCP, and marketplace catalogs all expand. Pass the user's request in their own words, keeping names, metrics and dates: gateway catalogs match the right action on the whole request. Returns names and descriptions, not data."""
-        return dumps_full(await search_user_tools(ctx, query, connector_slug))
+    async def search_tools_fn(query: str, connector_slug: str | None = None, broad: bool = False) -> str:
+        """Search this user's tool catalog by capability (what the tool must return). First call without connector_slug so mail, MCP, and marketplace catalogs all expand. Pass the user's request in their own words, keeping names, metrics and dates: gateway catalogs match the right action on the whole request. Returns up to five ranked actions. Use get_tool_schema for missing parameters or broad=true to expand."""
+        from app.agent.connector_plan import shortlist
+        rows = await search_user_tools(ctx, query, connector_slug)
+        return dumps_full(await shortlist(ctx, query, rows, broad=broad))
 
     async def get_tool_schema(connector_slug: str, tool_name: str) -> str:
         """Return the description and JSON schema for one tool so you can fill arguments correctly."""
         return dumps_full(await get_user_tool_schema(ctx, connector_slug, tool_name))
+
+    async def aggregate_connector_reads(reads: list[dict], operation: str = "count") -> str:
+        """Aggregate returned rows from up to four distinct read-only MCP or mail accounts in parallel. Each read needs connector_slug, tool_name, args and field (e.g. orders.price). Use count, sum, min, max or average. No writes or gateway execute."""
+        from app.agent.connector_plan import aggregate
+        try:
+            return dumps_full(await aggregate(ctx, reads, operation))
+        except (ValueError, TypeError, ArithmeticError, LookupError):
+            return dumps_full({"error": "Cannot verify complete reads. Check get_tool_schema, permissions and pagination."})
 
     async def table_to_computer(connector_slug: str, tool_name: str, args: dict[str, Any] | None = None) -> str:
         """Read a data tool's WHOLE table (every page) into files on the computer, for a Python script to filter and compute
@@ -3750,6 +3772,8 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
             description=call_tool.__doc__,
             args_schema=CallToolInput,
         ),
+        StructuredTool.from_function(coroutine=aggregate_connector_reads, name="aggregate_connector_reads",
+                                     description=aggregate_connector_reads.__doc__),
         StructuredTool.from_function(
             coroutine=table_to_computer,
             name="table_to_computer",
@@ -5556,6 +5580,17 @@ async def _run_deep_agent(
         job=job,
         toolkit_assignments=toolkits,
     )
+    from app.agent import connector_plan
+    if not images and not recent_files and not mentions and not teammates and not confirmations:
+        try:
+            direct = await connector_plan.direct(ctx, query)
+        except BaseException:
+            memory_task.cancel()
+            await asyncio.gather(memory_task, return_exceptions=True)
+            raise
+        if direct is not None:
+            await memory_task
+            return direct
     from app.agent import scout as _scout
 
     scout_task = None
