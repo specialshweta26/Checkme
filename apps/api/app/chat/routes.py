@@ -519,23 +519,27 @@ async def chat(
         tally, usage_token = turn_usage.start()
         meter_token = METER.set((user.id, "chat"))  # the per-user daily meter (app/agent/meter.py)
         try:
-            result = await run_deep_agent(
-                db,
-                user,
-                sess.id,
-                request_id,
-                history,
-                agent_text,
-                confirms,
-                workspace_agent=workspace_agent,
-                group=group,
-                teammates=teammates,
-                mentions=mentions,
-                progress=progress,
-                client_kind=(request.headers.get("x-lumio-client") or "web"),
-                images=uploaded_images(user.id, uploads),
-                recent_files=list(working.get("recent_files") or []),
-            )
+            from app import costs
+            async with costs.track() as spend:
+                costs.begin(user.id, "chat", (sess.id, text))
+                costs.mark(request_id=request_id, path="chat")
+                result = await run_deep_agent(
+                    db,
+                    user,
+                    sess.id,
+                    request_id,
+                    history,
+                    agent_text,
+                    confirms,
+                    workspace_agent=workspace_agent,
+                    group=group,
+                    teammates=teammates,
+                    mentions=mentions,
+                    progress=progress,
+                    client_kind=(request.headers.get("x-lumio-client") or "web"),
+                    images=uploaded_images(user.id, uploads),
+                    recent_files=list(working.get("recent_files") or []),
+                )
         except Exception as exc:  # noqa: BLE001
             turn_usage.end(usage_token)
             METER.reset(meter_token)
@@ -554,7 +558,10 @@ async def chat(
         turn_usage.end(usage_token)
         METER.reset(meter_token)
         if isinstance(result, dict):
-            result["usage"] = turn_usage.summary(tally)
+            result["usage"] = turn_usage.summary(tally, {**costs.RATES, **turn_usage.prices()})
+            result["usage"]["processing"] = {
+                k: spend[k] for k in ("llm","decisions","requests","tokens","seconds","e2b","missing","tool_plan") if k in spend
+            }
             try:
                 from app.goals import thread as thread_goal
 

@@ -525,3 +525,18 @@ MCP tools become searchable when the normal catalog sync completes. Remote schem
 need a catalog sync. Retrieved candidate names and prediction IDs never authorize a call.
 Broad discovery ranks up to 400 local hits per search. For larger catalogs, refine the capability
 or search a specific connector. Provider-side result limits still apply.
+
+### Multi-tool reads and cost review
+
+Eligible short analytics, email and calendar requests search the agent’s scoped index.
+Catalog ranking also covers other requests and gateway families as tools are discovered.
+Compare only asks for a primary read and optional supporting read at most once per
+turn context. Predictions grant no permissions and never reorder the local selection.
+A cache hit, insufficient candidates, or a disabled comparison can skip that request.
+Identical eligible MCP reads share a result within a turn until a write invalidates it.
+Table totals describe returned rows only. Check filters, pagination and overlapping
+metrics before interpreting them.
+
+In Quality, open Cost savings and Recent executions for the request ID, comparison
+status, suggested and successful tools, and metered cost estimates. Chat history
+before deployment has no retrospective comparison record.

@@ -143,6 +143,7 @@ function pollProgress(
 }
 
 type TurnUsage = {
+  processing?: {llm?:number; decisions:number; e2b:number; missing:boolean; tool_plan?:{status:string}};
   input: number;
   output: number;
   cached?: number;
@@ -158,7 +159,10 @@ function usageLabel(u?: TurnUsage | null) {
   // "16,828 in · 16,554 cached · 12 out". Cached is the part of the input served from the provider's prompt cache,
   // billed at a fraction of the price. Output is always generated fresh, so it has no cached part.
   const parts = [`${n(u.input)} in`, `${n(u.cached || 0)} cached`, `${n(u.output)} out`];
-  if (u.cost_usd !== null && u.cost_usd !== undefined) {
+  const p = u.processing;
+  if (p && p.llm != null) {
+    parts.push(`Est. LLM $${p.llm.toFixed(6)} · Decisions $${p.decisions.toFixed(6)} (${p.tool_plan?.status || "no comparison"}) · E2B $${p.e2b.toFixed(6)}${p.missing ? " · partial" : ""}`);
+  } else if (u.cost_usd !== null && u.cost_usd !== undefined) {
     parts.push(`$${u.cost_usd < 0.01 ? u.cost_usd.toFixed(4) : u.cost_usd.toFixed(3)}${u.unpriced?.length ? "+" : ""}`);
   }
   return parts.join(" · ");

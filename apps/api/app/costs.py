@@ -16,8 +16,9 @@ from app.config import get_settings
 from app.models import ProcessingCost
 
 CURRENT: ContextVar[dict | None] = ContextVar("processing_cost", default=None)
-FEATURES = ("scheduled", "event", "inbox", "workflow")
+FEATURES = ("chat", "scheduled", "event", "inbox", "workflow")
 RATES = {
+    "gpt-4.1-mini": [0.4,1.6,0.1],
     "text-embedding-3-small": [0.02, 0, 0.02],
     "gpt-6-luna": [0.10, 0.50, 0.01],
     "gpt-5.4-nano": [0.20, 1.25, 0.02],
@@ -113,7 +114,7 @@ async def track(factory=None):
     r = dict(usage=u, mode="off")
     token = CURRENT.set(r)
     try:
-        yield
+        yield u
     except BaseException:
         u["failed"] = True
         raise
@@ -218,6 +219,8 @@ def summarize(records):
                 feature=r.feature,
                 mode=r.mode,
                 path=path,
+                request_id=u.get("request_id"),
+                tool_plan=u.get("tool_plan"),
                 route_llm=u.get("route_llm"),
                 route_decisions=u.get("route_decisions"),
                 compact_draft=u.get("compact_draft", False),

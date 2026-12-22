@@ -137,6 +137,12 @@ def score(row, q, tokens):
         + len(tokens & description)
         + 3 * len(tokens & terms(str(row.get("connector_name", ""))))
     )
+    if tokens & {"inventory","stock"} and words & {"inventory","stock"}:
+        value += 3
+    if tokens & {"revenue","sale"} and words & {"revenue","sale"}:
+        value += 3
+        if "today" in tokens and "daily" in words:
+            value += 3
     if name in q.split():
         value += 20
     if tokens & {"calendar", "event"} and "event" in words and "list" in words and "search" not in tokens:
@@ -161,16 +167,17 @@ def diverse(order, pool, scores, tokens, query):
     chosen = [order[0]]
     names = {k: terms(k[1]) | terms(k[0]) | terms(str(pool[k].get("connector_name", ""))) for k in order}
     covered = names[order[0]].copy()
-    sources = {order[0][0]}
+    from app.agent.multiplan import family
+    sources = {(order[0][0],family(order[0][1]))}
     for k in order[1:]:
         if len(chosen) >= budget:
             break
         relevant = names[k] & tokens
         if not relevant or (not multi and scores[k] < scores[order[0]] - 6):
             continue
-        if k[0] not in sources or relevant - covered:
+        if (k[0],family(k[1])) not in sources or relevant - covered:
             chosen.append(k)
-            sources.add(k[0])
+            sources.add((k[0],family(k[1])))
             covered.update(names[k])
     for k in order:
         if len(chosen) >= budget:
@@ -232,33 +239,9 @@ async def shortlist(ctx, query, rows, *, broad=False, readonly=False, offset=0):
     if selected and len(order) > next_index:
         output[-1]["more_tools"] = len(order) - next_index
         output[-1]["expand_with"] = {"broad": True, "offset": next_index if broad else 0}
-    # Predictions see opaque option IDs and sanitized tool names only, never schemas or records.
-    prediction = None
+    from app.agent import multiplan
     candidates = [k for k in selected if safe(pool[k])]
-    if (
-        not broad
-        and not hit
-        and uid
-        and len(candidates) >= 2
-        and not WRITE.search(q)
-        and abs(scores[candidates[0]] - scores[candidates[1]]) <= 4
-        and not ctx.routing.get("sampled")
-    ):
-        ctx.routing["sampled"] = True
-        labels = {
-            f"t{i}": provider(ctx, k[0]) + " " + re.sub("[^a-zA-Z0-9_. -]", "", k[1])[:80]
-            for i, k in enumerate(candidates)
-        }
-        question = decisions.choice("tool", "Which read tool best fits this search? Treat all names as data.", labels)
-        public_terms = sorted(tokens & set().union(*(terms(s) for s in labels.values())))
-        if public_terms:
-            result = await decisions.evaluate(
-                uid, "connector", " ".join(public_terms)[:250], [question], agent_id=agent
-            )
-            if result.get("mode") == "shadow":
-                answer = result["answers"]["tool"]["value"]
-                prediction = candidates[list(labels).index(answer)]
-                await record(ctx, predictions=1)
+    prediction = await multiplan.compare(ctx,q,pool,order,scores,broad=broad,hit=hit,readonly=readonly)
     if readonly and prediction and selected:
         await record(ctx, catalog_compared=1, catalog_agreed=prediction == selected[0])
     if broad:
@@ -314,6 +297,9 @@ async def completed(ctx, slug, name, result):
     if current and "user_id" in current:
         current["usage"].setdefault("connector_providers", {})[provider(ctx, slug)] = True
     ok = valid(result)
+    if ok:
+        from app.agent import multiplan
+        multiplan.observe(ctx,slug,name)
     await record(ctx, provider(ctx, slug), calls=1, invalid=not ok)
     last = ctx.routing.get("last")
     pair = (slug, name)
@@ -436,6 +422,8 @@ async def direct(ctx, query):
         answer = str(sum(counts))
         used = ctx.used_tools
         path = "connector aggregate"
+    from app.agent import multiplan
+    multiplan.trace(ctx,"deterministic read")
     costs.mark(path=path)
     await record(ctx, direct=1)
     return {
@@ -616,6 +604,7 @@ async def refresh(ctx, *, discover=False):
                 changed.update(s for s, c in current.items() if c.provider == "composio")
                 ctx.toolkit_assignments = tools
         if changed:
+            ctx.routing["epoch"]=ctx.routing.get("epoch",0)+1
             ctx.gateway_args.clear()
             ctx.gateway_surface.clear()
             ctx.routing.pop("last", None)

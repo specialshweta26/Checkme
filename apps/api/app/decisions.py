@@ -165,6 +165,9 @@ async def request(key, body):
 
 async def evaluate(uid, feature, evidence, questions, *, agent_id=None, reference=None, probe=False, watch_id=None):
     if not uid or not get_settings().decisions_enabled:
+        if feature=="connector":
+            from app.agent.multiplan import status
+            status("disabled")
         return {}
     try:
         async with asyncio.timeout(5):
@@ -176,12 +179,14 @@ async def evaluate(uid, feature, evidence, questions, *, agent_id=None, referenc
 
 
 async def _evaluate(uid, feature, evidence, questions, agent_id, reference, probe, watch_id):
+    from app.agent.multiplan import status as planning_status
     r = get_redis()
     mode_key, day = keys(uid)
     mode = (await r.get(mode_key) or b"off").decode()
     if mode.startswith("watch:") and feature == "watch" and watch_id and mode == f"watch:{watch_id}":
         mode = "shadow"
     if feature == "connector" and mode != "shadow":
+        planning_status("compare only disabled")
         return {}
     costs.mode(mode)
     if not probe and mode not in ("shadow", "workflow", "optimize"):
@@ -198,6 +203,7 @@ async def _evaluate(uid, feature, evidence, questions, agent_id, reference, prob
     )
     if not spec.is_openai or not spec.api_key or spec.base_url.rstrip("/") not in ("", "https://api.openai.com/v1"):
         await count(r, day, unsupported=1)
+        if feature=="connector": planning_status("unsupported provider")
         return {}
     scope = hashlib.sha256(spec.api_key.encode()).hexdigest()[:24]
     body = {
@@ -227,14 +233,17 @@ async def _evaluate(uid, feature, evidence, questions, agent_id, reference, prob
     else:
         if int(await r.get(breaker) or 0) >= 4:
             await count(r, day, circuit=1)
+            if feature=="connector": planning_status("provider circuit open")
             return {}
         t = time.monotonic()
         async with SLOTS:
             for attempt in range(2):
                 if not await reserve(r, day, scope):
                     await count(r, day, limited=1)
+                    if feature=="connector": planning_status("budget limit")
                     return {}
                 await count(r, day, requests=1)
+                if feature=="connector": planning_status("provider call incomplete")
                 try:
                     result = await request(spec.api_key, body)
                     costs.decision(result.get("usage"))
@@ -272,7 +281,7 @@ async def _evaluate(uid, feature, evidence, questions, agent_id, reference, prob
             metrics["compared"] = 1
             metrics["agreed"] = int(reference[name] == answer["value"])
     await count(r, day, **metrics)
-    return {"mode": mode, "answers": answers}
+    return {"mode": mode, "answers": answers, **({"cached":bool(raw)} if feature=="connector" else {})}
 
 
 async def compare(uid, result, name, expected):

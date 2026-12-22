@@ -4,9 +4,9 @@ import {useEffect,useState} from "react";
 import styles from "./costs.module.css";
 
 type Row = {feature:string; runs:number; calls:number; llm:number; decisions:number; e2b:number; tokens:number; seconds:number; requests:number; model_tokens:number; missing:number; optimized:number; matched:number; baseline:number; compared:number; paths:Record<string,number>};
-type Run = {route_llm?:number|null;route_decisions?:number|null;compact_draft?:boolean;id:string;at:string;feature:string;mode:string;path:string;models:Record<string,number[]>;llm:number;decisions:number;e2b:number;seconds:number;tokens:number;missing:boolean;failed:boolean};
+type Run = {request_id?:string;tool_plan?:{status:string;compared:string[];suggested:string[];used:string[];reused:number;tables?:number;local?:string[]};route_llm?:number|null;route_decisions?:number|null;compact_draft?:boolean;id:string;at:string;feature:string;mode:string;path:string;models:Record<string,number[]>;llm:number;decisions:number;e2b:number;seconds:number;tokens:number;missing:boolean;failed:boolean};
 type Report = {connector_spend?:Record<string,Record<string,number>>;connectors?:Record<string,Record<string,number>>|null;rows:Row[];recent:Run[];capped:boolean};
-const labels:Record<string,string>={scheduled:"Scheduled jobs", event:"Events & watches", inbox:"Inbox", workflow:"Workflows"};
+const labels:Record<string,string>={chat:"Chat", scheduled:"Scheduled jobs", event:"Events & watches", inbox:"Inbox", workflow:"Workflows"};
 const dollars=(v:number)=>v===0?"$0":(v<0?"−":"")+"$"+Math.abs(v).toFixed(7).replace(/0+$/,"").replace(/\.$/,"");
 const total=(r:Row|Run)=>r.llm+r.decisions+r.e2b;
 
@@ -61,12 +61,20 @@ export function CostPanel({days}:{days:number}){
     <h3>Spend on runs using connectors</h3>
     <div className={styles.scroll}><table><thead><tr><th>Provider</th><th>Runs</th><th>LLM</th><th>Decisions</th><th>E2B</th><th>Total</th></tr></thead>
     <tbody>{Object.entries(data.connector_spend||{}).map(([name,r])=><tr key={name}><th>{name}</th><td>{r.runs}</td><td>{dollars(r.llm)}</td><td>{dollars(r.decisions)}</td><td>{dollars(r.e2b)}</td><td>{dollars(r.llm+r.decisions+r.e2b)}{r.missing?"*":""}</td></tr>)}</tbody></table></div>
-    <p>Whole execution costs already included above. Multiple providers count once under mixed. Standalone chat is excluded from run spend. * Incomplete pricing.</p>
+    <p>Whole execution costs already included above. Multiple providers count once under mixed. Chat tracking starts at deployment. * Incomplete pricing.</p>
    </>}
    <details><summary>How savings are calculated</summary><p>Each optimized attempt is compared with the average LLM and E2B cost of earlier standard or comparison attempts for the same routine, trigger, workflow or inbox group in this period. Savings subtract all three optimized costs. Negative means higher spend. Compare-only Decisions charges are excluded from the baseline. Unmatched attempts have no savings estimate.</p></details>
    <details><summary>Recent executions · {data.recent.length}</summary>
    {data.recent.map(r=><div className={styles.entry} key={r.id}>
      <b>{labels[r.feature]} · {r.path}</b> · {r.mode} · {new Date(r.at).toLocaleString()} · {dollars(total(r))}{r.missing?" (partial)":""}{r.failed?" · failed":""}
+     {r.request_id && <small>Request {r.request_id}</small>}
+     {r.tool_plan && <details style={{overflowWrap:"anywhere"}}>
+       <summary>Decisions · {r.tool_plan.status} · {r.tool_plan.reused} reused reads · {r.tool_plan.tables||0} tables processed</summary>
+       {r.tool_plan.local?.length && <small>Local shortlist · {r.tool_plan.local.join(", ")}</small>}
+       <small>Compared · {r.tool_plan.compared.join(", ")||"None"}</small>
+       <small>Suggested · {r.tool_plan.suggested.join(", ")||"None"}</small>
+       <small>Successful tools · {r.tool_plan.used.join(", ")||"None recorded"}</small>
+     </details>}
      {r.route_llm!=null && r.route_decisions!=null && <small>Routing included above · LLM {dollars(r.route_llm)} · Decisions {dollars(r.route_decisions)}{r.compact_draft?" · Drafted without tools":""}</small>}
      <small>{Object.entries(r.models).map(([m,[i,o,c]])=>m+" · "+i+" in / "+o+" out / "+c+" cached").join(" · ")||"No LLM tokens recorded"} · Models {dollars(r.llm)} · Decisions {r.tokens} tokens ({dollars(r.decisions)}) · E2B {r.seconds.toFixed(2)} s ({dollars(r.e2b)})</small>
    </div>)}</details>

@@ -238,6 +238,9 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
         capped = await _over_user_cap(db, job, user)
         if capped:
             return capped
+        if job.kind=="chat":
+            costs.begin(user.id,"chat",(job.session_id,job.prompt))
+            costs.mark(request_id=str(job.id),path="queued chat")
         if job.kind in ("scheduled","event"):
             costs.begin(user.id,job.kind,(job.agent_id,job.scheduled_task_id,meta.get("automation_id"),job.prompt if job.kind=="scheduled" else ""))
             costs.mark(partial=bool(meta.get("history") or meta.get("next_query")))

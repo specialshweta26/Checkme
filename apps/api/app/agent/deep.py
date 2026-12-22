@@ -2716,8 +2716,23 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
         if getattr(conn,"provider",None)=="composio":
             cacheable=False
         identity = {"revision": connector_plan.revision(conn), "args":args}
+        from app.agent import multiplan
+        action = _action_of(tool_name,args)
+        share = cacheable and _is_user_mcp(conn) and multiplan.read_name(action) and not _full_table(ctx)
+        async def fetch_read():
+            if ctx.call_impl is not None:
+                return await ctx.call_impl(connector_slug,tool_name,args)
+            return await connector_plan.invoke_read(
+                ctx,conn,tool_name,args,lambda:invoke_named(ctx.db,ctx.user,conn,tool_name,args,ctx.attachments)
+            )
+        async def fetch_once():
+            if not share:
+                return await fetch_read()
+            key = connector_plan.digest([connector_slug,tool_name,identity])
+            return await multiplan.once(ctx,key,fetch_read)
         cached = await read_cache.get(ctx.user.id, connector_slug, tool_name, identity) if cacheable else None
         if not cacheable:
+            ctx.routing["epoch"]=ctx.routing.get("epoch",0)+1
             await read_cache.wrote(ctx.user.id, connector_slug)
         from app.agent import source_limit
 
@@ -2731,15 +2746,12 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
             log.info("read cache hit: %s.%s", connector_slug, tool_name)
             ctx.call_timings.append({"connector": connector_slug, "tool": tool_name, "ms": 0, "cached": True})
         elif ctx.call_impl is not None:
-            result = await ctx.call_impl(connector_slug, tool_name, args)
+            result = await fetch_once()
         else:
             async with waiting_on(ctx, conn, tool_name):
                 _t0 = _time.monotonic()
                 reused = _sampled_first_page(ctx, connector_slug, tool_name, args) if _is_user_mcp(conn) else None
-                result = reused if reused is not None else await connector_plan.invoke_read(
-                    ctx, conn, tool_name, args,
-                    lambda: invoke_named(ctx.db, ctx.user, conn, tool_name, args, ctx.attachments),
-                )
+                result = reused if reused is not None else await fetch_once()
                 timing = {"connector": connector_slug, "tool": tool_name, "first_ms": int((_time.monotonic() - _t0) * 1000),
                           "prep_ms": int((_t0 - _entered) * 1000)}
                 if reused is not None:
@@ -2787,6 +2799,16 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
                                      ttl=read_cache.ttl_for(args, getattr(ctx.user, "timezone", None)))  # fmt: skip
         # One approval, one action: running the same thing again needs a new card.
         approval.consume(ctx.confirmations, used_approval)
+        if (is_catalog_tool(tool_name) and _is_user_mcp(conn) and isinstance(result, dict)
+                and not ctx.routing.get("sampled") and getattr(conn,"provider",None)!="composio"):
+            try:
+                q = ctx.query or ""
+                names = slim_search(result, q).get("candidates") or []
+                rows = nested_tool_rows(connector_slug, conn.alias or conn.name, names, "execute", capability_terms(q))
+                if rows:
+                    await connector_plan.shortlist(ctx,q,rows)
+            except Exception:  # noqa: BLE001
+                log.debug("Optional catalog comparison unavailable",exc_info=True)
         note_untrusted(ctx, tool_name)
         result = await _hydrate_opened_mail(ctx, connector_slug, tool_name, result)
         await _track_github_writes(ctx, conn, tool_name, args, result)
@@ -2814,7 +2836,10 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
         if on_computer is not None:
             payload = on_computer  # the rows are in a file on the computer: a script there computes the answer
         else:
-            payload = compact_payload(result, payload_limit) if tool_name in BROWSER_PAGE_TOOLS else fit_payload(result, payload_limit)
+            if cacheable and _is_user_mcp(conn) and multiplan.ANALYTICS.search(ctx.query or "") and isinstance(result,(dict,list)):
+                payload = multiplan.analytics(ctx,result,rid)
+            else:
+                payload = compact_payload(result, payload_limit) if tool_name in BROWSER_PAGE_TOOLS else fit_payload(result, payload_limit)
         if isinstance(payload, dict) and (payload.get("too_large") or payload.get("partial")):
             payload["result_id"] = rid
             if ctx.call_timings and ctx.call_timings[-1].get("tool") == tool_name:
@@ -2835,7 +2860,7 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
                     "snippet": compact_payload(payload, 2000),
                 }
             )
-        await connector_plan.completed(ctx, connector_slug, orig_tool, result)
+        await connector_plan.completed(ctx, connector_slug, action if action!=tool_name else orig_tool, result)
         return payload
     except (ConnectorAuthError, ReauthRequired) as exc:
         conn.health = "auth_expired"
@@ -4490,6 +4515,11 @@ def system_prompt(
         "When the user asks for a chart, plot, HTML report, or downloadable file: fetch the data first, then "
         "render_plot or write_analytics_report with tables and charts, or write_file plus attach_file / publish_file. "
         "Cite the download_url (and preview_url). Never cite sandbox: or /tmp paths — those are not downloadable.\n"
+        "For indexed read candidates use the scoped names directly with call_tool after checking required parameters. "
+        "For independent metrics use complementary actions, even across providers or families. Use listed candidates first "
+        "when relevant. Search if coverage is missing. Avoid redundant checks when the authoritative source supplies the requested metric. "
+        "For a single metric, prefer a filtered total for the exact period. Use column_totals over the complete result, "
+        "or aggregate_result on the stored result ID. Never add overlapping totals. Use the built-in report tool directly. "
         "Data, sales, inventory, KPI, dashboard, and analytics questions: you are a data analyst. Always answer as a report, not a chat recap. "
         "Required sections, in order: title; period/as-of; executive summary; markdown pipe tables for every metric set, time series, and breakdown; findings; recommended actions; downloads. "
         "Numeric rows belong in GitHub-flavored markdown tables (| Metric | Value |), never as bullets or inline 'label: number' lists. "
@@ -5855,6 +5885,9 @@ async def _run_deep_agent(
     # Fixed rules stay in the system prompt (cached by the provider across turns); time, memory, skills, connectors
     # and hints for this turn go in a context message beside the user's message (app/agent/turn_context.py).
     prompt, ctx.turn_context = split_prompt(prompt)
+    from app.agent import multiplan
+    if not matched_skills and not ctx.task_state and not images and not recent_files and not confirmations:
+        ctx.turn_context += await multiplan.prepare(ctx)
     from app.goals import tools as goal_tools
 
     goals_note = await goal_tools.turn_block(ctx)
