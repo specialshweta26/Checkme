@@ -152,7 +152,35 @@ def score(row, q, tokens):
     return value
 
 
-async def shortlist(ctx, query, rows, *, broad=False, readonly=False):
+def diverse(order, pool, scores, tokens, query):
+    """Retain the best hit, then cover additional capabilities and relevant sources."""
+    if not order:
+        return []
+    multi = bool(re.search(r"\b(and|both|compare|across|combine|versus|vs|each|all sources)\b|[,;]", query))
+    budget = 12 if multi else 5
+    chosen = [order[0]]
+    names = {k: terms(k[1]) | terms(k[0]) | terms(str(pool[k].get("connector_name", ""))) for k in order}
+    covered = names[order[0]].copy()
+    sources = {order[0][0]}
+    for k in order[1:]:
+        if len(chosen) >= budget:
+            break
+        relevant = names[k] & tokens
+        if not relevant or (not multi and scores[k] < scores[order[0]] - 6):
+            continue
+        if k[0] not in sources or relevant - covered:
+            chosen.append(k)
+            sources.add(k[0])
+            covered.update(names[k])
+    for k in order:
+        if len(chosen) >= budget:
+            break
+        if k not in chosen and (len(chosen) < 5 or scores[k] >= scores[order[0]] - 6):
+            chosen.append(k)
+    return chosen
+
+
+async def shortlist(ctx, query, rows, *, broad=False, readonly=False, offset=0):
     from app.agent.deep import dumps_full
 
     costs.mark(catalog_searched=True)
@@ -176,9 +204,7 @@ async def shortlist(ctx, query, rows, *, broad=False, readonly=False):
     order = sorted(pool, key=scores.get, reverse=True)
     uid = getattr(ctx.user, "id", None)
     agent = getattr(ctx.agent, "id", None)
-    scope = [
-        (s, str(getattr(c, "id", None)), getattr(c, "server_key", None)) for s, c in sorted(ctx.connectors.items())
-    ]
+    scope = [(s, revision(c)) for s, c in sorted(ctx.connectors.items())]
     cache_key = "connector:rank:" + digest([uid, agent, scope, ctx.toolkit_assignments, q, sorted(pool), readonly])
     hit = False
     if uid and order and not broad and not WRITE.search(q):
@@ -193,7 +219,7 @@ async def shortlist(ctx, query, rows, *, broad=False, readonly=False):
                     hit = True
         except (RedisError, TimeoutError, OSError, ValueError, RuntimeError):
             logging.getLogger(__name__).debug("Connector metrics or cache unavailable")
-    selected = order if broad else order[:5]
+    selected = order[offset : offset + 25] if broad else diverse(order, pool, scores, tokens, q)
     output = guides.copy()
     for i, k in enumerate(selected):
         item = dict(pool[k])
@@ -202,8 +228,10 @@ async def shortlist(ctx, query, rows, *, broad=False, readonly=False):
                 item.pop("parameters", None)
             item["description"] = str(item.get("description", ""))[:220]
         output.append(item)
-    if not broad and len(order) > 5:
-        output[-1]["more_tools"] = len(order) - 5
+    next_index = offset + len(selected) if broad else len(selected)
+    if selected and len(order) > next_index:
+        output[-1]["more_tools"] = len(order) - next_index
+        output[-1]["expand_with"] = {"broad": True, "offset": next_index if broad else 0}
     # Predictions see opaque option IDs and sanitized tool names only, never schemas or records.
     prediction = None
     candidates = [k for k in selected if safe(pool[k])]
@@ -350,6 +378,7 @@ async def direct(ctx, query):
     explicit = text.startswith("Aggregate connector reads: ")
     if not (catalog or mail or explicit) or limits(str(getattr(ctx.agent, "instructions", "") or ""))["search"]:
         return None
+    await refresh(ctx, discover=True)
     if explicit:
         request_data = json.loads(text.split(": ", 1)[1])
         if not isinstance(request_data, dict) or set(request_data) != {"reads", "operation"}:
@@ -420,7 +449,7 @@ async def direct(ctx, query):
 
 
 async def aggregate(ctx, reads, operation):
-    """Preflight the complete batch, then read distinct sources and combine verified returned rows."""
+    """Preflight the complete batch and combine verified returned rows."""
     from app.agent import deep
     from app.execution import reduce_json
 
@@ -430,6 +459,7 @@ async def aggregate(ctx, reads, operation):
         or operation not in ("count", "sum", "average", "min", "max")
     ):
         raise ValueError("Choose one to four reads and a supported operation")
+    await refresh(ctx)
     batch = {}
     for r in reads:
         if not isinstance(r, dict) or set(r) - {"connector_slug", "tool_name", "args", "field"}:
@@ -440,7 +470,7 @@ async def aggregate(ctx, reads, operation):
             not all(isinstance(v, str) and v for v in (slug, name, field))
             or not isinstance(args, dict)
             or not re.fullmatch(r"[\w-]+(?:\.[\w-]+){0,10}", field)
-            or slug in batch
+            or (slug, name) in batch
             or not permitted(ctx, slug, name)
             or not approval.is_read_action(name)
             or is_execute_tool(name)
@@ -496,7 +526,7 @@ async def aggregate(ctx, reads, operation):
         fixed, wrong = deep.check_schema_args(schema, name, args)
         if wrong or fixed != args:
             raise ValueError("Check read parameters")
-        batch[slug] = (name, args, field)
+        batch[(slug, name)] = (args, field)
 
     async def one(slug, name, args, field):
         start = len(ctx.results)
@@ -520,8 +550,73 @@ async def aggregate(ctx, reads, operation):
             raise ValueError
         return values
 
-    parts = await asyncio.gather(*(one(s, *v) for s, v in batch.items()), return_exceptions=True)
+    parts = await asyncio.gather(*(one(s, name, *v) for (s, name), v in batch.items()), return_exceptions=True)
     if any(not isinstance(p, list) for p in parts):
         raise ValueError("Incomplete or paginated results. No aggregate was calculated.")
     values = [n for p in parts for n in p]
-    return {"value": reduce_json({"rows": values}, operation, "rows"), "rows": len(values), "sources": len(parts)}
+    return {
+        "value": reduce_json({"rows": values}, operation, "rows"),
+        "rows": len(values),
+        "sources": len({s for s, _ in batch}),
+    }
+
+
+def revision(conn):
+    return digest(
+        [
+            getattr(conn, field, None)
+            for field in ("id", "provider", "account_id", "server_key", "last_synced_at", "health", "enabled")
+        ]
+    )
+
+
+async def refresh(ctx, *, discover=False):
+    """Reconcile the authorized inventory. A pending call cannot silently switch accounts."""
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.agents.service import (
+        filter_connectors,
+        is_shared_computer,
+        toolkit_assignment_map,
+    )
+    from app.models import AgentConnector, Connector
+    from app.workflows import scope
+
+    if not isinstance(getattr(ctx.db, "wrapped", ctx.db), AsyncSession):
+        return
+    async with ctx.routing.setdefault("inventory_lock", asyncio.Lock()):
+        before = {slug: revision(conn) for slug, conn in ctx.connectors.items()}
+        query = (
+            select(Connector, AgentConnector.agent_id)
+            .outerjoin(AgentConnector, AgentConnector.connector_id == Connector.id)
+            .where(
+                Connector.user_id == ctx.user.id, Connector.enabled.is_(True), Connector.health.in_(("ok", "pending"))
+            )
+            .execution_options(populate_existing=True)
+        )
+        assignments = {}
+        inventory = {}
+        for conn, aid in (await ctx.db.execute(query)).all():
+            inventory[conn.slug] = conn
+            if aid:
+                assignments.setdefault(str(conn.id), []).append(str(aid))
+        allowed = filter_connectors(list(inventory.values()), getattr(ctx.agent, "id", None), [], assignments)
+        current = {c.slug: c for c in scope.filter_connectors(allowed) if not is_shared_computer(c)}
+        current.update({s: c for s, c in ctx.connectors.items() if is_shared_computer(c)})
+        after = {s: revision(c) for s, c in current.items()}
+        changed = {s for s in set(before) | set(after) if before.get(s) != after.get(s)}
+        retired = ctx.routing.setdefault("retired", set())
+        retired.update(changed & set(before))
+        if discover:
+            retired.difference_update(current)
+        if any(c.provider == "composio" for c in current.values()):
+            tools = await toolkit_assignment_map(ctx.db, ctx.user)
+            if tools != ctx.toolkit_assignments:
+                changed.update(s for s, c in current.items() if c.provider == "composio")
+                ctx.toolkit_assignments = tools
+        if changed:
+            ctx.gateway_args.clear()
+            ctx.gateway_surface.clear()
+            ctx.routing.pop("last", None)
+        ctx.connectors = {s: c for s, c in current.items() if s not in retired and (discover or s in before)}

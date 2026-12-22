@@ -494,6 +494,8 @@ async def execute(
                     data = parse_json(text)
                     if isinstance(data, dict) and "responses" in data and (why := collection.failure(data)):
                         raise StepIncomplete({"next_step": "Check the source before retrying.", "root_cause": why}, res)
+                if res.get("execution_plan"):
+                    rec["execution_plan"] = res["execution_plan"]
                 if res.get("structured_rows"):
                     rec.update(data=res["structured_rows"], backend="model_analysis")
                 rec["output"] = _clip(text, MAX_OUTPUT)

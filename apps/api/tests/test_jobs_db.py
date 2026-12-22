@@ -750,3 +750,72 @@ async def test_processing_cost_records_are_scoped(factory, monkeypatch):
         assert record["e2b"]>=.00074
         assert "no prompt stored" not in str(report)
         assert not (await costs.report(db,other.id,1))["recent"]
+
+
+async def test_scoped_search_keeps_small_connector_in_large_catalog(factory, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.models import ToolIndex, DIMS
+    from app.routing import select as routing
+
+    monkeypatch.setattr(routing, "embed_one", AsyncMock(return_value=[1.0] + [0.0] * (DIMS - 1)))
+    async with factory() as db:
+        conns = [SimpleNamespace(id=i, slug=s, server_key=str(uuid.uuid4()), alias="", name=s)
+                 for i, s in enumerate(["store", "warehouse", "excluded"])]
+        for conn, n in zip(conns, [250, 4, 20]):
+            for i in range(n):
+                db.add(ToolIndex(server_key=conn.server_key, tool_name=f"list_sales_{i}", description="sales",
+                                 group="sales", input_schema={}, search_text="sales revenue" if n > 5 else "sales"))
+        await db.flush()
+        hits = await routing.search_tools(db, conns[:2], "sales revenue", 40)
+        assert len(hits) == 40
+        assert {h.slug for h in hits} == {"store", "warehouse"}
+
+
+async def test_live_connector_membership_and_removed_tool(factory, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy import delete, update
+
+    from app.agent import connector_plan, deep
+    from app.models import AgentConnector, Connector, DIMS, ToolIndex, WorkspaceAgent
+    from app.routing import select as routing
+
+    user, agent = await _user_and_agent(factory)
+    monkeypatch.setattr(routing, "embed_one", AsyncMock(return_value=[1.0]+[0.0]*(DIMS-1)))
+    async with factory() as db, factory() as admin:
+        ctx = deep.RunContext(db=db, user=user, agent=agent, connectors={}, call_impl=AsyncMock())
+        slug = "shop"
+        key = "mcp:" + str(uuid.uuid4())
+        conn = Connector(user_id=user.id, name=slug, slug=slug, provider="mcp", kind="mcp", server_key=key, health="ok")
+        admin.add(conn)
+        admin.add(ToolIndex(server_key=key, tool_name="list_sales", description="sales", group="shop",
+                            input_schema={}, read_only=True, search_text="sales"))
+        await admin.commit()
+        assert (await deep.search_user_tools(ctx,"sales"))[0]["tool_name"] == "list_sales"
+        await admin.execute(delete(ToolIndex).where(ToolIndex.server_key==key))
+        await admin.commit()
+        assert (await deep.call_user_tool(ctx,slug,"list_sales",{}))["not_run"]
+        other=WorkspaceAgent(user_id=user.id,name="Other",focus="other",kind="custom")
+        admin.add(other)
+        await admin.flush()
+        admin.add(AgentConnector(agent_id=other.id,connector_id=conn.id))
+        await admin.commit()
+        assert (await deep.call_user_tool(ctx,slug,"list_sales",{}))["not_run"]
+        assert slug not in ctx.connectors
+        await admin.execute(delete(AgentConnector).where(AgentConnector.connector_id==conn.id))
+        await admin.commit()
+        await connector_plan.refresh(ctx,discover=True)
+        assert slug in ctx.connectors
+        await admin.execute(update(Connector).where(Connector.id==conn.id).values(enabled=False))
+        await admin.commit()
+        assert (await deep.call_user_tool(ctx,slug,"list_sales",{}))["not_run"]
+        await admin.delete(conn)
+        await admin.commit()
+        replacement=Connector(user_id=user.id,name=slug,slug=slug,provider="mcp",kind="mcp",server_key=key,health="ok")
+        admin.add(replacement)
+        await admin.commit()
+        assert (await deep.call_user_tool(ctx,slug,"list_sales",{}))["not_run"]
+        await connector_plan.refresh(ctx,discover=True)
+        assert ctx.connectors[slug].id==replacement.id
+        ctx.call_impl.assert_not_awaited()

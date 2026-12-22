@@ -613,11 +613,13 @@ async def _catalog_search(ctx: RunContext, conn, search_name: str, args: dict) -
 
     ttl = int(getattr(get_settings(), "catalog_cache_s", 600) or 0)
     shared = ttl > 0 and ctx.call_impl is None and getattr(ctx.user, "id", None) is not None
-    raw = await read_cache.get(ctx.user.id, conn.slug, search_name, args, ttl=ttl) if shared else None
+    from app.agent.connector_plan import revision
+    identity = {"revision":revision(conn),"args":args}
+    raw = await read_cache.get(ctx.user.id, conn.slug, search_name, identity, ttl=ttl) if shared else None
     if raw is None:
         raw = await _silent_call(ctx, conn, search_name, args)
         if shared:
-            await read_cache.put(ctx.user.id, conn.slug, search_name, args, raw, ttl=ttl)
+            await read_cache.put(ctx.user.id, conn.slug, search_name, identity, raw, ttl=ttl)
     ctx.gateway_args[key] = raw
     return raw
 
@@ -666,6 +668,8 @@ async def _expand_gateway_catalog(ctx: RunContext, conn, query: str) -> list[dic
         if candidate and candidate not in queries:
             queries.append(candidate)
     toolkit = None
+    matched = set()
+    active = None
     search_schema = surface.get("search_schema") or {}
     if getattr(conn, "provider", None) == "composio" and "toolkit" in (search_schema.get("properties") or {}):
         try:
@@ -676,7 +680,10 @@ async def _expand_gateway_catalog(ctx: RunContext, conn, query: str) -> list[dic
                 for row in (conns if isinstance(conns, list) else [])
                 if _active_toolkit(row) and agent_may_use_toolkit(getattr(ctx.agent, "id", None), _active_toolkit(row), ctx.toolkit_assignments)
             ]
-            toolkit = matching_toolkit(allowed, extra_capability_terms(query))
+            active = {_active_toolkit(row) for row in allowed}
+            requested = extra_capability_terms(query)
+            matched = {matching_toolkit([row],requested) for row in allowed} - {None}
+            toolkit = next(iter(matched)) if len(matched)==1 else None
         except Exception:  # noqa: BLE001
             log.warning("composio list_connections failed on expand", exc_info=True)
     parsed: list[dict] = []
@@ -686,18 +693,38 @@ async def _expand_gateway_catalog(ctx: RunContext, conn, query: str) -> list[dic
         if toolkit:
             args["toolkit"] = toolkit
         calls.append(args)
+    if len(matched)>1 and calls:
+        # Search each named authorized toolkit. Merge results even when the first toolkit has hits.
+        calls = [dict(calls[0],toolkit=tk) for tk in sorted(matched)[:6]]
+        queries = [queries[0]] * len(calls)
     # The first wording alone (it usually finds the action); if it finds nothing, the other wordings at once instead
     # of one after another. The first that finds something wins, in order, as before.
     answers: list = []
-    for batch in (calls[:1], calls[1:]):
+    batches = (calls,) if len(matched)>1 else (calls[:1], calls[1:])
+    for batch in batches:
         found = await asyncio.gather(*(_catalog_search(ctx, conn, search_name, a) for a in batch), return_exceptions=True)
         answers.extend(found)
         if any(isinstance(r, dict) and (slim_search(r, q).get("candidates") or []) for r, q in zip(found, queries[len(answers) - len(found):])):
             break
+    combined=[]
     for q, raw in zip(queries, answers):
         if isinstance(raw, BaseException):
             log.warning("gateway catalog search failed on %s: %s", conn.slug, raw)
             continue
+        if isinstance(raw,dict) and active is not None:
+            # A global marketplace search can return tools for apps no longer linked.
+            items = raw.get("candidates") or raw.get("matches") or []
+            linked_items = []
+            for item in items:
+                if not isinstance(item,dict):
+                    continue
+                tk = str(item.get("toolkit") or "").lower()
+                if tk and not agent_may_use_toolkit(getattr(ctx.agent,"id",None),tk,ctx.toolkit_assignments):
+                    continue
+                if tk and tk not in active and item.get("no_auth") is not True:
+                    continue
+                linked_items.append(item)
+            raw = {**raw,"matches":[],"candidates":linked_items}
         slim = slim_search(raw, q) if isinstance(raw, dict) else {"candidates": []}
         parsed = [item for item in (slim.get("candidates") or []) if isinstance(item, dict)]
         if isinstance(raw, dict):
@@ -712,8 +739,10 @@ async def _expand_gateway_catalog(ctx: RunContext, conn, query: str) -> list[dic
             if name and (item.get("arguments") or item.get("read_only")):
                 ctx.gateway_args[(conn.slug, name)] = {"fields": list(item.get("arguments") or []), "required": list(item.get("required") or []),
                                                        "read_only": bool(item.get("read_only")), "schema": item.get("schema") or {}}  # fmt: skip
-        if parsed:
+        combined.extend(parsed)
+        if parsed and len(matched)<=1:
             break
+    parsed = combined
     rows = nested_tool_rows(
         conn.slug,
         conn.alias or conn.name,
@@ -1064,6 +1093,8 @@ async def _hydrate_opened_mail(ctx: RunContext, slug: str, tool_name: str, resul
 
 
 async def list_user_connectors(ctx: RunContext) -> list[dict]:
+    from app.agent.connector_plan import refresh
+    await refresh(ctx, discover=True)
     cards: dict[str, ServerCard] = {}
     keys = [c.server_key for c in ctx.connectors.values() if getattr(c, "server_key", None)]
     if keys and ctx.db is not None:
@@ -1142,8 +1173,12 @@ async def _connected_marketplace_apps(ctx: RunContext) -> list[dict]:
     return out
 
 
-async def search_user_tools(ctx: RunContext, query: str, connector_slug: str | None = None) -> list[dict]:
+async def search_user_tools(ctx: RunContext, query: str, connector_slug: str | None = None, *, broad: bool=False) -> list[dict]:
+    from app.agent.connector_plan import refresh
+    await refresh(ctx, discover=True)
     conns = list(ctx.connectors.values())
+    if connector_slug in ctx.routing.get("retired",set()):
+        return [_no_connector(ctx,connector_slug)]
     if connector_slug:
         conn = ctx.connectors.get(connector_slug)
         if conn is None:
@@ -1153,7 +1188,9 @@ async def search_user_tools(ctx: RunContext, query: str, connector_slug: str | N
             conn = ctx.connectors[real]
         if keep_connector_scope(getattr(conn, "provider", None), query):
             conns = [conn]
-    hits = await search_tools(ctx.db, conns, query, 40) if ctx.db is not None else []
+    # Broad searches can explore a large catalog in pages. Keep the ordinary search bounded.
+    limit = 400 if broad else min(120,max(40,len(conns)*3))
+    hits = await search_tools(ctx.db, conns, query, limit) if ctx.db is not None else []
     q = (query or "").lower()
     wanted: set[tuple[str, str]] = set()
     mail_conns = [c for c in conns if c.provider in {"gmail", "outlook"}]
@@ -1300,6 +1337,7 @@ async def search_user_tools(ctx: RunContext, query: str, connector_slug: str | N
         }
         for i, hit in enumerate(hits)
     ]
+    ctx.routing.setdefault("indexed",set()).update((h.slug,h.tool_name) for h in hits)
     nested: list[dict] = []
     expand = []
     for conn in conns:
@@ -1310,7 +1348,9 @@ async def search_user_tools(ctx: RunContext, query: str, connector_slug: str | N
             and not is_catalog_tool(row["tool_name"])
             and row["tool_name"] not in GATEWAY_EXECUTE_NAMES
         ]
-        if already:
+        if already and not broad and not any(
+            row["connector_slug"] == conn.slug and is_catalog_tool(row["tool_name"]) for row in local
+        ):
             continue
         if connecting and getattr(conn, "provider", None) == "composio":
             continue
@@ -2125,11 +2165,17 @@ def check_gateway_args(known: dict | None, tool_name: str, args: dict) -> dict |
 
 
 async def get_user_tool_schema(ctx: RunContext, connector_slug: str, tool_name: str) -> dict:
+    from app.agent import connector_plan
+    await connector_plan.refresh(ctx)
+    if connector_slug in ctx.routing.get("retired",set()):
+        return _no_connector(ctx,connector_slug)
     if connector_slug not in ctx.connectors:
         real, glued = resolve_slug(ctx, connector_slug)
         if not real:
             return _no_connector(ctx, connector_slug)
         connector_slug, tool_name = real, (f"{glued}__{tool_name}" if glued and not str(tool_name).startswith(glued + "__") else tool_name)
+    if not connector_plan.permitted(ctx,connector_slug,tool_name):
+        return {"error":"Tool outside this agent's assigned connectors"}
     conn = ctx.connectors.get(connector_slug)
     hits = await load_named(ctx.db, [conn], {(connector_slug, tool_name)}) if ctx.db is not None else []
     if not hits:
@@ -2476,6 +2522,10 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
     orig_args = dict(args)
     from app.agent.computer_harness import desktop_tool_slug
 
+    from app.agent import connector_plan
+    await connector_plan.refresh(ctx)
+    if connector_slug in ctx.routing.get("retired",set()):
+        return {"error":"Connection changed. Search authorized tools again.", "not_run": True}
     connector_slug = desktop_tool_slug(ctx, connector_slug, tool_name)
     if connector_slug not in ctx.connectors:
         real, glued = resolve_slug(ctx, connector_slug)
@@ -2484,7 +2534,6 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
         connector_slug = real
         if glued and not str(tool_name).startswith(glued + "__"):
             tool_name = f"{glued}__{tool_name}"  # "gateway__funnel-analytics" + "get_sales_split"
-    from app.agent import connector_plan
     if not connector_plan.permitted(ctx, connector_slug, tool_name):
         return {"error": "Tool outside this agent's assigned connectors"}
     conn = ctx.connectors.get(connector_slug)
@@ -2494,6 +2543,8 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
     if ctx.db is not None:
         recovered = await load_named(ctx.db, [conn], {(connector_slug, tool_name)})
         hit = recovered[0] if recovered else None
+        if hit is None and (connector_slug,tool_name) in ctx.routing.get("indexed",set()):
+            return {"error":"Tool removed. Search the current catalog again.", "not_run":True}
     spec = next((s for s in MAIL_CALENDAR_TOOLS if s.name == tool_name), None)
     if tool_name in {"browser_handoff", "computer_handoff"}:
         from app.agent import approval as _approval
@@ -2661,7 +2712,11 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
         if cacheable and _is_user_mcp(conn):  # reads only: a call that changes data is sent exactly as approved
             # Names this source answered to before for this action (it ignored the agent's own): renamed, same values.
             args, _pre = await arg_repair.apply_learned(ctx.user.id, connector_slug, tool_name, args, _action_of(tool_name, args))
-        cached = await read_cache.get(ctx.user.id, connector_slug, tool_name, args) if cacheable else None
+        # The linked account behind a marketplace action can change without a new local row.
+        if getattr(conn,"provider",None)=="composio":
+            cacheable=False
+        identity = {"revision": connector_plan.revision(conn), "args":args}
+        cached = await read_cache.get(ctx.user.id, connector_slug, tool_name, identity) if cacheable else None
         if not cacheable:
             await read_cache.wrote(ctx.user.id, connector_slug)
         from app.agent import source_limit
@@ -2728,7 +2783,7 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
             if words:
                 return await source_limit.mark(ctx.user, connector_slug, words)
             if cacheable and connector_plan.valid(result):  # a sample is not the answer
-                await read_cache.put(ctx.user.id, connector_slug, tool_name, args, result,
+                await read_cache.put(ctx.user.id, connector_slug, tool_name, {"revision":identity["revision"],"args":args}, result,
                                      ttl=read_cache.ttl_for(args, getattr(ctx.user, "timezone", None)))  # fmt: skip
         # One approval, one action: running the same thing again needs a new card.
         approval.consume(ctx.confirmations, used_approval)
@@ -2897,6 +2952,7 @@ async def run_staff(ctx: RunContext, name: str, args: dict | None = None) -> Any
 
 class SearchToolsInput(BaseModel):
     broad: bool = Field(default=False, description="Expand the scoped catalog if the shortlist misses the right action.")
+    offset: int = Field(default=0, ge=0, le=10000, description="For broad searches use expand_with.offset for subsequent pages.")
     query: str = Field(description="The user's request in their own words, with the names, metrics and dates they gave.")
     connector_slug: str | None = Field(
         default=None,
@@ -3437,18 +3493,18 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         """List this user's enabled connectors. Start here when you are unsure which source to use. Other users have different connectors."""
         return dumps_full(await list_user_connectors(ctx))
 
-    async def search_tools_fn(query: str, connector_slug: str | None = None, broad: bool = False) -> str:
-        """Search this user's tool catalog by capability (what the tool must return). First call without connector_slug so mail, MCP, and marketplace catalogs all expand. Pass the user's request in their own words, keeping names, metrics and dates: gateway catalogs match the right action on the whole request. Returns up to five ranked actions. Use get_tool_schema for missing parameters or broad=true to expand."""
+    async def search_tools_fn(query: str, connector_slug: str | None = None, broad: bool = False, offset: int=0) -> str:
+        """Search this user's tool catalog by capability (what the tool must return). First call without connector_slug so mail, MCP, and marketplace catalogs all expand. Pass the user's request in their own words, keeping names, metrics and dates: gateway catalogs match the right action on the whole request. Combine as many relevant tools and sources as needed, including multiple actions per connector. Use get_tool_schema for missing parameters. For uncovered parts search each capability separately or use broad=true and follow expand_with for more pages."""
         from app.agent.connector_plan import shortlist
-        rows = await search_user_tools(ctx, query, connector_slug)
-        return dumps_full(await shortlist(ctx, query, rows, broad=broad))
+        rows = await search_user_tools(ctx, query, connector_slug,broad=broad)
+        return dumps_full(await shortlist(ctx, query, rows, broad=broad,offset=offset))
 
     async def get_tool_schema(connector_slug: str, tool_name: str) -> str:
         """Return the description and JSON schema for one tool so you can fill arguments correctly."""
         return dumps_full(await get_user_tool_schema(ctx, connector_slug, tool_name))
 
     async def aggregate_connector_reads(reads: list[dict], operation: str = "count") -> str:
-        """Aggregate returned rows from up to four distinct read-only MCP or mail accounts in parallel. Each read needs connector_slug, tool_name, args and field (e.g. orders.price). Use count, sum, min, max or average. No writes or gateway execute."""
+        """Aggregate up to four distinct read tools in parallel, including tools on the same MCP or mail account. Each read needs connector_slug, tool_name, args and field (e.g. orders.price). Use count, sum, min, max or average. No writes or gateway execute."""
         from app.agent.connector_plan import aggregate
         try:
             return dumps_full(await aggregate(ctx, reads, operation))

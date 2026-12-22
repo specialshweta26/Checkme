@@ -90,6 +90,7 @@ async def search_tools(db: AsyncSession, connectors: list[Connector], query: str
     vec_lit = "[" + ",".join(f"{x:.7f}" for x in vector) + "]"
     sql = text(
         """
+        WITH scored AS (
         SELECT tool_name, description, "group", input_schema, read_only, destructive,
                requires, produces, server_key,
                (1 - (embedding <=> CAST(:vec AS vector))) AS vscore,
@@ -103,10 +104,14 @@ async def search_tools(db: AsyncSession, connectors: list[Connector], query: str
                 OR (:tsq <> '' AND search_tsv @@ to_tsquery('simple', :tsq))
                 OR replace(tool_name, '_', ' ') ILIKE ANY(:likes)
               )
-        ORDER BY (COALESCE(1 - (embedding <=> CAST(:vec AS vector)), 0) * 0.7
-                  + CASE WHEN :tsq = '' THEN 0
-                         ELSE COALESCE(ts_rank(search_tsv, to_tsquery('simple', :tsq)), 0)
-                    END * 0.3) DESC
+        ), ranked AS (
+            SELECT scored.*, COALESCE(vscore,0)*0.7 + tscore*0.3 AS relevance,
+                   row_number() OVER (PARTITION BY server_key
+                       ORDER BY COALESCE(vscore,0)*0.7 + tscore*0.3 DESC, tool_name) AS position_in_source
+            FROM scored
+        )
+        SELECT * FROM ranked
+        ORDER BY LEAST(position_in_source, 4), relevance DESC, server_key, tool_name
         LIMIT :limit
         """
     )
@@ -141,7 +146,7 @@ async def search_tools(db: AsyncSession, connectors: list[Connector], query: str
                 )
             )
     hits.sort(key=lambda h: h.score, reverse=True)
-    per_conn = max(3, limit // max(1, len(connectors)))
+    per_conn = max(1, limit // max(1, len(connectors)))
     picked: list[ToolHit] = []
     used: set[tuple[str, str]] = set()
     counts: dict[str, int] = defaultdict(int)

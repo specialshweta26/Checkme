@@ -485,9 +485,9 @@ routing including E2B where configured. Failed reads are reported without replay
 ### Connector discovery and execution
 
 Agent turns in chat, workflows, scheduled jobs and events share the scoped connector catalog.
-Search returns up to five ranked actions, plus applicable gateway guidance. The first two actions
+Search normally returns five ranked actions and can surface up to twelve for multi-part requests, plus applicable gateway guidance. The first two actions
 can include compact schemas. Ask for `get_tool_schema` on demand or use `search_tools` with
-`broad=true` to expand results. Only successful read selections can influence the ten-minute
+`broad=true` to expand results in pages of 25. Search individual capabilities or scope a follow-up to one connector for deeper coverage. Only successful read selections can influence the ten-minute
 ranking cache. Cache identity includes the account, agent, connector IDs, toolkit assignments,
 query and eligible candidates. Current permissions and confirmation checks still apply.
 
@@ -505,7 +505,7 @@ For explicit bounded aggregation, use a saved instruction like the following wit
 Aggregate connector reads: {"operation":"sum","reads":[{"connector_slug":"shop","tool_name":"list_orders","args":{},"field":"orders.amount"},{"connector_slug":"wholesale","tool_name":"list_orders","args":{},"field":"orders.amount"}]}
 ```
 
-The agent can also use `aggregate_connector_reads`. It accepts one to four distinct accounts,
+The agent can also use `aggregate_connector_reads`. It accepts one to four distinct connector and tool pairs per batch, including multiple tools from the same account,
 indexed read-only MCP tools with unambiguous read names or supported built-in mail/calendar reads.
 Count, sum, min, max and average operate on returned arrays. Pagination markers, missing fields
 and incomplete results stop aggregation. Gateway execute, writes and unsupported connectors
@@ -517,3 +517,11 @@ comparison charges and provider spend. The latter attributes the whole tracked r
 provider, catalog or mixed, including any unrelated steps. These figures overlap execution totals.
 Chat search counters are included. Chat spend is outside the four-feature ledger.
 Agreement is descriptive and does not establish business correctness.
+
+Connector membership and assignments are refreshed at discovery and checked again at
+schema lookup and execution. Removing, disabling or replacing a connector during a turn
+invalidates previous candidates. A changed account must be discovered again. Newly connected
+MCP tools become searchable when the normal catalog sync completes. Remote schema changes
+need a catalog sync. Retrieved candidate names and prediction IDs never authorize a call.
+Broad discovery ranks up to 400 local hits per search. For larger catalogs, refine the capability
+or search a specific connector. Provider-side result limits still apply.

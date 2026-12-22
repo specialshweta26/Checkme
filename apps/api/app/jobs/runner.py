@@ -449,7 +449,8 @@ async def _triage_event(db, job: AgentJob, user, agent) -> str | None:
         action = execution.event_action(row, job.meta or {})
         if action:
             job.meta = {**job.meta, "verified_connector_action": True}
-        if action and execution.plan(action).direct:
+        from app.agent.connector_plan import CATALOG, MAIL
+        if action and (execution.plan(action).direct or CATALOG.fullmatch(action.strip()) or MAIL.fullmatch(action.strip()) or action.startswith("Aggregate connector reads: ")):
             job.meta = {**job.meta, "trusted_plan": True, "triage": inbound.Triage(inbound.BRIEF, by="rule").as_meta()}
             return None
     from app import decisions, optimization

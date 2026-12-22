@@ -230,6 +230,7 @@ def make_step_runner(user_id, wf_name: str, run_id=None):
             return {
                 "incomplete": report,
                 "structured_rows": result.get("structured_rows"),
+                "execution_plan": result.get("execution_plan"),
                 "text": text,
                 "used_tools": [str(t) for t in (result.get("used_tools") or [])],
                 "pending": bool(job_id),
