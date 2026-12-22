@@ -172,20 +172,13 @@ async def prepare(ctx):
     try:
         # Use capability words, excluding customer names, account identifiers and free text.
         keys = set(ANALYTICS.findall(q.lower()) + MAIL.findall(q.lower()))
-        if keys & {"inventory", "stock"}:
-            keys.update(["inventory", "stock"])
-        if keys & {"sales", "revenue"}:
-            keys.update(["sales", "revenue"])
-        if keys & {"email", "emails", "mail", "inbox"}:
-            keys.update(["messages", "thread"])
-        if keys & {"meeting", "meetings", "calendar"}:
-            keys.add("events")
         hits = await deep.search_tools(ctx.db, conns, " ".join(sorted(keys)), 60)
         rows = []
-        for h in hits:
+        for position,h in enumerate(hits):
             if not read_name(h.tool_name) or h.destructive or not cp.permitted(ctx, h.slug, h.tool_name):
                 continue
-            if not cp.terms(h.tool_name) & cp.terms(" ".join(keys)):
+            # Keep semantic results even without matching words. The index also ranks by embedding.
+            if position>=6 and not cp.terms(h.tool_name+" "+str(h.description)) & cp.terms(" ".join(keys)):
                 continue
             rows.append(
                 dict(

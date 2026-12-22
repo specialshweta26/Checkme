@@ -46,8 +46,8 @@ def test_catalog_tools_are_penalized():
     assert data > catalog
 
 
-def test_gateway_search_query_omits_codes_and_expands_stock():
-    q = gateway_search_query("one8 inventory left")
+def test_gateway_search_query_omits_codes_and_retains_model_terms():
+    q = gateway_search_query("one8 inventory left stock")
     assert "inventory" in q
     assert "stock" in q
     assert "one8" not in q

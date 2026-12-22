@@ -99,11 +99,6 @@ GATEWAY_EXECUTE_NAMES = ("gateway__execute", "execute", "COMPOSIO_MULTI_EXECUTE_
 GATEWAY_RESOLVE_NAMES = ("gateway__resolve", "resolve", "COMPOSIO_GET_TOOL_SCHEMAS")
 EXECUTE_TOOLS = frozenset(GATEWAY_EXECUTE_NAMES)
 
-_CAP_EXPAND = {
-    "inventory": ("stock",),
-    "stock": ("inventory",),
-}
-
 _MAIL_QUERY_HINTS = (
     "email",
     "e-mail",
@@ -245,14 +240,8 @@ def is_execute_tool(name: str) -> bool:
 
 
 def gateway_search_query(query: str) -> str:
-    """Capability phrase for a nested gateway catalog (omit entity codes, expand synonyms)."""
-    terms = [t for t in capability_terms(query) if not re.search(r"\d", t)]
-    extra: list[str] = []
-    for term in terms:
-        for alias in _CAP_EXPAND.get(term, ()):
-            if alias not in terms and alias not in extra:
-                extra.append(alias)
-    text = " ".join([*terms, *extra])
+    """Keep the caller's capability terms and omit entity codes."""
+    text = " ".join(t for t in capability_terms(query) if not re.search(r"\d", t))
     return text or capability_query(query)
 
 

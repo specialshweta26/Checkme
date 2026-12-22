@@ -10,7 +10,7 @@ import time as _time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from langchain_core.tools import StructuredTool
@@ -2524,7 +2524,8 @@ def _no_connector(ctx: RunContext, slug: str) -> dict:
             "connected": sorted(ctx.connectors)}  # fmt: skip
 
 
-async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, args: dict | None = None) -> Any:
+async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, args: dict | None = None,
+                         *, requested_metric: str | None = None, evidence_role: str | None = None) -> Any:
     from app.agent import cancel as run_cancel
 
     _entered = _time.monotonic()  # the checks before the call (schema, gateway action, approval) are timed as prep_ms
@@ -2851,14 +2852,14 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
             payload_limit = CONNECTOR_RESULT_CHARS
         issue = ""
         if cacheable and tool_name not in BROWSER_PAGE_TOOLS:
-            issue = coverage.check(ctx,action,tool_name,args,result,rid)
+            issue = coverage.check(ctx,action,tool_name,args,result,rid,requested_metric,evidence_role)
             if issue:
                 ctx.results[-1]["coverage_issue"]=issue
         on_computer = await _table_to_computer(ctx, connector_slug, tool_name, rid, result) if _is_user_mcp(conn) else None
         if on_computer is not None:
             payload = on_computer  # the rows are in a file on the computer: a script there computes the answer
         else:
-            if cacheable and (multiplan.ANALYTICS.search(ctx.query or "") or re.search(r"\b(profile|dataset|schema|aggregate|breakdown|statistics|duplicates|analyze|analyse|totals?)\b",ctx.query or "",re.I)) and isinstance(result,(dict,list)) and tool_name not in BROWSER_PAGE_TOOLS:
+            if cacheable and (coverage.binding(ctx.query or "",requested_metric) or multiplan.ANALYTICS.search(ctx.query or "") or re.search(r"\b(profile|dataset|schema|aggregate|breakdown|statistics|duplicates|analyze|analyse|totals?)\b",ctx.query or "",re.I)) and isinstance(result,(dict,list)) and tool_name not in BROWSER_PAGE_TOOLS:
                 from app.agent import profiling
                 base = multiplan.analytics(ctx,result,rid) if _is_user_mcp(conn) else fit_payload(result,payload_limit)
                 payload = profiling.attach(ctx,result,base,rid)
@@ -3006,7 +3007,7 @@ async def run_staff(ctx: RunContext, name: str, args: dict | None = None) -> Any
 class SearchToolsInput(BaseModel):
     broad: bool = Field(default=False, description="Expand the scoped catalog if the shortlist misses the right action.")
     offset: int = Field(default=0, ge=0, le=10000, description="For broad searches use expand_with.offset for subsequent pages.")
-    query: str = Field(description="The user's request in their own words, with the names, metrics and dates they gave.")
+    query: str = Field(description="Keep the original names, measures and dates and include relevant equivalent concepts inferred from the request.")
     connector_slug: str | None = Field(
         default=None,
         description="Leave empty on the first search so every catalog expands. Set only after a data tool from that connector already appeared.",
@@ -3025,6 +3026,11 @@ class CallToolInput(BaseModel):
         default_factory=dict,
         description="Arguments from the tool schema. For a gateway execute tool this is usually {tool_name, arguments}.",
     )
+
+
+class ScopedCallInput(CallToolInput):
+    requested_metric: str | None = Field(default=None, max_length=100, description="For analytics, quote the exact measure phrase from the user. Map equivalent concepts by meaning using the schema, even if tool names differ. Reuse the phrase across sources.")
+    evidence_role: Literal["overall","subset","context"] | None = Field(default=None, description="Does this read cover the requested scope, only one slice, or supporting context? Decide from the tool description, filters and grain.")
 
 
 class StaffInput(BaseModel):
@@ -3577,9 +3583,11 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
             _FULL_TABLE.reset(token)
         return dumps_full(out)
 
-    async def call_tool(connector_slug: str, tool_name: str, args: dict[str, Any] | None = None) -> str:
+    async def call_tool(connector_slug: str, tool_name: str, args: dict[str, Any] | None = None,
+                        requested_metric: str | None = None, evidence_role: str | None = None) -> str:
         """Run a tool on one of this user's connectors now. Do not use this to send or fetch if the user named a future time — call schedule_task instead. Catalog/search/resolve/list tools are not answers. Results come back whole; only one too big for the model shows the first rows of each list, and inspect_result reads the rest."""
-        return dumps_full(await call_user_tool(ctx, connector_slug, tool_name, args))  # already fitted to the model
+        scope = {"requested_metric":requested_metric,"evidence_role":evidence_role} if requested_metric else {}
+        return dumps_full(await call_user_tool(ctx, connector_slug, tool_name, args, **scope))
 
     async def schedule_task(prompt: str, agent_name: str = "") -> str:
         """Queue work for a future time on this agent's own routines (or on a named agent with agent_name). Required when the user says in N minutes, later, tonight, tomorrow, every day, or any clock. Pass their full request. Do not fetch data or send mail in this turn. Scheduled git pushes, PRs and merges still wait for the user's approval."""
@@ -3881,7 +3889,7 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
             coroutine=call_tool,
             name="call_tool",
             description=call_tool.__doc__,
-            args_schema=CallToolInput,
+            args_schema=ScopedCallInput,
         ),
         StructuredTool.from_function(coroutine=aggregate_connector_reads, name="aggregate_connector_reads",
                                      description=aggregate_connector_reads.__doc__),
@@ -4545,6 +4553,9 @@ def system_prompt(
         "When the user asks for a chart, plot, HTML report, or downloadable file: fetch the data first, then "
         "render_plot or write_analytics_report with tables and charts, or write_file plus attach_file / publish_file. "
         "Cite the download_url (and preview_url). Never cite sandbox: or /tmp paths — those are not downloadable.\n"
+        "For analytical reads, reason about synonyms, domain jargon and units from the user's request, descriptions and schemas. "
+        "Include equivalent business terms in search_tools queries. On call_tool always supply requested_metric and evidence_role outside args for these reads. "
+        "After reading, check actual fields and grain against the requested concept. If the mapping is ambiguous, inspect the schema or ask. "
         "Use data_profile to check grain, missing values, duplicates, date coverage and candidate keys before aggregation. "
         "Profiles cover examined rows only. Verify joins and filters. Never sum rates or overlapping snapshots. "
         "Inspect path $profile for omitted columns. Use aggregate_result over the stored rows for totals. "

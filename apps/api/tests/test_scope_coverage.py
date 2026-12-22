@@ -72,14 +72,38 @@ def test_metadata_cannot_clear_missing_data():
     assert cv.unresolved(ctx)
 
 
-def test_dynamic_vocabulary_and_opaque_table(monkeypatch):
-    from app.routing import retrieve
-
-    monkeypatch.setattr(retrieve, "_CAP_EXPAND", {"passengers": ("riders",), "riders": ("passengers",)})
+def test_dynamic_vocabulary_and_opaque_table():
     ctx = deep.RunContext(db=None, user=Obj(id="u"), connectors={}, query="total passengers today")
-    assert cv.metrics(ctx.query, "get_daily_riders")
-    assert cv.check(ctx, "get_daily_riders", "get_daily_riders", {}, {"hasMore": True}, "r1")
+    assert not cv.binding(ctx.query, "unrequested measure")
+    assert cv.check(ctx, "get_daily_riders", "get_daily_riders", {}, {"hasMore": True}, "r1", "passengers", "overall")
     assert not cv.check(ctx, "get_passengers", "get_passengers", {}, {"count": 7}, "r2")
     assert not cv.unresolved(ctx)
     assert cv.check(ctx, "get_data", "get_data", {}, {"rows": [{"col1": 5}], "nextCursor": "more"}, "r3")
     assert cv.unresolved(ctx)
+
+
+@pytest.mark.asyncio
+async def test_llm_binding_is_local_and_does_not_bypass_page_checks(monkeypatch):
+    ctx = deep.RunContext(db=None, user=Obj(id="u"), connectors={}, query="How many people boarded?")
+    received = []
+
+    async def fake_call(c, slug, tool, args, **mapping):
+        received.append((args, mapping))
+        reason = cv.check(c, tool, tool, args, {"nextCursor": "more", "items": [{"n": 9}]}, "r1", **mapping)
+        return {"warning": reason}
+
+    monkeypatch.setattr(deep, "call_user_tool", fake_call)
+    call = next(t for t in deep.harness_tools(ctx) if t.name == "call_tool")
+    raw = await call.coroutine(
+        connector_slug="transit",
+        tool_name="get_ridership",
+        args={"route": "A"},
+        requested_metric="people boarded",
+        evidence_role="overall",
+    )
+    assert "only part" in raw and received[0][0] == {"route": "A"}
+    assert ctx.routing["plan"]["semantic_reads"] == 1
+    cv.check(ctx, "get_service_info", "get_service_info", {}, {"status": "ok"}, "r2", "people boarded", "context")
+    assert cv.unresolved(ctx)
+    cv.check(ctx, "get_entries", "get_entries", {}, {"n": 10}, "r3", "people boarded", "overall")
+    assert not cv.unresolved(ctx)

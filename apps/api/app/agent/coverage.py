@@ -61,13 +61,8 @@ def subset(query, name):
 
 
 def metrics(query, name):
-    from app.routing.retrieve import gateway_search_query
-
-    # Apply the same vocabulary expansion as catalog discovery, including future aliases.
-    q = words(query) | words(gateway_search_query(query))
-    label = name.split("__")[-1]
-    tool = words(label)
-    tool |= words(gateway_search_query(re.sub(r"[_\.-]", " ", label)))
+    q = words(query)
+    tool = words(name.split("__")[-1])
     common = (
         (q & tool)
         - TIME
@@ -231,16 +226,30 @@ def comparable_totals(data, sent, metric):
     return out
 
 
-def check(ctx, action, tool, args, data, rid):
+def binding(query, metric):
+    """A model can align a read to the user's words, never invent a new scope."""
+    if not isinstance(metric, str) or not metric.strip() or len(metric) > 100:
+        return set()
+    selected = " ".join(metric.casefold().split())
+    if not re.search(r"(?<!\w)" + re.escape(selected) + r"(?!\w)", " ".join(query.casefold().split())):
+        return set()
+    return metrics(selected, selected) or {selected}
+
+
+def check(ctx, action, tool, args, data, rid, requested_metric=None, evidence_role=None):
     from app.agent import deep, multiplan
 
     query = ctx.query or ""
-    if isinstance(data,dict) and data.get("saved_to_computer_dir"):
+    if isinstance(data, dict) and data.get("saved_to_computer_dir"):
         # The in-memory preview is intentionally partial. Full rows are in the spool.
         return ""
-    if not intent(query) or not multiplan.read_name(action):
+    bound = binding(query, requested_metric)
+    if not (intent(query) or bound) or not multiplan.read_name(action):
         return ""
-    matched = metrics(query, action)
+    matched = bound or metrics(query, action)
+    if bound:
+        plan = multiplan.trace(ctx)
+        plan["semantic_reads"] = plan.get("semantic_reads", 0) + 1
     if not matched and isinstance(data, dict):
         fields = list(data)[:48]
         for section in ("data", "totals", "summary"):
@@ -268,6 +277,8 @@ def check(ctx, action, tool, args, data, rid):
         return ""
     sent = arg_repair.inner(tool, args)[1]
     reason = problem(query, action, sent, data, deep._now(getattr(ctx.user, "timezone", "")).date())
+    if not reason and bound and evidence_role == "subset" and not GROUP.search(query):
+        reason = "the selected read covers only a subset of the requested measure"
     state = ctx.routing.setdefault("coverage", {})
     if not reason:
         if (
@@ -292,7 +303,9 @@ def check(ctx, action, tool, args, data, rid):
         item = state.setdefault(metric, {"issues": set(), "evidence": set()})
         if reason:
             item["issues"].add(reason)
-        elif not re.search(r"(?:^|[_.-])(status|schema|metadata|catalog|definitions?|health)$", action, re.I):
+        elif evidence_role != "context" and not re.search(
+            r"(?:^|[_.-])(status|schema|metadata|catalog|definitions?|health)$", action, re.I
+        ):
             item["evidence"].add(rid)
     plan["coverage_checks"] = plan.get("coverage_checks", 0) + 1
     plan["coverage_issues"] = sorted({s for item in state.values() for s in item["issues"]})

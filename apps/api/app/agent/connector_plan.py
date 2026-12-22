@@ -137,12 +137,6 @@ def score(row, q, tokens):
         + len(tokens & description)
         + 3 * len(tokens & terms(str(row.get("connector_name", ""))))
     )
-    if tokens & {"inventory","stock"} and words & {"inventory","stock"}:
-        value += 3
-    if tokens & {"revenue","sale"} and words & {"revenue","sale"}:
-        value += 3
-        if "today" in tokens and "daily" in words:
-            value += 3
     if name in q.split():
         value += 20
     if tokens & {"calendar", "event"} and "event" in words and "list" in words and "search" not in tokens:
