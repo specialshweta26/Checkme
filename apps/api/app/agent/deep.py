@@ -2870,7 +2870,7 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
                 ctx.call_timings[-1]["cut_for_model"] = True
         if issue:
             notice={"scope_warning":issue,"use_as_total":False,
-                    "next":"Search for a full-scope summary using the original request, date and entity filters. Verify it before reporting. Do not treat this subset as the total."}
+                    "coverage_next":"Search for a full-scope summary using the original request, date and entity filters. Verify it before reporting. Do not treat this subset as the total."}
             payload={**payload,**notice} if isinstance(payload,dict) else {"data":payload,**notice}
         if tool_name not in CATALOG_TOOLS:
             from app.agent import injection

@@ -70,3 +70,16 @@ def test_metadata_cannot_clear_missing_data():
     cv.check(ctx, "get_visits", "get_visits", {}, {"truncated": True}, "r1")
     cv.check(ctx, "get_visits_status", "get_visits_status", {}, {"status": "ok"}, "r2")
     assert cv.unresolved(ctx)
+
+
+def test_dynamic_vocabulary_and_opaque_table(monkeypatch):
+    from app.routing import retrieve
+
+    monkeypatch.setattr(retrieve, "_CAP_EXPAND", {"passengers": ("riders",), "riders": ("passengers",)})
+    ctx = deep.RunContext(db=None, user=Obj(id="u"), connectors={}, query="total passengers today")
+    assert cv.metrics(ctx.query, "get_daily_riders")
+    assert cv.check(ctx, "get_daily_riders", "get_daily_riders", {}, {"hasMore": True}, "r1")
+    assert not cv.check(ctx, "get_passengers", "get_passengers", {}, {"count": 7}, "r2")
+    assert not cv.unresolved(ctx)
+    assert cv.check(ctx, "get_data", "get_data", {}, {"rows": [{"col1": 5}], "nextCursor": "more"}, "r3")
+    assert cv.unresolved(ctx)

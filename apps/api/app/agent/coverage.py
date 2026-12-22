@@ -61,8 +61,13 @@ def subset(query, name):
 
 
 def metrics(query, name):
-    q = words(query)
-    tool = words(name.split("__")[-1])
+    from app.routing.retrieve import gateway_search_query
+
+    # Apply the same vocabulary expansion as catalog discovery, including future aliases.
+    q = words(query) | words(gateway_search_query(query))
+    label = name.split("__")[-1]
+    tool = words(label)
+    tool |= words(gateway_search_query(re.sub(r"[_\.-]", " ", label)))
     common = (
         (q & tool)
         - TIME
@@ -230,6 +235,9 @@ def check(ctx, action, tool, args, data, rid):
     from app.agent import deep, multiplan
 
     query = ctx.query or ""
+    if isinstance(data,dict) and data.get("saved_to_computer_dir"):
+        # The in-memory preview is intentionally partial. Full rows are in the spool.
+        return ""
     if not intent(query) or not multiplan.read_name(action):
         return ""
     matched = metrics(query, action)
@@ -239,6 +247,17 @@ def check(ctx, action, tool, args, data, rid):
             if isinstance(data.get(section), dict):
                 fields.extend(list(data[section])[:30])
         matched = metrics(query, " ".join(str(k)[:80] for k in fields))
+    if not matched and (
+        multiplan.ANALYTICS.search(query) or words(query) & {"total", "sum", "average", "count", "aggregate"}
+    ):
+        # Opaque operation names still require table-level checks. Scope the result to
+        # this action so a different, unrelated table cannot clear a missing page.
+        rows = tables.find_rows(data)
+        if rows:
+            if isinstance(rows[0], dict):
+                matched = metrics(query, " ".join(str(k)[:80] for k in list(rows[0])[:48]))
+            if not matched:
+                matched = {"table:" + action}
     if not matched:
         return ""
     if isinstance(data, dict) and (
@@ -273,7 +292,7 @@ def check(ctx, action, tool, args, data, rid):
         item = state.setdefault(metric, {"issues": set(), "evidence": set()})
         if reason:
             item["issues"].add(reason)
-        elif not words(action.split("__")[-1]) & {"statu", "schema", "metadata", "catalog", "definition", "health"}:
+        elif not re.search(r"(?:^|[_.-])(status|schema|metadata|catalog|definitions?|health)$", action, re.I):
             item["evidence"].add(rid)
     plan["coverage_checks"] = plan.get("coverage_checks", 0) + 1
     plan["coverage_issues"] = sorted({s for item in state.values() for s in item["issues"]})
