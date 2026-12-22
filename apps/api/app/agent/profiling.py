@@ -29,11 +29,8 @@ def profile(value, previous=()):
                 keys[k] = None
         if not keys:
             return None
-        partial = isinstance(value, dict) and bool(
-            value.get("partial")
-            or any(value.get(k) for k in tables._MORE)
-            or (tables._num(value, tables._TOTAL) or 0) > len(rows)
-        )
+        from app.agent.coverage import incomplete
+        partial = incomplete(value)
         n = len(sample)
         total = (
             tables._num(value, ("total_rows", "totalRows", "totalCount", "total_count"))

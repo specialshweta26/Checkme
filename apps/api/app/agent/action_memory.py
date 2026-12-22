@@ -76,6 +76,8 @@ def answered(ctx) -> list[tuple[str, str, dict]]:
     out: list[tuple[str, str, dict]] = []
     for row in getattr(ctx, "results", None) or []:
         slug, tool, args = row.get("connector_slug"), str(row.get("tool_name") or ""), row.get("args") or {}
+        if row.get("coverage_issue"):
+            continue
         if not slug or not is_execute_tool(tool) or not _has_data(row.get("data")):
             continue
         for action in approval.nested_actions(tool, args):
@@ -128,14 +130,16 @@ def rank(entries: list[dict], query: str, slugs: set[str]) -> list[dict]:
     asked = words(query)
     if not asked:
         return []
+    from app.agent import coverage
     scored = []
     for e in entries:
         if e.get("slug") not in slugs:
             continue
         theirs = set().union(*(words(q) for q in e.get("questions") or [""])) | words(str(e.get("action", "")).replace("_", " "))
         shared = len(asked & theirs)
-        if shared:
-            scored.append((shared, int(e.get("uses") or 0), int(e.get("last") or 0), e))
+        adjustment=coverage.rank(query,str(e.get("action","")))
+        if shared and adjustment>=0:
+            scored.append((shared+adjustment, int(e.get("uses") or 0), int(e.get("last") or 0), e))
     scored.sort(key=lambda t: t[:3], reverse=True)
     return [t[3] for t in scored[:SHOWN]]
 

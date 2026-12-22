@@ -2531,6 +2531,10 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
 
     run_cancel.check()  # the user pressed Stop: end at this step boundary
     args = as_dict(args)
+    from app.agent import coverage
+    if tool_name=="write_analytics_report" and coverage.unresolved(ctx):
+        return {"error":coverage.warning(coverage.unresolved(ctx)), "not_run":True,
+                "next":"Find a scoped summary or finish without claiming an overall total."}
     orig_tool = tool_name
     orig_args = dict(args)
     from app.agent.computer_harness import desktop_tool_slug
@@ -2845,6 +2849,11 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
             payload_limit = BROWSER_PAGE_CHARS
         else:
             payload_limit = CONNECTOR_RESULT_CHARS
+        issue = ""
+        if cacheable and tool_name not in BROWSER_PAGE_TOOLS:
+            issue = coverage.check(ctx,action,tool_name,args,result,rid)
+            if issue:
+                ctx.results[-1]["coverage_issue"]=issue
         on_computer = await _table_to_computer(ctx, connector_slug, tool_name, rid, result) if _is_user_mcp(conn) else None
         if on_computer is not None:
             payload = on_computer  # the rows are in a file on the computer: a script there computes the answer
@@ -2859,6 +2868,10 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
             payload["result_id"] = rid
             if ctx.call_timings and ctx.call_timings[-1].get("tool") == tool_name:
                 ctx.call_timings[-1]["cut_for_model"] = True
+        if issue:
+            notice={"scope_warning":issue,"use_as_total":False,
+                    "next":"Search for a full-scope summary using the original request, date and entity filters. Verify it before reporting. Do not treat this subset as the total."}
+            payload={**payload,**notice} if isinstance(payload,dict) else {"data":payload,**notice}
         if tool_name not in CATALOG_TOOLS:
             from app.agent import injection
 
@@ -2875,7 +2888,7 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
                     "snippet": compact_payload(payload, 2000),
                 }
             )
-        await connector_plan.completed(ctx, connector_slug, action if action!=tool_name else orig_tool, result)
+        await connector_plan.completed(ctx, connector_slug, action if action!=tool_name else orig_tool, {"partial":True} if issue else result)
         return payload
     except (ConnectorAuthError, ReauthRequired) as exc:
         conn.health = "auth_expired"
@@ -3590,6 +3603,8 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
             return dumps({"error": "No stored result with that id. call_tool first."})
         ctx.used_tools.append("aggregate_result")
         out = tables.aggregate(row.get("data"), where, group_by, sums, top)
+        if row.get("coverage_issue") and isinstance(out,dict):
+            out.update(scope_warning=row["coverage_issue"],use_as_total=False)
         if isinstance(out, dict) and not out.get("error"):
             # Totals over every row, worked out by Lumio: the reply may quote them (the figure check accepts them).
             ctx.derived.append({"source_tool": "aggregate_result", "args": {"result_id": row.get("result_id"), "where": where,
@@ -5913,6 +5928,8 @@ async def _run_deep_agent(
         ctx.turn_context = (ctx.turn_context + "\n\n" + goals_note).strip()
     from app.agent import action_memory
 
+    from app.agent import coverage
+    ctx.turn_context += coverage.guidance(query)
     remembered = await action_memory.recall(ctx, query) if not teammate_depth else []
     if remembered:
         # The actions that answered questions like this before (docs/LLD.md "Action memory"): skip the catalog hunt.
@@ -6045,6 +6062,9 @@ async def _run_deep_agent(
             text, ctx.fact_report = await fact_check.verify_reply(text, ctx.derived + ctx.results)
         except Exception:  # noqa: BLE001 - the reply stands unchecked rather than not at all
             log.warning("fact check skipped", exc_info=True)
+    if finished and not ctx.pending and not ctx.question and coverage.unresolved(ctx):
+        text=coverage.warning(coverage.unresolved(ctx))
+        ctx.incomplete={"root_cause":text,"tried":[],"next_step":"Verify the full period and scope with an authorized summary or complete dataset."}
     timer.mark("fact_check", _c)
     timer.mark("agent", _t)
     timer.log()

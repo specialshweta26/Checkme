@@ -205,9 +205,13 @@ async def shortlist(ctx, query, rows, *, broad=False, readonly=False, offset=0):
         if readonly and not safe(row):
             continue
         pool.setdefault((slug, name), row)
+    from app.agent import coverage
     q = query.casefold().strip()
+    goal = getattr(ctx,"query","") or q
+    if not coverage.intent(goal) or readonly:
+        goal=q
     tokens = terms(q)
-    scores = {k: score(v, q, tokens) for k, v in pool.items()}
+    scores = {k: score(v, q, tokens) + coverage.rank(goal,k[1],v.get("description")) for k,v in pool.items()}
     order = sorted(pool, key=scores.get, reverse=True)
     uid = getattr(ctx.user, "id", None)
     agent = getattr(ctx.agent, "id", None)
@@ -220,7 +224,7 @@ async def shortlist(ctx, query, rows, *, broad=False, readonly=False, offset=0):
                 cached = await get_redis().get(cache_key)
             if cached:
                 choice = next((k for k in order if digest(k) == cached.decode() and safe(pool[k])), None)
-                if choice:
+                if choice and coverage.rank(goal,choice[1]) >= 0:
                     order.remove(choice)
                     order.insert(0, choice)
                     hit = True
@@ -230,6 +234,8 @@ async def shortlist(ctx, query, rows, *, broad=False, readonly=False, offset=0):
     output = guides.copy()
     for i, k in enumerate(selected):
         item = dict(pool[k])
+        if coverage.intent(goal) and coverage.subset(goal,k[1]):
+            item["scope_note"]="Specialized view. Verify the overall figure with a full-scope read."
         if not broad:
             if i >= 2:
                 item.pop("parameters", None)
@@ -516,6 +522,8 @@ async def aggregate(ctx, reads, operation):
             raise ValueError("Check read parameters")
         batch[(slug, name)] = (args, field)
 
+    from app.agent.coverage import incomplete
+
     async def one(slug, name, args, field):
         start = len(ctx.results)
         payload = await deep.call_user_tool(ctx, slug, name, args)
@@ -526,6 +534,7 @@ async def aggregate(ctx, reads, operation):
         )
         if (
             not valid(raw)
+            or incomplete(raw)
             or not isinstance(raw, dict)
             or any(raw.get(k) for k in ("next_page_token", "has_more", "next_cursor", "next", "truncated"))
         ):

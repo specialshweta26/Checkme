@@ -236,6 +236,9 @@ async def execute(p, *, previous=None, record=None):
         if dataset_profile and record is not None:
             record["data_profile"] = dataset_profile
         if p.operation:
+            from app.agent.coverage import incomplete
+            if incomplete(data):
+                raise ValueError("Source data is incomplete. Fetch all pages before aggregating.")
             data = reduce_json(data, p.operation, p.field)
             tools.append("worker_aggregate")
         text = json.dumps(data, ensure_ascii=False, allow_nan=False)
