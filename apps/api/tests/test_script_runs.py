@@ -75,8 +75,8 @@ async def test_a_long_product_table_reaches_the_model_instead_of_an_empty_outlin
 async def test_the_same_script_twice_runs_once(monkeypatch):
     ctx = _ctx()
     runs, _ = _fake_computer(monkeypatch, "total 42")
-    first = await _run_code(ctx, "print('total', 42)")
-    again = await _run_code(ctx, "print('total', 42)\n")
+    first = await _run_code(ctx, "print('total', open('total.txt').read())")
+    again = await _run_code(ctx, "print('total', open('total.txt').read())\n")
     assert first["stdout"] == again["stdout"] == "total 42" and again["not_run_again"]
     assert len(_scripts(runs)) == 1
 
@@ -108,8 +108,8 @@ async def test_scripts_asked_for_at_once_take_turns(monkeypatch):
     """The desktop app runs every script from one file: two at once could run each other's code."""
     ctx = _ctx()
     runs, state = _fake_computer(monkeypatch, "ok", delay=0.02)
-    await asyncio.gather(_run_code(ctx, "print(1)"), _run_code(ctx, "print(2)"))
-    assert state["max"] == 1 and sorted(_scripts(runs)) == ["print(1)", "print(2)"]
+    await asyncio.gather(_run_code(ctx, "print(open('first.txt').read())"), _run_code(ctx, "print(open('second.txt').read())"))
+    assert state["max"] == 1 and sorted(_scripts(runs)) == ["print(open('first.txt').read())", "print(open('second.txt').read())"]
 
 
 # --- the connector side: both tables together, each read once, one script for both -----------------------------------

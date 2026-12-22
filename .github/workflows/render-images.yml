@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - apps/api/**
+      - "!apps/api/tests/**"
       - apps/web/**
       - packages/**
       - .dockerignore
@@ -19,7 +20,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  tests:
+    uses: ./.github/workflows/api-tests.yml
+    permissions:
+      contents: read
   build:
+    needs: tests
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 35

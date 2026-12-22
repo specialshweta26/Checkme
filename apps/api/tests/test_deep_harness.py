@@ -641,10 +641,10 @@ async def test_run_code_harness_uses_computer_connector():
     computer = _conn(slug="computer", provider="daytona", kind="builtin", name="Computer", alias="computer")
     ctx = _ctx([computer], call_impl=fake_call)
     tool = next(t for t in harness_tools(ctx) if t.name == "run_code")
-    raw = await tool.coroutine(code="print(40+2)")
+    raw = await tool.coroutine(code="print(open('answer.txt').read())")
     data = json.loads(raw)
     assert data["stdout"] == "42"
-    assert calls == [("computer", "run_code", {"code": "print(40+2)", "timeout": 120})]
+    assert calls == [("computer", "run_code", {"code": "print(open('answer.txt').read())", "timeout": 120})]
 
 
 async def test_user_computer_shell_hidden_without_local_computer():
