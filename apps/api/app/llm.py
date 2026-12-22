@@ -123,6 +123,9 @@ async def chat_complete(
     if not spec.is_openai:
         return await _complete_elsewhere(spec, messages, response_format, max_tokens, temperature)
     instructions, items = _split_messages(messages)
+    # Responses validates the input separately from system instructions.
+    if (response_format or {}).get("type") == "json_object" and not any("json" in x["content"].lower() for x in items):
+        items.append({"role": "user", "content": "Return a JSON object."})
     kwargs: dict[str, Any] = {
         "model": spec.model,
         "service_tier": llm_gateway.tier_for(spec),

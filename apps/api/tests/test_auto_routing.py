@@ -176,3 +176,34 @@ async def test_unavailable_computer_fallback(monkeypatch):
     assert (await computer_harness.run_code(ctx, "import pandas as pd\nprint(pd.__version__)"))[
         "provider"
     ] == "fallback"
+
+
+async def test_analysis_json_request(monkeypatch):
+    from app import llm, llm_gateway
+
+    async def enter(*args):
+        return []
+
+    monkeypatch.setattr(llm_gateway, "enter", enter)
+    calls = []
+
+    async def chat(messages, **opts):
+        instructions, items = llm._split_messages(messages)
+        assert "json" in items[0]["content"].lower()
+        assert opts["response_format"] == {"type": "json_object"}
+        records = json.loads(items[0]["content"].split("\n", 1)[1])
+        calls.append(len(records))
+        data = {
+            "rows": [dict(id=r["id"], evidence=r["body"], related_ids=[], interpretation="neutral") for r in records]
+        }
+        return Obj(choices=[Obj(message=Obj(content=json.dumps(data)))])
+
+    monkeypatch.setattr(llm, "chat_complete", chat)
+    result = await collection.analyze(
+        None,
+        Obj(id=1),
+        Obj(id=2),
+        dict(instruction="Analyze each ticket", _evidence=[dict(id=i, body="ok") for i in range(30)]),
+    )
+    assert len(result["structured_rows"]) == 30
+    assert calls == [8, 8, 8, 6]
