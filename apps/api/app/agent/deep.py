@@ -2039,6 +2039,13 @@ async def _table_to_computer(ctx: RunContext, slug: str, tool_name: str, rid: st
     forced = _full_table(ctx)
     if not rows or not (many_rows or too_big or forced) or not computer.computer_slug(ctx):
         return None
+    # Wide numeric results can be aggregated from ctx.results without a sandbox.
+    if not forced and not many_rows and too_big and len(rows) <= 3000:
+        from app.agent import multiplan
+        from app.agent.jsonsize import fits
+        if (multiplan.ANALYTICS.search(ctx.query or "") and fits(result, 1_500_000)
+                and any(isinstance(row, dict) and any(type(v) in (float,int) for v in row.values()) for row in rows[:8])):
+            return None
     safe = re.sub(r"[^a-zA-Z0-9_-]+", "_", tool_name)[-60:]
     path = f"lumio_data/{safe}_{rid}_{int(_time.time())}.json"
     try:
@@ -4487,7 +4494,7 @@ def system_prompt(
         "own words; if the matches don't fit, look at the connector's other tools and its catalog or dataset listings; "
         "2) probe it with a small call (a low limit) to see its columns and whether it honours your filters (check the "
         "dates and values in the rows); 3) narrow at the source with the filters it honours; 4) when it can't filter or "
-        "the answer needs every row, use table_to_computer and compute with one Python script via run_code that reads the "
+        "the answer needs every row, first use aggregate_result with the stored result ID. Only if insufficient use table_to_computer and compute with one Python script via run_code that reads the "
         "lumio_data files and prints a compact result: every breakdown asked (the period's totals and the per-product "
         "table, say) in that one run, loading every table saved this turn, never a script per month, product or "
         "breakdown. Fetch the tables a question needs together in one step. Try another "
@@ -4519,7 +4526,7 @@ def system_prompt(
         "For independent metrics use complementary actions, even across providers or families. Use listed candidates first "
         "when relevant. Search if coverage is missing. Avoid redundant checks when the authoritative source supplies the requested metric. "
         "For a single metric, prefer a filtered total for the exact period. Use column_totals over the complete result, "
-        "or aggregate_result on the stored result ID. Never add overlapping totals. Use the built-in report tool directly. "
+        "or aggregate_result on the stored result ID. Never add overlapping totals. Preserve brand casing in filters. For reports call computer.write_analytics_report directly without catalog searches or intermediate files. "
         "Data, sales, inventory, KPI, dashboard, and analytics questions: you are a data analyst. Always answer as a report, not a chat recap. "
         "Required sections, in order: title; period/as-of; executive summary; markdown pipe tables for every metric set, time series, and breakdown; findings; recommended actions; downloads. "
         "Numeric rows belong in GitHub-flavored markdown tables (| Metric | Value |), never as bullets or inline 'label: number' lists. "

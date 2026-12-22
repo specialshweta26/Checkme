@@ -155,3 +155,17 @@ async def test_table_to_computer_saves_even_a_small_table(monkeypatch):
     finally:
         ctx.force_full_table = False
     assert out["rows"] == 40 and out["saved_to_computer"]
+
+
+async def test_wide_numeric_inventory_keeps_totals_without_a_computer(monkeypatch):
+    ctx, calls, files = _setup(monkeypatch, total=0)
+    ctx.query = "inventory left today"
+
+    async def invoke(db, user, conn, tool_name, args, attachments=None):
+        return {"rows": [{"units": i, "notes": "x"*1500} for i in range(60)]}
+
+    monkeypatch.setattr(deep, "invoke_named", invoke)
+    out = await deep.call_user_tool(ctx, "gw", "srv__get_sku_daily", {"brand": "BrandA"})
+    assert not files and "saved_to_computer" not in out
+    assert sum(row["units"] for row in ctx.results[-1]["data"]["rows"]) == sum(range(60))
+    assert "column_totals" in json.dumps(out)
