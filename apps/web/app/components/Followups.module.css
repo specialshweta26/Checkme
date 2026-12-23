@@ -27,7 +27,7 @@
   background: color-mix(in srgb, currentColor 6%, transparent);
 }
 .modal {
-  width: min(1060px, 96vw);
+  width: min(850px, 96vw);
   max-height: 92dvh;
   background: #f7f9f9;
   color: #192d38;
@@ -46,33 +46,15 @@
   margin-bottom: 12px;
   font-size: 1.2rem;
 }
-.layout {
-  display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-  gap: 22px;
+.bar {
+  gap: 12px;
+  flex-wrap: wrap;
 }
-.fields {
-  display: grid;
-  gap: 14px;
-  align-content: start;
+.bar small {
+  font-size: 13px;
+  max-width: 440px;
 }
-.fields input,
-.fields textarea {
-  margin-top: 6px;
-  box-sizing: border-box;
-  width: 100%;
-  display: block;
-  border: 1px solid #cad5d6;
-  border-radius: 8px;
-  color: #192d38;
-  background: white;
-  padding: 10px;
-  font: 14px/1.45 system-ui;
-}
-.fields textarea {
-  resize: vertical;
-}
-.fields p {
+.modal p {
   color: #95360d;
 }
 .modal .print,
@@ -91,13 +73,7 @@
   border: 1px solid #cad5d6;
 }
 @media (max-width: 720px) {
-  .layout {
-    grid-template-columns: 1fr;
-  }
   .modal iframe {
     height: 115vw;
-  }
-  .fields textarea {
-    height: 140px;
   }
 }
