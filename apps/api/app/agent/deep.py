@@ -3682,6 +3682,10 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
     async def call_tool(connector_slug: str, tool_name: str, args: dict[str, Any] | None = None,
                         requested_metric: str | None = None, evidence_role: str | None = None) -> str:
         """Run a tool on one of this user's connectors now. Do not use this to send or fetch if the user named a future time — call schedule_task instead. Catalog/search/resolve/list tools are not answers. Results come back whole; only one too big for the model shows the first rows of each list, and inspect_result reads the rest."""
+        from app.agent.period_memory import interval_redirect
+        redirect = interval_redirect(ctx,connector_slug,tool_name,args)
+        if redirect:
+            return dumps_full(redirect)
         scope = {"requested_metric":requested_metric,"evidence_role":evidence_role} if requested_metric else {}
         return dumps_full(await call_user_tool(ctx, connector_slug, tool_name, args, **scope))
 
@@ -6250,6 +6254,9 @@ async def _run_deep_agent(
             if progress is not None and fact_check.unverified(text, ctx.derived + ctx.results):
                 await progress.emit("Checking the figures against the data", kind="check")
             text, ctx.fact_report = await fact_check.verify_reply(text, ctx.derived + ctx.results)
+            if ctx.routing.get("period_request") and ctx.fact_report.get("unverified") and not ctx.routing.get("plan", {}).get("periods"):
+                text = "I couldn't verify all figures against the source. Please check the date range and measure before relying on this analysis."
+                ctx.incomplete = {"root_cause": text, "tried": ["source verification"], "next_step": "Reconcile interval totals with the full range."}
         except Exception:  # noqa: BLE001 - the reply stands unchecked rather than not at all
             log.warning("fact check skipped", exc_info=True)
     if finished and not ctx.pending and not ctx.question and coverage.unresolved(ctx):

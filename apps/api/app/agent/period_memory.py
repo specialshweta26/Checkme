@@ -153,3 +153,51 @@ async def run(ctx):
     except Exception:
         state["info"]["invalidated"] = True
         return []
+
+
+def interval_redirect(ctx, slug, tool, args):
+    """Ask for the full-range control before accepting individual bucket reads.
+
+    Only gate the first attempt per bucket on bounded, explicit calendar windows.
+    A retry remains available for connectors with a strict range limit.
+    """
+    from app.agent import deep, multiplan
+
+    if (
+        not ctx.routing.get("period_request")
+        or ctx.routing.get("period_expanded")
+        or ctx.pending
+        or ctx.injections
+        or not isinstance(args, dict)
+    ):
+        return None
+    state = ctx.routing.get("semantic") or {}
+    dates = window(state.get("text") or ctx.query, read_binding.local_day(ctx))
+    if not dates or not multiplan.read_name(deep._action_of(tool, args)):
+        return None
+    first, last, unit, _ = dates
+    _, fields, _ = arg_repair.inner(tool, args)
+    keys = sorted((v, k) for k, v in fields.items() if isinstance(v, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v))
+    if len(keys) != 2 or keys[0][0] == keys[1][0]:
+        return None
+    (a, ka), (b, kb) = keys
+    starts = []
+    d = first
+    while d <= last and len(starts) <= 16:
+        if periods.bucket(d, unit) == d:
+            starts.append(d)
+        d += periods.DAY
+    if not 2 <= len(starts) <= 16 or (a, b) not in {
+        (str(x), str(y - periods.DAY)) for x, y in zip(starts, starts[1:] + [last + periods.DAY])
+    }:
+        return None
+    ids = ctx.routing.setdefault("period_guided", set())
+    identity = cp.digest([slug, tool, args])
+    if identity in ids:
+        return None
+    ids.add(identity)
+    return {
+        "not_run": True,
+        "full_range": {ka: str(first), kb: str(last)},
+        "next": "Get a single full-range total first with the same filters. Use its result_id with summarize_periods to retrieve and reconcile every interval. If this source cannot read that range, retry the individual reads.",
+    }

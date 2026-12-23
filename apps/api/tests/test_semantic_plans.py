@@ -388,3 +388,22 @@ async def test_period_plan_rebinds_and_reconciles(store, monkeypatch):
     assert not await pm.run(c)
     assert len(calls) == 6
     assert not pm.window("last 4 weeks compared to last 5 days", date.today())
+
+
+async def test_full_range_first_and_individual_fallback(monkeypatch):
+    from datetime import date
+    from app.agent import period_memory as pm, read_binding
+
+    monkeypatch.setattr(read_binding, "local_day", lambda c: date(2026, 1, 12))
+    c = ctx()
+    c.routing["period_request"] = True
+    c.injections = []
+    c.query = "Alpine demand last 2 weeks"
+    fn = lambda args: pm.interval_redirect(c, "data", "get_summary", args)
+    args = dict(begin="2025-12-29", finish="2026-01-04")
+    whole = dict(begin="2025-12-29", finish="2026-01-11")
+    assert not fn(whole)
+    assert fn(args)["full_range"] == whole
+    assert not fn(args)
+    c.routing["period_expanded"] = True
+    assert not fn(dict(begin="2026-01-05", finish="2026-01-11"))
