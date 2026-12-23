@@ -2064,6 +2064,10 @@ async def _table_to_computer(ctx: RunContext, slug: str, tool_name: str, rid: st
     forced = _full_table(ctx)
     if not rows or not (many_rows or too_big or forced) or not computer.computer_slug(ctx):
         return None
+    if not forced and ctx.routing.get("period_request") and len(rows) <= 10000:
+        from app.agent.jsonsize import fits
+        if fits(result, 4_000_000):
+            return None
     # Wide numeric results can be aggregated from ctx.results without a sandbox.
     if not forced and not many_rows and too_big and len(rows) <= 3000:
         from app.agent import multiplan
@@ -2908,6 +2912,7 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
                 "connector_slug": connector_slug,
                 "tool_name": tool_name,
                 "args": args,
+                "analytics_read": bool(cacheable and tool_name not in BROWSER_PAGE_TOOLS),
                 "data": result,
             }
         )
@@ -2936,6 +2941,9 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
             payload["result_id"] = rid
             if ctx.call_timings and ctx.call_timings[-1].get("tool") == tool_name:
                 ctx.call_timings[-1]["cut_for_model"] = True
+        if ctx.routing.get("period_request") and cacheable and not on_computer:
+            payload = {"result_id": rid, "source_data": payload,
+                       "analysis": "Use analyze_periods on this result_id and ORIGINAL paths (omit source_data)."}
         if issue:
             notice={"scope_warning":issue,"use_as_total":False,
                     "coverage_next":"Search for a full-scope summary using the original request, date and entity filters. Verify it before reporting. Do not treat this subset as the total."}
@@ -4010,6 +4018,8 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         StructuredTool.from_function(coroutine=fn, name=fn.__name__, description=fn.__doc__)
         for fn in (workflow_templates, workflow_list, workflow_runs, workflow_run, workflow_create, workflow_update)
     )
+    from app.agent import periods
+    tools.append(periods.tool(ctx))
     tools.extend(extra_harness_tools(ctx))
     from app.jobs import builtin
     tools.extend(builtin.tools(ctx))
@@ -4940,7 +4950,7 @@ def build_agent(ctx: RunContext, prompt: str):
         from app.agent.turn_context import TurnContextMiddleware
 
         middleware = [*middleware, TurnContextMiddleware(turn)]
-    if (getattr(ctx, "routing", {}).get("semantic") or {}).get("selected"):
+    if (getattr(ctx, "routing", {}).get("semantic") or {}).get("selected") or getattr(ctx, "routing", {}).get("period_request"):
         from app.agent import read_context
 
         kwargs["tools"] = [*kwargs["tools"], read_context.expand_tool(ctx)]
@@ -6061,7 +6071,16 @@ async def _run_deep_agent(
     if not matched_skills and not ctx.task_state and not images and not recent_files and not confirmations:
         if not teammate_depth:
             plan_hint = await semantic_plans.recall(ctx, query)
-        if plan_hint and read_rules.get("identity"):
+        from app.agent import periods, read_binding
+        if (not teammate_depth and not untrusted_input and not group and not mentions and not _coding_agent(workspace_agent)
+                and not ctx.pending and not ctx.confirmations and ctx.connectors):
+            period_hint = periods.hint(connector_plan.request(ctx, query) or "", read_binding.local_day(ctx))
+            if period_hint:
+                ctx.routing["period_request"] = True
+                ctx.turn_context += "\n" + period_hint + "\n"
+                if style not in ("brief", "conversational"):
+                    ctx.turn_context += "Include the downloadable report via report_title and cite its link.\n"
+        if (plan_hint or ctx.routing.get("period_request")) and read_rules.get("identity"):
             from app.agent.read_context import compact_rules
             ctx.routing["read_rules"] = (original_rules, compact_rules(read_rules["identity"], injection_rule(), style))
         ctx.turn_context += plan_hint or await multiplan.prepare(ctx)
@@ -6120,7 +6139,7 @@ async def _run_deep_agent(
         if how == "restart" and progress is not None:
             await progress.emit("Continuing where it stopped before the restart", kind="retry")
     tools_before = len(ctx.used_tools)
-    if (plan_hint and not approved and not extra and not untrusted_input and not coding
+    if (plan_hint and not ctx.routing.get("period_request") and not approved and not extra and not untrusted_input and not coding
             and next_input is payload and (not durable or how == "new")):
         from app.agent import read_binding
         payload["messages"].extend(await read_binding.run(ctx))

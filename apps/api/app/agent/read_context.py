@@ -41,7 +41,9 @@ def eligible(ctx):
 def expand_tool(ctx):
     async def expand_read_context() -> str:
         """Restore the usual authorized tools if this plan is insufficient or another capability is needed."""
-        ctx.routing["semantic"]["expanded"] = True
+        ctx.routing["period_expanded"] = True
+        if ctx.routing.get("semantic"):
+            ctx.routing["semantic"]["expanded"] = True
         return "Regular tool selection restored. Continue from existing results."
 
     return StructuredTool.from_function(coroutine=expand_read_context, name=EXPAND)
@@ -57,7 +59,21 @@ class ReadContext(AgentMiddleware):
         normal = [t for t in tools if tool_scope._tool_name(t) != EXPAND]
         state = self.ctx.routing.get("semantic")
         try:
-            if eligible(self.ctx):
+            if self.ctx.routing.get("period_request"):
+                allowed = READ_TOOLS | {"analyze_periods", "list_connectors"}
+                calls = [c.get("name") for m in request.messages for c in getattr(m, "tool_calls", None) or []]
+                if (
+                    not self.ctx.routing.get("period_expanded")
+                    and not self.ctx.pending
+                    and not self.ctx.injections
+                    and len(calls) < 12
+                    and all(n in allowed - {EXPAND, "use_tools"} for n in calls)
+                    and {"call_tool", "analyze_periods", EXPAND} <= {tool_scope._tool_name(t) for t in tools}
+                ):
+                    scoped = [t for t in tools if tool_scope._tool_name(t) in allowed]
+                    return reduced_request(request, scoped, self.ctx)
+                self.ctx.routing["period_expanded"] = True
+            elif eligible(self.ctx):
                 steps = state["plans"][state["selected"]]["steps"]
                 calls = [c.get("name") for m in request.messages for c in getattr(m, "tool_calls", None) or []]
                 # Include the first request and the response after successful reads.
@@ -156,8 +172,8 @@ def reduced_request(request, scoped, ctx):
         ]
     else:
         content = replace(content)
-    messages = relevant(list(request.messages), ctx.routing["semantic"]["text"])
-    info = ctx.routing["semantic"]["info"]
+    messages = relevant(list(request.messages), (ctx.routing.get("semantic") or {}).get("text") or ctx.query)
+    info = (ctx.routing.get("semantic") or {}).get("info", {})
     info["compact"] = content != system.content
     info["history_omitted"] = len(request.messages) - len(messages)
     return request.override(
