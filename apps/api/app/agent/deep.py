@@ -636,8 +636,11 @@ async def _catalog_locked(ctx, conn, search_name, args, key):
     identity = {"revision":revision(conn),"args":args}
     raw = await read_cache.get(ctx.user.id, conn.slug, search_name, identity, ttl=ttl) if shared else None
     if raw is None:
+        import time
+        started = time.monotonic()
         with mcp_policy.reading(search_name, "catalog"):
             raw = await _silent_call(ctx, conn, search_name, args)
+        log.info("catalog latency phase=%s ms=%d", "resolve" if search_name == surface.get("resolve") else "search", 1000*(time.monotonic()-started))
         if raw is None or isinstance(raw,dict) and (raw.get("error") or raw.get("isError") or raw.get("ok") is False):
             return raw
         if shared:

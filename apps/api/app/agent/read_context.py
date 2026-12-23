@@ -83,8 +83,16 @@ class ReadContext(AgentMiddleware):
                             "report_incomplete",
                             EXPAND,
                         }
+                        if (
+                            calls == ["search_tools"]
+                            and self.ctx.routing.get("prepared_range")
+                            and getattr(request.messages[-1], "tool_call_id", None)
+                            == self.ctx.routing.get("prepared_search_id")
+                        ):
+                            allowed = {"call_tool", "ask_user", "report_incomplete", EXPAND}
                     elif (
-                        calls and calls[-1] in ("analyze_periods", "summarize_periods")
+                        calls
+                        and calls[-1] in ("analyze_periods", "summarize_periods")
                         and self.ctx.routing.get("plan", {}).get("periods")
                         and getattr(request.messages[-1], "name", None) == calls[-1]
                         and '"series"' in str(request.messages[-1].content)

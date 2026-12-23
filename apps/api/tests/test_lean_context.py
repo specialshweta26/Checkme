@@ -231,3 +231,17 @@ def test_cold_period_discovery_defers_analytics_tools():
     assert ReadContext(ctx).scoped(req).tools == tools[:3]
     ctx.results.append({"result_id": "r"})
     assert ReadContext(ctx).scoped(req).tools == tools
+
+
+def test_ready_range_skips_duplicate_discovery_with_escape():
+    from app.agent.read_context import ReadContext, EXPAND
+
+    ctx = SimpleNamespace(pending=[], injections=[], routing={"period_request": True, "prepared_search_id": "s",
+                          "prepared_range": True}, results=[])
+    tools = [SimpleNamespace(name=n) for n in ("call_tool", EXPAND, "get_tool_schema", "search_tools", "analyze_periods")]
+    messages = [AIMessage(content="",tool_calls=[dict(id="s",name="search_tools",args={})]),
+                ToolMessage(name="search_tools",content="[]",tool_call_id="s")]
+    req = SimpleNamespace(tools=tools,messages=messages,override=lambda **kw:SimpleNamespace(**kw))
+    assert ReadContext(ctx).scoped(req).tools == tools[:2]
+    ctx.routing["period_expanded"]=True
+    assert tools[3] in ReadContext(ctx).scoped(req).tools

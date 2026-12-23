@@ -296,14 +296,22 @@ def render_table(ctx, text):
     def cell(value):
         if value is None:
             return "—"
-        if isinstance(value, float) and value.is_integer():
-            return str(int(value))
-        return re.sub(r"[^\w .%:-]", "_", str(value))
+        if isinstance(value, float):
+            if value.is_integer():
+                return str(int(value))
+            # Trim floating point noise only within a few units of binary precision.
+            import math
+
+            for places in range(9):
+                if abs(value - round(value, places)) <= 4 * math.ulp(value):
+                    return f"{value:.{places}f}"
+            return str(value)
+        return re.sub(r"[^\w .%:›-]", "_", str(value))
 
     def line(values):
         return "| " + " | ".join(map(cell, values)) + " |"
 
-    cols = table["columns"]
+    cols = [c.replace("_", " ").replace(".", " › ") for c in table["columns"]]
     lines = [line(cols), "| " + " | ".join(["---"] * len(cols)) + " |", *map(line, table["rows"])]
     return text.replace("[[period_table]]", "\n\n" + "\n".join(lines) + "\n\n", 1).replace("[[period_table]]", "")
 
