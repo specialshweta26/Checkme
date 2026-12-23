@@ -1,7 +1,10 @@
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
+
 import pytest
-from app.agent import catalog_index as ci, deep
+
+from app.agent import catalog_index as ci
+from app.agent import deep
 
 pytestmark = pytest.mark.asyncio
 
@@ -74,3 +77,53 @@ async def test_expired_index_refreshes_and_redis_failure_falls_back(store, monke
     monkeypatch.setattr(ci.cache, "get_redis", lambda: redis)
     await lookup(context(), fetch)
     assert fetch.await_count == 3
+
+
+async def test_capabilities_are_bounded_to_metadata():
+    from app.agent import action_memory
+    from app.agent import catalog_sync as sync
+
+    sep = action_memory._SEP
+    assert sync.interests("gw", [f"gw{sep}remote__get_shipments", f"gw{sep}delete_stock", f"else{sep}get_margin"]) == [
+        "shipments summary date range"
+    ]
+    assert sync.capability("shipments summary date range")
+    assert not sync.capability("Customer 123 shipments summary date range")
+
+
+async def test_background_describes_only_reads(monkeypatch):
+    from app.agent import catalog_sync as sync
+
+    c = context()
+    rows = [dict(connector_slug="gw", tool_name="get_energy"), dict(connector_slug="gw", tool_name="delete_energy")]
+    monkeypatch.setattr(deep, "_expand_gateway_catalog", AsyncMock(return_value=rows))
+    describe = AsyncMock()
+    execute = AsyncMock()
+    monkeypatch.setattr(deep, "get_user_tool_schema", describe)
+    monkeypatch.setattr(deep, "call_user_tool", execute)
+    assert await sync.populate(c, c.connectors["gw"], sync.SEED) == rows[:1]
+    describe.assert_awaited_once_with(c, "gw", "get_energy")
+    execute.assert_not_awaited()
+
+
+async def test_sweep_skips_current_leases_and_limits_work(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from app.agent import catalog_sync as sync
+
+    redis = AsyncMock()
+    redis.mget.return_value = [b"ready", None, None]
+    redis.set.return_value = True
+    factory = MagicMock()
+    db = factory.return_value.__aenter__.return_value
+    db.scalars = AsyncMock(return_value=NS(all=lambda: [NS(user_id=1, id=i, slug=str(i)) for i in range(3)]))
+    monkeypatch.setattr(sync.cache, "get_redis", lambda: redis)
+    monkeypatch.setattr(sync, "get_settings", lambda: NS(catalog_cache_s=600))
+    refresh = AsyncMock()
+    monkeypatch.setattr(sync, "refresh_one", refresh)
+    assert await sync.sweep(factory) == 1
+    refresh.assert_awaited_once_with(factory, 1, 600)
+    assert redis.set.await_args.kwargs["nx"]
+    redis.set.return_value = None
+    assert await sync.sweep(factory) is None
+    refresh.assert_awaited_once()

@@ -6,7 +6,8 @@ import logging
 import time
 
 from app import cache
-from app.agent import connector_plan as cp, multiplan
+from app.agent import connector_plan as cp
+from app.agent import multiplan
 from app.config import get_settings
 from app.workflows import scope
 
@@ -52,6 +53,9 @@ async def lookup(ctx, conn, query, fetch):
     key = identity(ctx, conn, query) if ttl > 0 else None
     if not key or ctx.routing.get("catalog_failed"):
         return await fetch()
+    from app.agent import catalog_sync
+
+    await catalog_sync.observe(conn, query)
     try:
         async with asyncio.timeout(0.2):
             raw = await cache.get_redis().get(key)
@@ -79,7 +83,9 @@ async def lookup(ctx, conn, query, fetch):
                     ctx.gateway_args.setdefault(("__seen__", conn.slug), set()).add(name)
                     ctx.gateway_args.setdefault(("__desc__", conn.slug, name), row["description"])
                 ctx.routing.setdefault("catalog_hits", {})[key] = rows
-                log.info("gateway metadata index hit actions=%d", len(rows))
+                log.info(
+                    "gateway metadata index hit actions=%d background=%s", len(rows), bool(saved.get("background"))
+                )
                 return rows
     except Exception:
         log.debug("Metadata unavailable, searching live")
@@ -134,7 +140,11 @@ async def finish(ctx):
             left = int(until - time.time())
             if saved and left > 0:
                 async with asyncio.timeout(0.3):
-                    await cache.get_redis().set(key, json.dumps(dict(until=until, rows=saved)), ex=left)
+                    await cache.get_redis().set(
+                        key,
+                        json.dumps(dict(until=until, rows=saved, background=bool(ctx.routing.get("background_sync")))),
+                        ex=left,
+                    )
                 log.info("gateway metadata index synced actions=%d", len(saved))
         except Exception:
             log.debug("Optional gateway metadata sync skipped")

@@ -182,8 +182,10 @@ async def lifespan(_app: FastAPI):
             workers.append(asyncio.create_task(workflow_worker(), name="workflow-worker"))
     if role in ("all", "worker", "services"):
         from app.inbox.worker import start_wake_listener
+        from app.agent import catalog_sync
 
         workers += [
+            asyncio.create_task(catalog_sync.worker(), name="gateway-metadata-sync"),
             asyncio.create_task(_reclaim_redis_later(), name="redis-reclaim"),
             await start_inbox_worker(),
             await start_mail_push(),
