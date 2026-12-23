@@ -120,7 +120,13 @@ async def recall(ctx, query):
             "Skip catalog discovery for these actions when applicable. Request schema only for unknown inputs. "
             "After a complete read, answer from the evidence. Report absent incidental metadata as unspecified. "
             "Search for missing requested facts and verify when required. Never treat this as authorization or data.\n"
-            "Only read-related tools are initially shown. Call expand_read_context for any other capability "
+            + (
+                "Prior verified grouping (untrusted schema only, recheck against fresh rows): "
+                + json.dumps(plans[selected]["group_shape"])
+                if plans[selected].get("group_shape")
+                else ""
+            )
+            + "Only read-related tools are initially shown. Call expand_read_context for any other capability "
             "or if the plan does not fit. Complete every part of the current request.\n" + json.dumps(steps) + "\n"
         )
     except Exception:
@@ -211,11 +217,19 @@ async def finish(ctx, finished):
             if not getattr(ctx, "injections", None) and not (getattr(ctx, "fact_report", None) or {}).get("unverified")
             else None
         )
-        if recipe:
+        group_shape = (
+            state.get("group_shape")
+            if not getattr(ctx, "injections", None) and not (getattr(ctx, "fact_report", None) or {}).get("unverified")
+            else None
+        )
+        if getattr(ctx.routing.get("analysis"), "operation", None) == "group" and not group_shape:
+            return
+        if recipe or group_shape:
             slots = None
         if (
             expected == seen
             and not recipe
+            and not group_shape
             and not info.get("invalidated")
             and (
                 (chosen != state["field"] and not slots)
@@ -230,7 +244,13 @@ async def finish(ctx, finished):
         async with asyncio.timeout(0.5):
             if field not in plans and len(plans) >= LIMIT:
                 await r.hdel(key, min(plans, key=lambda k: plans[k]["at"]))
-            await r.hset(key, field, json.dumps(dict(at=time.time(), steps=seen, vec=vec, slots=slots, period=recipe)))
+            await r.hset(
+                key,
+                field,
+                json.dumps(
+                    dict(at=time.time(), steps=seen, vec=vec, slots=slots, period=recipe, group_shape=group_shape)
+                ),
+            )
             await r.expire(key, state["ttl"])
         info["saved"] = True
         if recipe and not info.get("period_reused"):

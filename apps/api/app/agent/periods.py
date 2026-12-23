@@ -65,6 +65,8 @@ def calendar_window(text, today):
             year, month = divmod(stop.year * 12 + stop.month - 1 - count, 12)
             first = date(year, month + 1, 1)
         else:
+            if not re.search(r"\b(complete[d]?|full|yesterday|excluding|before|until|ending|through)\b", text, re.I):
+                stop += DAY
             first = stop - count * DAY
         return first, stop - DAY, unit, match.span()
     return None
@@ -81,7 +83,12 @@ def hint(text, today):
     window = ""
     if match:
         first, last, unit, _ = match
-        window = f"Complete calendar {unit} periods {first} through {last} inclusive. State this basis. Explicit user constraints override. "
+        basis = (
+            "Calendar days including today (today may be partial)"
+            if unit == "day" and last == today
+            else f"Complete calendar {unit} periods"
+        )
+        window = f"{basis} {first} through {last} inclusive. State this basis. Explicit user constraints override. "
     return (
         window
         + """When a verified period calculation is already supplied, answer directly from it without repeating discovery or creating another report. If no applicable catalog results are supplied, use one search_tools call for a filtered date-range summary or dated daily table. Skip preliminary connector listing, todos and redundant schema inspection when parameters are known. Start with one full-range call per source using the exact calendar bounds. Never add weekly values in your head. Use the worker tools to check every total before answering. Use report_title for an HTML chart when requested or expected by the prior report format. Respect text-only requests. Confirm entity, grain, dates, units and filters. Use analyze_periods on stored result IDs for all buckets, changes, high/low and totals in one call. Use separate sources for non-equivalent definitions. Never sum overlapping scopes, percentages or snapshots. If a source returns range totals, call summarize_periods ONCE with the full-range result_id, its actual date parameters and additive metric paths. It retrieves the intervals, verifies totals and renders a report locally. Do not manually loop, write code or use a computer for this. For a verified single series in a chat table emit [[period_table]] once instead of copying rows. The worker inserts exact values. Give the totals, units, scope and concise insights in prose. Prefer the same source as a previous comparable report. Keep conflicting figures separate. For report output set report_title to get the local HTML chart and table and cite download_url. Do not recreate the attachment. Use expand_read_context when other tools or earlier history are needed."""

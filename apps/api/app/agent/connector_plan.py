@@ -206,6 +206,11 @@ async def shortlist(ctx, query, rows, *, broad=False, readonly=False, offset=0):
         goal=q
     tokens = terms(q)
     scores = {k: score(v, q, tokens) + coverage.rank(goal,k[1],v.get("description")) for k,v in pool.items()}
+    intent=getattr(ctx,"routing",{}).get("analysis")
+    if getattr(intent,"operation",None)=="group":
+        concept=terms(" ".join([intent.discovery,*intent.dimensions]))
+        for k,v in pool.items():
+            scores[k]=score(v,q,tokens)+3*len(concept & terms(k[1]))+len(concept & terms(str(v.get("description",""))))
     from app.connectors.mcp_policy import aggregate_options
     controls = {k: aggregate_options(row.get("parameters") or
                 ((getattr(ctx,"gateway_args",{}).get(k) or {}).get("schema"))) for k,row in pool.items()}

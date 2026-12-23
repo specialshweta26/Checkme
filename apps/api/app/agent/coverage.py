@@ -168,12 +168,12 @@ def incomplete(data, depth=0):
     )
 
 
-def problem(query, name, args, data, today):
+def problem(query, name, args, data, today, *, grouped=False):
     if isinstance(data, dict) and data.get("args_ignored"):
         return "source ignored requested filters"
     if incomplete(data):
         return "source returned only part of the requested data"
-    if subset(query, name):
+    if not grouped and subset(query, name):
         explicit = isinstance(data, dict) and any(
             data.get(k) is not None for k in ("grand_total", "grandTotal", "overall_total", "overallTotal")
         )
@@ -276,7 +276,10 @@ def check(ctx, action, tool, args, data, rid, requested_metric=None, evidence_ro
     ):
         return ""
     sent = arg_repair.inner(tool, args)[1]
-    reason = problem(query, action, sent, data, deep._now(getattr(ctx.user, "timezone", "")).date())
+    grouped = getattr(ctx.routing.get("analysis"),"operation",None)=="group"
+    reason = problem(query, action, sent, data, deep._now(getattr(ctx.user, "timezone", "")).date(),grouped=grouped)
+    if grouped and evidence_role=="context":
+        return reason
     if not reason and bound and evidence_role == "subset" and not GROUP.search(query):
         reason = "the selected read covers only a subset of the requested measure"
     state = ctx.routing.setdefault("coverage", {})

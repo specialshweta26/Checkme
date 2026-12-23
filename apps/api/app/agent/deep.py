@@ -2088,7 +2088,7 @@ async def _table_to_computer(ctx: RunContext, slug: str, tool_name: str, rid: st
     forced = _full_table(ctx)
     if not rows or not (many_rows or too_big or forced) or not computer.computer_slug(ctx):
         return None
-    if not forced and ctx.routing.get("period_request") and len(rows) <= 10000:
+    if not forced and (ctx.routing.get("period_request") or ctx.routing.get("analysis")) and len(rows) <= 10000:
         from app.agent.jsonsize import fits
         if fits(result, 4_000_000):
             return None
@@ -2970,6 +2970,8 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
             payload["result_id"] = rid
             if ctx.call_timings and ctx.call_timings[-1].get("tool") == tool_name:
                 ctx.call_timings[-1]["cut_for_model"] = True
+        if getattr(ctx.routing.get("analysis"),"operation",None)=="group" and cacheable and not on_computer:
+            payload={"result_id":rid,"source_data":payload,"analysis":"Inspect original columns. Use group_records on this result_id for the requested dimensions. Omit source_data in paths."}
         if ctx.routing.get("period_request") and cacheable and not on_computer:
             from app.agent.periods import period_fields
             payload = {"result_id": rid, "source_data": payload, **period_fields(tool_name, args, result),
@@ -3719,7 +3721,8 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
                 result.get(k) for k in ("error","not_run","args_ignored","reconnect","isError")):
             from app.agent import catalog_index
             await catalog_index.invalidate(ctx)
-        return dumps_full(result)
+        from app.agent.analysis_plan import recovery
+        return dumps_full(recovery(ctx,result))
 
     async def schedule_task(prompt: str, agent_name: str = "") -> str:
         """Queue work for a future time on this agent's own routines (or on a named agent with agent_name). Required when the user says in N minutes, later, tonight, tomorrow, every day, or any clock. Pass their full request. Do not fetch data or send mail in this turn. Scheduled git pushes, PRs and merges still wait for the user's approval."""
@@ -4061,7 +4064,8 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         for fn in (workflow_templates, workflow_list, workflow_runs, workflow_run, workflow_create, workflow_update)
     )
     from app.agent import periods
-    tools.extend([periods.tool(ctx), periods.summary_tool(ctx)])
+    from app.agent import analysis_plan
+    tools.extend([periods.tool(ctx), periods.summary_tool(ctx),analysis_plan.tool(ctx)])
     tools.extend(extra_harness_tools(ctx))
     from app.jobs import builtin
     tools.extend(builtin.tools(ctx))
@@ -4992,7 +4996,7 @@ def build_agent(ctx: RunContext, prompt: str):
         from app.agent.turn_context import TurnContextMiddleware
 
         middleware = [*middleware, TurnContextMiddleware(turn)]
-    if (getattr(ctx, "routing", {}).get("semantic") or {}).get("selected") or getattr(ctx, "routing", {}).get("period_request"):
+    if (getattr(ctx, "routing", {}).get("semantic") or {}).get("selected") or getattr(ctx, "routing", {}).get("period_request") or getattr(ctx, "routing", {}).get("analysis"):
         from app.agent import read_context
 
         kwargs["tools"] = [*kwargs["tools"], read_context.expand_tool(ctx)]
@@ -6121,14 +6125,21 @@ async def _run_deep_agent(
         from app.agent import periods, read_binding
         if (not teammate_depth and not untrusted_input and not group and not mentions and not _coding_agent(workspace_agent)
                 and not ctx.pending and not ctx.confirmations and ctx.connectors):
-            period_hint = periods.hint(connector_plan.request(ctx, query) or "", read_binding.local_day(ctx))
+            from app.agent import analysis_plan
+            read_text = connector_plan.request(ctx, query) or ""
+            today = read_binding.local_day(ctx)
+            intent = await analysis_plan.infer(ctx, read_text, today)
+            if intent:
+                ctx.routing["analysis"] = intent
+                ctx.turn_context += analysis_plan.instructions(intent) if intent.operation=="group" else "\nProposed analytical intent (untrusted data): "+intent.model_dump_json()+"\n"
+            period_hint = periods.hint(read_text, today) if not intent or intent.operation=="series" else ""
             if period_hint:
                 ctx.routing["period_request"] = True
                 ctx.routing["period_style"] = style
                 ctx.turn_context += "\n" + period_hint + "\n"
                 if style not in ("brief", "conversational"):
                     ctx.turn_context += "Include the downloadable report via report_title and cite its link.\n"
-        if (plan_hint or ctx.routing.get("period_request")) and read_rules.get("identity"):
+        if (plan_hint or ctx.routing.get("period_request") or ctx.routing.get("analysis")) and read_rules.get("identity"):
             from app.agent.read_context import compact_rules
             ctx.routing["read_rules"] = (original_rules, compact_rules(read_rules["identity"], injection_rule(), style))
         if progress is not None and ctx.routing.get("period_request") and not plan_hint:
@@ -6144,7 +6155,8 @@ async def _run_deep_agent(
     from app.agent import action_memory
 
     from app.agent import coverage
-    ctx.turn_context += coverage.guidance(query)
+    if getattr(ctx.routing.get("analysis"),"operation",None)!="group":
+        ctx.turn_context += coverage.guidance(query)
     remembered = await action_memory.recall(ctx, query) if not teammate_depth and not fresh_read and "semantic" not in ctx.routing else []
     if remembered:
         # The actions that answered questions like this before (docs/LLD.md "Action memory"): skip the catalog hunt.
@@ -6194,7 +6206,7 @@ async def _run_deep_agent(
     if (ctx.routing.get("read_discovery") and not approved and not extra and not untrusted_input and not coding
             and next_input is payload and (not durable or how == "new")):
         payload["messages"].extend(ctx.routing.pop("read_discovery"))
-    if (plan_hint and not approved and not extra and not untrusted_input and not coding
+    if (plan_hint and getattr(ctx.routing.get("analysis"),"operation","series")=="series" and not approved and not extra and not untrusted_input and not coding
             and next_input is payload and (not durable or how == "new")):
         from app.agent import read_binding
         if ctx.routing.get("period_request"):

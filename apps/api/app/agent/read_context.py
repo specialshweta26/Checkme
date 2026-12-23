@@ -17,6 +17,7 @@ READ_TOOLS = frozenset(
         "search_tools",
         "inspect_result",
         "aggregate_result",
+        "group_records",
         "aggregate_connector_reads",
         "ask_user",
         "report_incomplete",
@@ -59,7 +60,24 @@ class ReadContext(AgentMiddleware):
         normal = [t for t in tools if tool_scope._tool_name(t) != EXPAND]
         state = self.ctx.routing.get("semantic")
         try:
-            if self.ctx.routing.get("period_request"):
+            if self.ctx.routing.get("analysis") and not self.ctx.routing.get("period_request"):
+                if (
+                    not self.ctx.routing.get("period_expanded")
+                    and not self.ctx.injections
+                    and not self.ctx.pending
+                    and EXPAND in {tool_scope._tool_name(t) for t in tools}
+                ):
+                    return reduced_request(
+                        request,
+                        [
+                            t
+                            for t in tools
+                            if tool_scope._tool_name(t)
+                            in READ_TOOLS | {"list_connectors", "analyze_periods", "summarize_periods"}
+                        ],
+                        self.ctx,
+                    )
+            elif self.ctx.routing.get("period_request"):
                 allowed = READ_TOOLS | {"analyze_periods", "summarize_periods", "list_connectors", "write_todos"}
                 calls = [c.get("name") for m in request.messages for c in getattr(m, "tool_calls", None) or []]
                 if (

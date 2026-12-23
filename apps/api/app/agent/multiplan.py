@@ -158,6 +158,8 @@ async def prepare(ctx):
         return ""
     q = cp.request(ctx, ctx.query or "")
 
+    if getattr(ctx.routing.get("analysis"), "operation", None)=="group":
+        return "\nUse search_tools for the detailed grain specified by the intent before selecting tools. Use multiple sources if needed."
     if not q or len(q) > 500 or WRITE.search(q) or not (ANALYTICS.search(q) or MAIL.search(q) or ctx.routing.get("period_request")):
         return ""
     if not isinstance(getattr(ctx.db, "wrapped", ctx.db), AsyncSession):
