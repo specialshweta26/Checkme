@@ -6148,11 +6148,16 @@ async def _run_deep_agent(
             "avatar": getattr(workspace_agent, "avatar", "") or "",
             "title": getattr(workspace_agent, "title", "") or "",
         }
+    if not (suggest and finished) or (
+        ctx.pending or ctx.question or ctx.incomplete or cards or ctx.jobs_started
+        or (ctx.fact_report or {}).get("unverified")
+    ):
+        suggestions = {}
+    elif not suggestions:
+        suggestions = await followups.recover(query, text)
     return {
         "text": text or "Done.",
-        **({"followups": suggestions} if suggestions and not (
-            ctx.pending or ctx.question or ctx.incomplete or cards or ctx.jobs_started
-        ) else {}),
+        **({"followups": suggestions} if suggestions else {}),
         "pending_confirms": ctx.pending,
         "attachments": ctx.attachments,
         "used_tools": ctx.used_tools,

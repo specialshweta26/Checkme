@@ -45,3 +45,34 @@ def test_streaming_never_displays_partial_control_line():
     for n in range(1, len(suffix) + 1):
         assert visible_draft("Revenue grew.\n" + suffix[:n]) == "Revenue grew."
     assert visible_draft("Loss < 1%") == "Loss < 1%"
+
+
+@pytest.mark.asyncio
+async def test_bounded_recovery(monkeypatch):
+    from app import llm
+    from app.agent.followups import recover
+
+    async def complete(messages, **kwargs):
+        assert kwargs["purpose"] == "small" and not kwargs.get("tools")
+        data = json.loads(messages[1]["content"])
+        assert len(data["answer"]) < 4100 and data["answer"].endswith("caveat")
+        return llm._as_chat_completion('{"report":"Unit economics","drafts":["Compare prices by region"]}')
+
+    monkeypatch.setattr(llm, "chat_complete", complete)
+    assert await recover("Compare regions", "sales " * 1000 + "caveat") == {
+        "report": "Unit economics",
+        "drafts": ["Compare prices by region"],
+    }
+    assert await recover("Hello", "Hello again") == {}
+
+
+@pytest.mark.asyncio
+async def test_missing_suggestions_do_not_fail_chat(monkeypatch):
+    from app import llm
+    from app.agent.followups import recover
+
+    async def unavailable(*args, **kwargs):
+        raise TimeoutError()
+
+    monkeypatch.setattr(llm, "chat_complete", unavailable)
+    assert await recover("How?", "Example " * 20) == {}
