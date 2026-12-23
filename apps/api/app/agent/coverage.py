@@ -278,7 +278,12 @@ def check(ctx, action, tool, args, data, rid, requested_metric=None, evidence_ro
     sent = arg_repair.inner(tool, args)[1]
     grouped = getattr(ctx.routing.get("analysis"),"operation",None)=="group"
     reason = problem(query, action, sent, data, deep._now(getattr(ctx.user, "timezone", "")).date(),grouped=grouped)
-    if grouped and evidence_role=="context":
+    if evidence_role == "context" and ctx.routing.get("analysis"):
+        # Discovery tables may resolve identifiers. They cannot supply a total
+        # or create a separate requested measure for each exploratory tool.
+        if reason and not grouped:
+            for metric in bound or matched:
+                ctx.routing.setdefault("context_issues", {}).setdefault(metric, set()).add(reason)
         return reason
     if not grouped and not reason and bound and evidence_role == "subset" and not GROUP.search(query):
         reason = "the selected read covers only a subset of the requested measure"
@@ -318,6 +323,9 @@ def check(ctx, action, tool, args, data, rid, requested_metric=None, evidence_ro
 
 def unresolved(ctx):
     gaps = {s for item in ctx.routing.get("coverage", {}).values() if not item["evidence"] for s in item["issues"]}
+    for metric, reasons in ctx.routing.get("context_issues", {}).items():
+        if not ctx.routing.get("coverage", {}).get(metric, {}).get("evidence"):
+            gaps.update(reasons)
     conflict = ctx.routing.get("plan", {}).get("conflict")
     if conflict:
         gaps.add(conflict)

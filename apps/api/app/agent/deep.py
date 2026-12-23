@@ -3715,7 +3715,7 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         redirect = interval_redirect(ctx,connector_slug,tool_name,args)
         if redirect:
             return dumps_full(redirect)
-        scope = {"requested_metric":requested_metric,"evidence_role":evidence_role} if requested_metric else {}
+        scope = {"requested_metric":requested_metric,"evidence_role":evidence_role} if requested_metric or evidence_role else {}
         result = await call_user_tool(ctx, connector_slug, tool_name, args, **scope)
         if ctx.routing.get("catalog_hits") and isinstance(result,dict) and any(
                 result.get(k) for k in ("error","not_run","args_ignored","reconnect","isError")):

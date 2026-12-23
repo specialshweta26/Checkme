@@ -171,3 +171,15 @@ def test_compare_beyond_display_limit():
     assert ap.reconcile(ctx, a, b)["difference_count"] == 1
     a.dimensions = b.dimensions = []
     assert ap.reconcile(ctx, a, b)["observed_differences"][0]["right_minus_left"] == ["1"]
+
+
+def test_discovery_warning_requires_primary_facts():
+    ctx, _ = fixture()
+    ctx.query = "regional demand"
+    ctx.routing["analysis"] = ap.Intent(operation="total")
+    assert coverage.check(ctx, "get_top_items", "get_top_items", {}, {"rows":[{"code":"a"}]}, "ids", "demand", "context")
+    assert coverage.unresolved(ctx)
+    coverage.check(ctx, "get_demand", "get_demand", {}, {"demand": 8}, "primary", "demand", "overall")
+    assert not coverage.unresolved(ctx)
+    coverage.check(ctx, "get_top_items", "get_top_items", {}, {"rows":[{"code":"b"}]}, "facts", "regional", "subset")
+    assert coverage.unresolved(ctx)
