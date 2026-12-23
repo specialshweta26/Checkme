@@ -141,6 +141,7 @@ def observe(ctx, slug, name, tool, args, result, cacheable, issue):
             or not allowed(ctx, step)
         ):
             state["failed"] = True
+            state.setdefault("rejected", set()).add((slug, name))
             return
         if step not in state["seen"]:
             state["seen"].append(step)
@@ -172,7 +173,10 @@ async def finish(ctx, finished):
             return
         r = cache.get_redis()
         key = state["key"]
-        if chosen and (state.get("failed") or (finished and not ctx.pending and info["used"] < len(expected))):
+        # An optional follow-up may be incomplete even when every planned read succeeded.
+        rejected = state.get("rejected", set())
+        failed_match = any((slug, name) in rejected for slug, name, _ in expected)
+        if chosen and (failed_match or (finished and not ctx.pending and info["used"] < len(expected))):
             async with asyncio.timeout(0.5):
                 await r.hdel(key, chosen)
             info["invalidated"] = True

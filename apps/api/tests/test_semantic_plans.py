@@ -114,3 +114,14 @@ async def test_multi_step_ambiguity_and_expiry(store, monkeypatch):
         store[key][field] = json.dumps({**json.loads(value), "at": 0})
     assert not await sp.recall(ctx(), "new task")
     assert not store[key]
+
+
+async def test_unrelated_partial_lookup_preserves_valid_plan(store):
+    await train()
+    c = ctx()
+    assert await sp.recall(c, "paraphrase")
+    read(c)
+    read(c, "get_report", {"partial": True})
+    await sp.finish(c, True)
+    assert "get_sales" in await sp.recall(ctx(), "private question")
+    assert len(next(iter(store.values()))) == 1
