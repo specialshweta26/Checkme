@@ -114,7 +114,7 @@ def number(x):
     if isinstance(x, bool) or len(str(x)) > 48:
         raise ValueError("Missing or invalid measure")
     v = Decimal(str(x))
-    if not v.is_finite() or abs(v) > 10**16 or v.as_tuple().exponent < -8:
+    if not v.is_finite() or abs(v) > 10**16 or v.as_tuple().exponent < -18:
         raise ValueError("Non-finite or unsupported precision")
     return v
 
@@ -295,7 +295,10 @@ def measures(record, plan):
         value = data
         if not 0 < len(path) <= 180:
             raise ValueError("Invalid metric path")
-        for key in path.split("."):
+        for key in path.removeprefix("$.").split("."):
+            if isinstance(value, list) and key.isdecimal() and int(key) < len(value):
+                value = value[int(key)]
+                continue
             if not isinstance(value, dict) or key not in value:
                 raise ValueError("Provide original dot paths to scalar totals")
             value = value[key]
@@ -309,6 +312,7 @@ async def from_summary(ctx, plan):
     record = next((r for r in ctx.results if r["result_id"] == plan.result_id), None)
     if not record or not plan.start < plan.end or (plan.end - plan.start).days > 730:
         raise ValueError("Need a full-range read for 2–731 days")
+    await cp.refresh(ctx)
     reference = measures(record, plan)
     slug = record["connector_slug"]
     tool_name = record["tool_name"]
@@ -319,11 +323,22 @@ async def from_summary(ctx, plan):
         not multiplan.read_name(name)
         or not cp.permitted(ctx, slug, name)
         or not deep._is_user_mcp(ctx.connectors[slug])
+        or cp.revision(ctx.connectors[slug]) != record.get("period_revision")
         or not record.get("period_revision")
         or fields.get(plan.start_key) != str(plan.start)
         or fields.get(plan.end_key) != str(plan.end)
     ):
         raise ValueError("Need a verified read with matching inclusive ISO date bounds")
+
+    def matches(r, scoped):
+        return (
+            r.get("connector_slug") == slug
+            and r.get("tool_name") == tool_name
+            and r.get("period_revision") == record["period_revision"]
+            and deep._action_of(tool_name, r["args"]) == name
+            and arg_repair.inner(tool_name, r["args"])[1] == scoped
+        )
+
     groups = {}
     for n in range((plan.end - plan.start).days + 1):
         groups[max(plan.start, bucket(plan.start + n * DAY, plan.interval))] = None
@@ -331,10 +346,18 @@ async def from_summary(ctx, plan):
         raise ValueError("Use daily rows for more than 16 intervals")
     keys = list(groups)
     for first, stop in zip(keys, keys[1:] + [plan.end + DAY]):
-        if ctx.pending or ctx.injections or ctx.routing.get("period_calls", 0) >= 16:
-            raise ValueError("Batch paused. Check approvals or use a daily table.")
-        ctx.routing["period_calls"] = ctx.routing.get("period_calls", 0) + 1
+        if ctx.pending or ctx.injections or cp.revision(ctx.connectors.get(slug)) != record["period_revision"]:
+            raise ValueError("Read scope changed or batch paused")
         scoped = {**fields, plan.start_key: str(first), plan.end_key: str(stop - DAY)}
+        previous = [measures(r, plan) for r in ctx.results if matches(r, scoped)]
+        if previous:
+            if any(row != previous[0] for row in previous):
+                raise ValueError("Conflicting reads for the same period")
+            groups[first] = previous[0]
+            continue
+        if ctx.routing.get("period_calls", 0) >= 16:
+            raise ValueError("Read limit reached. Use a daily table.")
+        ctx.routing["period_calls"] = ctx.routing.get("period_calls", 0) + 1
         updated = arg_repair.wrap(args, key, scoped, as_text)
         pos = len(ctx.results)
         token = EXPECTED_READ.set((slug, name, record["period_revision"]))
@@ -342,23 +365,16 @@ async def from_summary(ctx, plan):
             await deep.call_user_tool(ctx, slug, tool_name, updated)
         finally:
             EXPECTED_READ.reset(token)
-        matches = [
-            r
-            for r in ctx.results[pos:]
-            if r["connector_slug"] == slug
-            and r["tool_name"] == tool_name
-            and r.get("period_revision") == record["period_revision"]
-            and deep._action_of(tool_name, r["args"]) == name
-            and arg_repair.inner(tool_name, r["args"])[1] == scoped
-        ]
-        if len(matches) != 1 or ctx.injections:
+        returned = [r for r in ctx.results[pos:] if matches(r, scoped)]
+        if len(returned) != 1 or ctx.injections:
             raise ValueError("Read changed or failed. Verify current scope.")
-        groups[first] = measures(matches[0], plan)
+        groups[first] = measures(returned[0], plan)
     for i, total in enumerate(reference):
         if abs(sum(row[i] for row in groups.values()) - total) > Decimal("0.00001"):
             raise ValueError("Interval sums conflict with the full-range total. Verify metric grain and filters.")
     out = summarize(groups, plan, plan, (plan.end - plan.start).days + 1)
     out["reconciled"] = True
+    out["full_period_totals"] = list(map(float, reference))
     return await publish(ctx, plan, [out], [record["source_tool"]], "summarize_periods")
 
 
@@ -380,3 +396,26 @@ def summary_tool(ctx):
         args_schema=SummaryPlan,
         description="Split one verified full-range summary into up to 16 calendar intervals, automatically rerun the authorized read with each date range, reconcile additive totals, compute changes, and optionally attach an HTML report. Call once instead of separate period reads.",
     )
+
+
+def period_fields(action, args, raw):
+    """Expose keys, never parameter values, for exact range binding."""
+    from app.agent import arg_repair
+
+    fields = arg_repair.inner(action, args)[1]
+    dates = [k for k, v in fields.items() if isinstance(v, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v)]
+    paths = []
+
+    def visit(node, prefix, depth):
+        if depth > 4 or len(paths) >= 32:
+            return
+        if isinstance(node, dict):
+            for key, child in list(node.items())[:48]:
+                if isinstance(key, str) and re.fullmatch(r"[\w-]{1,60}", key):
+                    visit(child, prefix + [key], depth + 1)
+        elif type(node) in (int, float):
+            paths.append(".".join(prefix))
+
+    if len(dates) >= 2:
+        visit(raw, [], 0)
+    return {"date_arguments": dates, "numeric_paths": paths} if paths else {}

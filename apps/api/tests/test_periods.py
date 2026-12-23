@@ -85,6 +85,7 @@ async def test_summary_reconciliation(monkeypatch, failure):
         period_revision=p.cp.revision(conn),
     )
     c = NS(
+        db=None,
         connectors={"source": conn}, results=[record], used_tools=[], derived=[], pending=[], injections=[], routing={}
     )
 
@@ -118,3 +119,14 @@ async def test_summary_reconciliation(monkeypatch, failure):
     else:
         assert out["series"][0]["reconciled"] and len(c.results) == 13
         assert out["series"][0]["stats"][0]["total"] == 546
+        repeated = await p.summary_tool(c).ainvoke(params)
+        assert repeated["series"][0]["reconciled"] and len(c.results) == 13
+
+
+def test_decimal_noise_and_range_metadata():
+    assert p.number(0.1 + 0.2) == p.Decimal("0.30000000000000004")
+    assert p.period_fields(
+        "get_summary",
+        {"begin": "2026-04-01", "finish": "2026-04-30", "region": "East"},
+        {"computed": {"value": 5}, "raw": "dont include"},
+    ) == {"date_arguments": ["begin", "finish"], "numeric_paths": ["computed.value"]}

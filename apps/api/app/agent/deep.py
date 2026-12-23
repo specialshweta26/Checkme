@@ -2947,7 +2947,8 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
             if ctx.call_timings and ctx.call_timings[-1].get("tool") == tool_name:
                 ctx.call_timings[-1]["cut_for_model"] = True
         if ctx.routing.get("period_request") and cacheable and not on_computer:
-            payload = {"result_id": rid, "source_data": payload,
+            from app.agent.periods import period_fields
+            payload = {"result_id": rid, "source_data": payload, **period_fields(tool_name, args, result),
                        "analysis": "Use analyze_periods for daily rows or summarize_periods for full-range totals on this result_id. Use ORIGINAL paths (omit source_data)."}
         if issue:
             notice={"scope_warning":issue,"use_as_total":False,
