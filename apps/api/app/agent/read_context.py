@@ -60,7 +60,7 @@ class ReadContext(AgentMiddleware):
         state = self.ctx.routing.get("semantic")
         try:
             if self.ctx.routing.get("period_request"):
-                allowed = READ_TOOLS | {"analyze_periods", "list_connectors"}
+                allowed = READ_TOOLS | {"analyze_periods", "summarize_periods", "list_connectors", "write_todos"}
                 calls = [c.get("name") for m in request.messages for c in getattr(m, "tool_calls", None) or []]
                 if (
                     not self.ctx.routing.get("period_expanded")

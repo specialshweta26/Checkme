@@ -1,6 +1,7 @@
 """Bounded time-series analytics over authorized results already held in this turn."""
 
 import re
+from contextvars import ContextVar
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Literal
@@ -71,7 +72,7 @@ def hint(text, today):
         window = f"Default {count} complete calendar {unit} periods {first} through {stop - DAY} inclusive. State this basis. Explicit user constraints override. "
     return (
         window
-        + """For time trends, search for a source returning dated DAILY rows and additive measures for the whole range. Prefer one filtered range read per source over per-period calls. Confirm entity, grain, dates, units and filters. Use analyze_periods on stored result IDs for all buckets, changes, high/low and totals in one call. Use separate sources for non-equivalent definitions. Never sum overlapping scopes, percentages or snapshots. If the source has only totals, find dated rows or expand for another approach. Keep conflicting figures separate. For report output set report_title to get the local HTML chart and table and cite download_url. Do not recreate the attachment. Use expand_read_context when other tools or earlier history are needed."""
+        + """For time trends, search for a source returning dated DAILY rows and additive measures for the whole range. Prefer one filtered range read per source over per-period calls. Confirm entity, grain, dates, units and filters. Use analyze_periods on stored result IDs for all buckets, changes, high/low and totals in one call. Use separate sources for non-equivalent definitions. Never sum overlapping scopes, percentages or snapshots. If a source returns range totals, call summarize_periods ONCE with the full-range result_id, its actual date parameters and additive metric paths. It retrieves the intervals, verifies totals and renders a report locally. Do not manually loop, write code or use a computer for this. Prefer the same source as a previous comparable report. Keep conflicting figures separate. For report output set report_title to get the local HTML chart and table and cite download_url. Do not recreate the attachment. Use expand_read_context when other tools or earlier history are needed."""
     )
 
 
@@ -151,9 +152,13 @@ def analyze(data, series, plan):
         for i, m in enumerate(series.metrics):
             values[i] += number(tables._cell(row, m))
     if len(days) != span:
-        raise ValueError(f"Missing {span - len(days)} calendar days. Do not infer zero sales or activity.")
+        raise ValueError(f"Missing {span - len(days)} calendar days. Do not infer zero activity.")
     if len(groups) > 104:
         raise ValueError("At most 104 buckets. Use a larger interval.")
+    return summarize(groups, series, plan, len(days))
+
+
+def summarize(groups, series, plan, day_count):
     keys = sorted(groups)
     rows = []
     previous = None
@@ -182,7 +187,7 @@ def analyze(data, series, plan):
         columns=["Start", "End", *series.metrics, *[m + " change %" for m in series.metrics]],
         rows=rows,
         stats=stats,
-        days=len(days),
+        days=day_count,
     )
 
 
@@ -190,7 +195,6 @@ def tool(ctx):
     from langchain_core.tools import StructuredTool
 
     async def analyze_periods(**kwargs):
-        from app.agent import deep, computer_harness, multiplan
 
         plan = Trend.model_validate(kwargs)
         outputs = []
@@ -210,41 +214,169 @@ def tool(ctx):
                 "error": str(exc)[:200],
                 "next": "Inspect saved results for exact path and columns or expand for a complete source.",
             }
-        out = dict(interval=plan.interval, sources=sources, series=outputs)
-        ctx.derived.append(dict(source_tool="analyze_periods", args=plan.model_dump(mode="json"), data=out.copy()))
-        ctx.used_tools.append("analyze_periods")
-        multiplan.trace(ctx)["periods"] = sum(len(t["rows"]) for t in outputs)
-        if plan.report_title and not coverage.unresolved(ctx):
-            slug = computer_harness.computer_slug(ctx)
-            if slug and getattr(ctx.connectors[slug], "provider", "") == "daytona":
-                charts = [
-                    dict(
-                        type="line",
-                        title=t["title"] + " — " + t["columns"][2],
-                        labels=[r[0] for r in t["rows"]],
-                        series=[dict(name=t["columns"][2], values=[r[2] for r in t["rows"]])],
-                    )
-                    for t in outputs
-                ]
-                report = await deep.call_user_tool(
-                    ctx,
-                    slug,
-                    "write_analytics_report",
-                    dict(
-                        title=plan.report_title,
-                        period=f"{plan.start} – {plan.end}",
-                        source=", ".join(sources),
-                        tables=outputs,
-                        charts=charts,
-                    ),
-                )
-                if isinstance(report, dict):
-                    out["report"] = {k: report[k] for k in ("filename", "download_url", "error") if k in report}
-        return out
+        return await publish(ctx, plan, outputs, sources, "analyze_periods")
 
     return StructuredTool.from_function(
         coroutine=analyze_periods,
         name="analyze_periods",
         args_schema=Trend,
         description="Compute day/week (Monday)/month trends, changes, totals and extremes across complete daily tables already read this turn. One row per day or disjoint dimension. Separate sources never combined. Use report_title for a worker-generated HTML chart and table.",
+    )
+
+
+async def publish(ctx, plan, outputs, sources, operation):
+    from app.agent import deep, computer_harness, multiplan
+
+    out = dict(interval=plan.interval, sources=sources, series=outputs)
+    ctx.derived.append(dict(source_tool=operation, args=plan.model_dump(mode="json"), data=out.copy()))
+    ctx.used_tools.append(operation)
+    multiplan.trace(ctx)["periods"] = sum(len(t["rows"]) for t in outputs)
+    if plan.report_title and not coverage.unresolved(ctx):
+        slug = computer_harness.computer_slug(ctx)
+        if slug and getattr(ctx.connectors[slug], "provider", "") == "daytona":
+            charts = [
+                dict(
+                    type="line",
+                    title=t["title"] + " — " + t["columns"][2],
+                    labels=[r[0] for r in t["rows"]],
+                    series=[dict(name=t["columns"][2], values=[r[2] for r in t["rows"]])],
+                )
+                for t in outputs
+            ]
+            report = await deep.call_user_tool(
+                ctx,
+                slug,
+                "write_analytics_report",
+                dict(
+                    title=plan.report_title,
+                    period=f"{plan.start} – {plan.end}",
+                    source=", ".join(sources),
+                    tables=outputs,
+                    charts=charts,
+                ),
+            )
+            if isinstance(report, dict):
+                out["report"] = {k: report[k] for k in ("filename", "download_url", "error") if k in report}
+    return out
+
+
+EXPECTED_READ = ContextVar("period_expected_read", default=None)
+
+
+class SummaryPlan(BaseModel):
+    result_id: str = Field(max_length=64, description="Successful full-range summary from this turn")
+    start: date
+    end: date
+    interval: Literal["day", "week", "month"]
+    start_key: str = Field(max_length=100, description="Inclusive start argument name in the original read")
+    end_key: str = Field(max_length=100, description="Inclusive end argument name")
+    metrics: list[str] = Field(
+        min_length=1,
+        max_length=6,
+        description="Dot paths to additive totals in original data, e.g. totals.amount. Never rates or cumulative metrics.",
+    )
+    label: str = Field(max_length=100)
+    report_title: str | None = Field(default=None, max_length=120)
+
+
+def measures(record, plan):
+    data = record["data"]
+    if (
+        not record.get("analytics_read")
+        or record.get("coverage_issue")
+        or not cp.valid(data)
+        or coverage.incomplete(data)
+        or not isinstance(data, dict)
+        or data.get("args_ignored")
+    ):
+        raise ValueError("Incomplete read or filters not applied")
+    totals = []
+    for path in plan.metrics:
+        value = data
+        if not 0 < len(path) <= 180:
+            raise ValueError("Invalid metric path")
+        for key in path.split("."):
+            if not isinstance(value, dict) or key not in value:
+                raise ValueError("Provide original dot paths to scalar totals")
+            value = value[key]
+        totals.append(number(value))
+    return totals
+
+
+async def from_summary(ctx, plan):
+    from app.agent import deep, arg_repair, multiplan
+
+    record = next((r for r in ctx.results if r["result_id"] == plan.result_id), None)
+    if not record or not plan.start < plan.end or (plan.end - plan.start).days > 730:
+        raise ValueError("Need a full-range read for 2–731 days")
+    reference = measures(record, plan)
+    slug = record["connector_slug"]
+    tool_name = record["tool_name"]
+    args = record["args"]
+    name = deep._action_of(tool_name, args)
+    key, fields, as_text = arg_repair.inner(tool_name, args)
+    if (
+        not multiplan.read_name(name)
+        or not cp.permitted(ctx, slug, name)
+        or not deep._is_user_mcp(ctx.connectors[slug])
+        or not record.get("period_revision")
+        or fields.get(plan.start_key) != str(plan.start)
+        or fields.get(plan.end_key) != str(plan.end)
+    ):
+        raise ValueError("Need a verified read with matching inclusive ISO date bounds")
+    groups = {}
+    for n in range((plan.end - plan.start).days + 1):
+        groups[max(plan.start, bucket(plan.start + n * DAY, plan.interval))] = None
+    if not 2 <= len(groups) <= 16:
+        raise ValueError("Use daily rows for more than 16 intervals")
+    keys = list(groups)
+    for first, stop in zip(keys, keys[1:] + [plan.end + DAY]):
+        if ctx.pending or ctx.injections or ctx.routing.get("period_calls", 0) >= 16:
+            raise ValueError("Batch paused. Check approvals or use a daily table.")
+        ctx.routing["period_calls"] = ctx.routing.get("period_calls", 0) + 1
+        scoped = {**fields, plan.start_key: str(first), plan.end_key: str(stop - DAY)}
+        updated = arg_repair.wrap(args, key, scoped, as_text)
+        pos = len(ctx.results)
+        token = EXPECTED_READ.set((slug, name, record["period_revision"]))
+        try:
+            await deep.call_user_tool(ctx, slug, tool_name, updated)
+        finally:
+            EXPECTED_READ.reset(token)
+        matches = [
+            r
+            for r in ctx.results[pos:]
+            if r["connector_slug"] == slug
+            and r["tool_name"] == tool_name
+            and r.get("period_revision") == record["period_revision"]
+            and deep._action_of(tool_name, r["args"]) == name
+            and arg_repair.inner(tool_name, r["args"])[1] == scoped
+        ]
+        if len(matches) != 1 or ctx.injections:
+            raise ValueError("Read changed or failed. Verify current scope.")
+        groups[first] = measures(matches[0], plan)
+    for i, total in enumerate(reference):
+        if abs(sum(row[i] for row in groups.values()) - total) > Decimal("0.00001"):
+            raise ValueError("Interval sums conflict with the full-range total. Verify metric grain and filters.")
+    out = summarize(groups, plan, plan, (plan.end - plan.start).days + 1)
+    out["reconciled"] = True
+    return await publish(ctx, plan, [out], [record["source_tool"]], "summarize_periods")
+
+
+def summary_tool(ctx):
+    from langchain_core.tools import StructuredTool
+
+    async def summarize_periods(**kwargs):
+        try:
+            return await from_summary(ctx, SummaryPlan.model_validate(kwargs))
+        except (ValueError, KeyError, IndexError, TypeError, InvalidOperation) as exc:
+            return {
+                "error": str(exc)[:200],
+                "next": "Use dated rows with analyze_periods or verify the original summary.",
+            }
+
+    return StructuredTool.from_function(
+        coroutine=summarize_periods,
+        name="summarize_periods",
+        args_schema=SummaryPlan,
+        description="Split one verified full-range summary into up to 16 calendar intervals, automatically rerun the authorized read with each date range, reconcile additive totals, compute changes, and optionally attach an HTML report. Call once instead of separate period reads.",
     )

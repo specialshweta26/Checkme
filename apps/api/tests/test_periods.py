@@ -66,3 +66,55 @@ def test_nested_partial_or_ignored_filter():
         with pytest.raises(ValueError):
             p.analyze({"nested": {"rows": data, **node}}, nested, plan)
     assert p.hint("schedule weekly check", start) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["", "partial", "changed", "mismatch", "wrong_bounds"])
+async def test_summary_reconciliation(monkeypatch, failure):
+    from app.agent import deep
+
+    conn = NS(provider="mcp", server_url="https://example.test")
+    record = dict(
+        result_id="r1",
+        args=dict(begin=str(start), finish=str(plan.end), region="East"),
+        source_tool="source.get_summary",
+        data=dict(totals=dict(amount=546)),
+        analytics_read=True,
+        connector_slug="source",
+        tool_name="get_summary",
+        period_revision=p.cp.revision(conn),
+    )
+    c = NS(
+        connectors={"source": conn}, results=[record], used_tools=[], derived=[], pending=[], injections=[], routing={}
+    )
+
+    async def fetch(ctx, slug, name, args):
+        assert p.EXPECTED_READ.get() == (slug, name, record["period_revision"])
+        assert args["region"] == "East"
+        assert date.fromisoformat(args["finish"]) - date.fromisoformat(args["begin"]) == timedelta(days=6)
+        amount = sum(row["amount"] for row in data if args["begin"] <= row["day"] <= args["finish"])
+        result = {**record, "args": args, "data": {"totals": {"amount": amount + int(failure == "mismatch")}}}
+        if failure == "partial":
+            result["data"]["partial"] = True
+        if failure == "changed":
+            result["period_revision"] = "different"
+        ctx.results.append(result)
+
+    monkeypatch.setattr(deep, "call_user_tool", fetch)
+    params = dict(
+        result_id="r1",
+        start=str(start),
+        end=str(plan.end),
+        interval="week",
+        start_key="begin" if failure != "wrong_bounds" else "wrong",
+        end_key="finish",
+        metrics=["totals.amount"],
+        label="Revenue",
+    )
+    out = await p.summary_tool(c).ainvoke(params)
+    assert p.EXPECTED_READ.get() is None
+    if failure:
+        assert out.get("error") and not c.derived
+    else:
+        assert out["series"][0]["reconciled"] and len(c.results) == 13
+        assert out["series"][0]["stats"][0]["total"] == 546

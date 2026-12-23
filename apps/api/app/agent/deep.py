@@ -2747,7 +2747,11 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
     injected = bool(ctx.injections) and not _plain_read(tool_name, args, hit)
     used_approval = None
     needs_card = False
-    if ctx.routing.get("binding_read") and (
+    from app.agent.periods import EXPECTED_READ
+    expected_read = EXPECTED_READ.get()
+    if expected_read and expected_read != (connector_slug, _action_of(tool_name,args), connector_plan.revision(conn)):
+        return {"error":"Read scope changed", "not_run":True}
+    if (expected_read or ctx.routing.get("binding_read")) and (
         destructive or git_write or unvetted or injected or not _plain_read(tool_name, args, hit)
     ):
         return {"error": "Read validation changed. Rediscover the tool.", "not_run": True}
@@ -2912,6 +2916,7 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
                 "connector_slug": connector_slug,
                 "tool_name": tool_name,
                 "args": args,
+                "period_revision": identity["revision"] if cacheable else None,
                 "analytics_read": bool(cacheable and tool_name not in BROWSER_PAGE_TOOLS),
                 "data": result,
             }
@@ -2943,7 +2948,7 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
                 ctx.call_timings[-1]["cut_for_model"] = True
         if ctx.routing.get("period_request") and cacheable and not on_computer:
             payload = {"result_id": rid, "source_data": payload,
-                       "analysis": "Use analyze_periods on this result_id and ORIGINAL paths (omit source_data)."}
+                       "analysis": "Use analyze_periods for daily rows or summarize_periods for full-range totals on this result_id. Use ORIGINAL paths (omit source_data)."}
         if issue:
             notice={"scope_warning":issue,"use_as_total":False,
                     "coverage_next":"Search for a full-scope summary using the original request, date and entity filters. Verify it before reporting. Do not treat this subset as the total."}
@@ -4019,7 +4024,7 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         for fn in (workflow_templates, workflow_list, workflow_runs, workflow_run, workflow_create, workflow_update)
     )
     from app.agent import periods
-    tools.append(periods.tool(ctx))
+    tools.extend([periods.tool(ctx), periods.summary_tool(ctx)])
     tools.extend(extra_harness_tools(ctx))
     from app.jobs import builtin
     tools.extend(builtin.tools(ctx))
