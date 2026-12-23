@@ -2952,6 +2952,8 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
                     "snippet": compact_payload(payload, 2000),
                 }
             )
+        from app.agent import semantic_plans
+        semantic_plans.observe(ctx, connector_slug, action if action != tool_name else orig_tool, tool_name, args, result, cacheable, issue)
         await connector_plan.completed(ctx, connector_slug, action if action!=tool_name else orig_tool, {"partial":True} if issue else result)
         return payload
     except (ConnectorAuthError, ReauthRequired) as exc:
@@ -6021,13 +6023,17 @@ async def _run_deep_agent(
             "\nThe user selected Detailed replies. For explanations and advice, give a structured walkthrough "
             "with reasoning, a worked example and common pitfalls. Respect explicit requests for a different format."
         )
-    from app.agent import followups, multiplan
+    from app.agent import followups, multiplan, semantic_plans
+
+    plan_hint = ""
 
     suggest = chat_ui and interactive and not confirmations and not untrusted_input
     if suggest:
         prompt += followups.RULE
     if not matched_skills and not ctx.task_state and not images and not recent_files and not confirmations:
-        ctx.turn_context += await multiplan.prepare(ctx)
+        if not teammate_depth:
+            plan_hint = await semantic_plans.recall(ctx, query)
+        ctx.turn_context += plan_hint or await multiplan.prepare(ctx)
     from app.goals import tools as goal_tools
 
     goals_note = await goal_tools.turn_block(ctx)
@@ -6037,7 +6043,7 @@ async def _run_deep_agent(
 
     from app.agent import coverage
     ctx.turn_context += coverage.guidance(query)
-    remembered = await action_memory.recall(ctx, query) if not teammate_depth else []
+    remembered = await action_memory.recall(ctx, query) if not teammate_depth and "semantic" not in ctx.routing else []
     if remembered:
         # The actions that answered questions like this before (docs/LLD.md "Action memory"): skip the catalog hunt.
         action_memory.preload(ctx, remembered)
@@ -6198,6 +6204,7 @@ async def _run_deep_agent(
         digest = tool_digest.build((state.values or {}).get("messages") or [])
     except Exception:  # noqa: BLE001 - the reply stands without its tool record
         log.info("tool digest skipped", exc_info=True)
+    await semantic_plans.finish(ctx, finished)
     if finished and not ctx.pending:
         await action_memory.remember(ctx, query)
     source = ctx.sources[-1] if ctx.sources else None
