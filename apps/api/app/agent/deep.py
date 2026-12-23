@@ -6155,6 +6155,9 @@ async def _run_deep_agent(
         if how == "restart" and progress is not None:
             await progress.emit("Continuing where it stopped before the restart", kind="retry")
     tools_before = len(ctx.used_tools)
+    if (ctx.routing.get("read_discovery") and not approved and not extra and not untrusted_input and not coding
+            and next_input is payload and (not durable or how == "new")):
+        payload["messages"].extend(ctx.routing.pop("read_discovery"))
     if (plan_hint and not approved and not extra and not untrusted_input and not coding
             and next_input is payload and (not durable or how == "new")):
         from app.agent import read_binding

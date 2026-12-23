@@ -80,3 +80,37 @@ async def test_indexed_read_plan(monkeypatch):
     del ctx.connectors["gateway"]
     assert await mp.prepare(ctx) == ""
     await ctx.db.close()
+
+
+async def test_period_preflight_uses_capabilities_only(monkeypatch):
+    from sqlalchemy.ext.asyncio import AsyncSession
+    from app.agent import deep
+
+    ctx = deep.RunContext(
+        db=AsyncSession(),
+        user=SimpleNamespace(id="u"),
+        query="Acme shipments last 5 weeks",
+        connectors={"data": SimpleNamespace(provider="mcp", server_url="https://example.test")},
+    )
+    ctx.routing["period_request"] = True
+    search = AsyncMock(
+        return_value=[dict(connector_slug="data", tool_name=n) for n in ("get_shipments", "delete_orders")]
+    )
+    monkeypatch.setattr(deep, "search_user_tools", search)
+    monkeypatch.setattr(cp, "shortlist", AsyncMock(side_effect=lambda c, q, rows: rows))
+    monkeypatch.setattr(
+        deep,
+        "get_user_tool_schema",
+        AsyncMock(return_value={"parameters": {"properties": {"begin": {"type": "string"}}}}),
+    )
+    monkeypatch.setattr(deep, "call_user_tool", AsyncMock())
+    assert "call_tool" in await mp.prepare(ctx)
+    assert "Acme" not in search.await_args.args[1]
+    a, b = ctx.routing["read_discovery"]
+    assert a.tool_calls[0]["id"] == b.tool_call_id
+    assert "begin" in b.content and "delete_orders" not in b.content
+    deep.call_user_tool.assert_not_awaited()
+    ctx.query = "delete shipments last 5 weeks"
+    assert await mp.prepare(ctx) == ""
+    search.assert_awaited_once()
+    await ctx.db.close()
