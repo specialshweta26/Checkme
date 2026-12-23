@@ -115,3 +115,63 @@ clarification requests and conversations with no useful follow-up, return {"repo
     except Exception as exc:
         logging.getLogger(__name__).info("Optional follow-ups unavailable (%s)", type(exc).__name__)
         return {}
+
+
+def ensure_table_report(result: dict) -> None:
+    """Offer the local formatter for verified, comparable Markdown rows even without suggestion metadata."""
+    if (
+        result.get("route") != "deep"
+        or any(
+            result.get(key)
+            for key in (
+                "pending_confirms",
+                "question",
+                "incomplete",
+                "jobs_started",
+                "connect_cards",
+                "attachments",
+                "task_state",
+                "failed",
+                "stopped",
+            )
+        )
+        or (result.get("fact_check") or {}).get("unverified")
+    ):
+        return
+    data = result.get("followups") or {}
+    if data.get("report"):
+        return
+    answer = result.get("text") or ""
+    if "|" not in answer or "```" in answer:
+        return
+    rows = []
+    for line in answer.splitlines():
+        line = line.strip()
+        if not (line.startswith("|") and line.endswith("|")):
+            rows.clear()
+            continue
+        row = [cell.strip().replace("**", "") for cell in line[1:-1].split("|")]
+        if rows and len(row) != len(rows[0]):
+            rows.clear()
+        rows.append(row)
+        if len(rows) != 4:
+            continue
+        header, separator, first, second = rows
+        if not all(re.fullmatch(r":?-{2,}:?", cell) for cell in separator):
+            rows.pop(0)
+            continue
+        metrics = [
+            label for label, a, b in zip(header[1:], first[1:], second[1:]) if label and _quantity(a) and _quantity(b)
+        ]
+        if not header[0] or not metrics or first[0] == second[0]:
+            rows.clear()
+            continue
+        title = ", ".join(metrics[:3]) + " by " + header[0]
+        if len(title) <= 120 and not _UNSAFE.search(title):
+            result["followups"] = {"report": title, "drafts": (data.get("drafts") or [])[:2]}
+            return
+        rows.clear()
+
+
+def _quantity(value: str) -> bool:
+    return bool(re.fullmatch(r"[+−–(\-]?\s*[$€£₹¥]?\s*\d[\d,.]*(?:\s*[%A-Za-z]{1,5})?\)?", value))

@@ -76,3 +76,29 @@ async def test_missing_suggestions_do_not_fail_chat(monkeypatch):
 
     monkeypatch.setattr(llm, "chat_complete", unavailable)
     assert await recover("How?", "Example " * 20) == {}
+
+
+def test_table_report_without_generated_metadata():
+    from app.agent.followups import ensure_table_report
+
+    table = "| Month | Sales | Units |\n|---|---:|---:|\n|April|$10,000|200|\n|May|$10,000|250|"
+    result = {"route": "deep", "text": table}
+    ensure_table_report(result)
+    assert result["followups"] == {"report": "Sales, Units by Month", "drafts": []}
+    other = {
+        "route": "deep",
+        "text": table.replace("Month", "Site").replace("Sales", "Energy").replace("$10,000", "125 kWh"),
+        "followups": {"drafts": ["Compare consumption by building"]},
+    }
+    ensure_table_report(other)
+    assert other["followups"] == {"report": "Energy, Units by Site", "drafts": ["Compare consumption by building"]}
+    for extra in [
+        {"question": {"options": ["a"]}},
+        {"pending_confirms": [1]},
+        {"fact_check": {"unverified": ["123"]}},
+        {"text": table.replace("$10,000", "N/A").replace("200", "None")},
+        {"text": "```\n" + table + "\n```"},
+    ]:
+        skipped = {"route": "deep", "text": table, **extra}
+        ensure_table_report(skipped)
+        assert "followups" not in skipped

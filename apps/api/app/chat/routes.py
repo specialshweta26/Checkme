@@ -558,6 +558,9 @@ async def chat(
         turn_usage.end(usage_token)
         METER.reset(meter_token)
         if isinstance(result, dict):
+            from app.agent.followups import ensure_table_report
+
+            ensure_table_report(result)
             result["usage"] = turn_usage.summary(tally, {**costs.RATES, **turn_usage.prices()})
             result["usage"]["processing"] = {
                 k: spend[k] for k in ("llm","decisions","requests","tokens","seconds","e2b","missing","tool_plan") if k in spend
