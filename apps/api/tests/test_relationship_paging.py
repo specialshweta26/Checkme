@@ -92,3 +92,27 @@ def test_ranked_report_requires_proven_scope():
     assert check(dict(data, sampled=True))
     assert not check(data)
     assert not coverage.unresolved(ctx)
+
+
+@pytest.mark.asyncio
+async def test_named_month_routes_unfamiliar_metric(monkeypatch):
+    from datetime import date
+    from unittest.mock import AsyncMock
+    from app import llm
+    reply=NS(choices=[NS(message=NS(content='{"operation":"total","entity":"Riverbank","start":"2026-08-01","end":"2026-08-31"}'))])
+    monkeypatch.setattr(llm,"chat_complete",AsyncMock(return_value=reply))
+    monkeypatch.setattr(llm,"small_model",lambda:"mock")
+    plan=await ap.infer(None,"Riverbank throughput for Aug",date(2026,12,23))
+    assert plan.operation=="total" and plan.start==date(2026,8,1)
+    assert coverage.intent("Riverbank sale for Aug month")
+
+
+@pytest.mark.asyncio
+async def test_full_local_count_does_not_end_windows(monkeypatch):
+    monkeypatch.setattr(tables,"_limits",lambda:(10,100,2,2))
+    async def call(args):
+        at=args["offset"]
+        rows={0:[1,2],2:[],4:[3]}.get(at,[])
+        return dict(rows=rows,offset=at,limit=2,totalRows=len(rows),hasMore=at<4)
+    out=await tables.all_pages(await call({"offset":0}),{},call)
+    assert out["rows"]==[1,2,3] and not coverage.incomplete(out)

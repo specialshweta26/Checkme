@@ -12,7 +12,7 @@ from app.routing.retrieve import is_catalog_tool, is_execute_tool
 
 STATUS = ContextVar("comparison_status", default=None)
 ANALYTICS = re.compile(
-    r"\b(sales|revenue|orders|inventory|stock|turnover|units|availability|GMV|KPI|analytics|metrics|dashboard|shipments|margin|returns)\b",
+    r"\b(sales?|revenue|orders|inventory|stock|turnover|units|availability|GMV|KPI|analytics|metrics|dashboard|shipments|margin|returns)\b",
     re.I,
 )
 MAIL = re.compile(r"\b(emails?|mail|inbox|meetings?|calendar|appointments?)\b", re.I)

@@ -138,7 +138,11 @@ def windowed(page: Any) -> bool:
     if not isinstance(page, dict) or not any(page.get(k) is True for k in _MORE):
         return False
     key, limit = _rows_key(page), _num(page, ("limit",))
-    return bool(key and limit) and len(page.get(key) or []) < limit
+    if not key or not limit or limit<1:
+        return False
+    n=len(page[key])
+    # Some providers count matches inside each window, even when the first is full.
+    return n < limit or (n == limit and _num(page,_TOTAL)==n)
 
 
 async def _windowed_pages(first: dict, args: dict, call, max_pages: int, max_rows: int, page_rows: int, concurrency: int,
