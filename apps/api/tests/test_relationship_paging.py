@@ -1,0 +1,71 @@
+import json
+from types import SimpleNamespace as NS
+import pytest
+from app.agent import tables, profiling, deep, coverage, analysis_plan as ap
+
+
+def test_different_keys_and_types():
+    old = [dict(result_id="lookup", analytics_read=True, data=[{"sku": v} for v in ("aa", "bb")])]
+    rows = [{"item": v, "qty": i} for i, v in enumerate(("aa", "bb", "bb"))]
+    assert profiling.relationships(rows, old) == [
+        dict(column="item", other_result="lookup", other_column="sku", overlap=2, unique_in_sample="other")
+    ]
+    old[0]["data"] = [{"sku": "1"}, {"sku": "2"}]
+    assert not profiling.relationships(rows, old)
+    old[0]["data"] = rows
+    assert not profiling.relationships([{"item": r["item"]} for r in rows], old)
+
+
+@pytest.mark.asyncio
+async def test_gateway_cursor_and_grouping(monkeypatch):
+    async def invoke(db, user, conn, tool, args, attachments):
+        assert json.loads(args["arguments"]) == {"region": "x", "cursor": "next", "limit": 2}
+        return {"rows": [{"a": 3}], "hasMore": False}
+
+    monkeypatch.setattr(deep, "invoke_named", invoke)
+    ctx = deep.RunContext(db=None, user=NS(id="id"), connectors={})
+    args = {"arguments": json.dumps({"region": "x", "limit": 2})}
+    data = await deep._read_all_pages(
+        ctx, NS(), "gateway__execute", args, {"rows": [{"a": 1}, {"a": 2}], "nextCursor": "next", "hasMore": True}
+    )
+    assert not coverage.incomplete(data)
+    ctx.results = [dict(result_id="r1", analytics_read=True, data=data, args=args, tool_name="gateway__execute")]
+    g = ap.Group(result_id="r1", dimensions=[], measures=["a"])
+    assert ap.compute(ctx, g)["totals"] == {"a": "6"}
+    data.pop("pages_fetched")
+    with pytest.raises(ValueError):
+        ap.compute(ctx, g)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["window", "offset", "cursor"])
+async def test_bad_page_cannot_finish(mode):
+    first = {"rows": [1, 2], "hasMore": True, "offset": 0, "limit": 3 if mode == "window" else 2}
+    if mode == "cursor":
+        first["next_cursor"] = "same"
+
+    async def call(args):
+        return first
+
+    out = await tables.all_pages(first, {}, call)
+    assert coverage.incomplete(out)
+
+
+@pytest.mark.asyncio
+async def test_unknown_count_short_middle():
+    async def call(args):
+        at = args["offset"]
+        return {"offset": at, "rows": list(range(at, min(7, at + (1 if at == 4 else 2)))), "hasMore": at < 5}
+
+    out = await tables.all_pages(await call({"offset": 0}), {}, call)
+    assert out["rows"] == list(range(7)) and not coverage.incomplete(out)
+
+
+@pytest.mark.asyncio
+async def test_nested_metadata():
+    async def call(args):
+        at = args["offset"]
+        return {"rows": [at], "pagination": {"offset": at, "limit": 1, "totalCount": 3, "hasMore": at < 2}}
+
+    out = await tables.all_pages(await call({"offset": 0}), {}, call)
+    assert out["rows"] == [0, 1, 2] and not coverage.incomplete(out)

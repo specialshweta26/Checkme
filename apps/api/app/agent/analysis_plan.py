@@ -225,7 +225,17 @@ def compute(ctx, g, *, group_limit=100):
         and any(v != str(d) for values, d in zip(bounds, (start, end)) for v in values)
     ):
         raise ValueError("Source date range differs; use dated rows or an alternate source")
-    if any(isinstance(sent.get(k), int) and 0 < sent[k] <= len(rows) for k in ("limit", "page_size", "top")):
+    data = rec["data"]
+    merged = (
+        isinstance(data, dict)
+        and isinstance(data.get("pages_fetched"), int)
+        and data["pages_fetched"] > 1
+        and data.get("returnedRows") == len(rows)
+        and not data.get("offset")
+        and not data.get("saved_to_computer_dir")
+    )
+    caps = ("top",) if merged else ("limit", "page_size", "top")
+    if any(isinstance(sent.get(k), int) and 0 < sent[k] <= len(rows) for k in caps):
         raise ValueError("Possible row cap reached; paginate or increase limit")
     return {
         "source_rows": len(rows),
@@ -375,7 +385,7 @@ def reconciliation_tool(ctx):
             await cp.refresh(ctx)
             spec = Comparison.model_validate(kwargs)
             out = reconcile(ctx, spec.left, spec.right)
-            ctx.derived.append({"source_tool":"reconcile_datasets", "args":spec.model_dump(), "data":out})
+            ctx.derived.append({"source_tool": "reconcile_datasets", "args": spec.model_dump(), "data": out})
             ctx.used_tools.append("reconcile_datasets")
             return out
         except (ValueError, TypeError, KeyError, IndexError, InvalidOperation) as exc:

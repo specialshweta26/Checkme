@@ -30,6 +30,7 @@ def profile(value, previous=()):
         if not keys:
             return None
         from app.agent.coverage import incomplete
+
         partial = incomplete(value)
         n = len(sample)
         total = (
@@ -135,9 +136,18 @@ def attach(ctx, value, payload, rid):
     p = profile(value, ctx.results[:index])
     if not p:
         return payload
+    if index and ctx.results[index].get("analytics_read"):
+        candidates = relationships(value, ctx.results[:index])
+        if candidates:
+            p["relationship_candidates"] = candidates
+            p["join_check"] = (
+                "Sample hints only. Confirm meaning and validate full key uniqueness and coverage via group_records."
+            )
     ctx.results[index]["profile"] = p
     plan = trace(ctx)
     plan["profiles"] = plan.get("profiles", 0) + 1
+    if isinstance(payload, list) and p.get("relationship_candidates"):
+        payload = {"rows": payload}
     if not isinstance(payload, dict) or "data_profile" in payload or "parameters" in payload:
         return payload
     compact = dict(p, columns={})
@@ -147,3 +157,50 @@ def attach(ctx, value, payload, rid):
             break
         compact["columns"][k] = v
     return {**payload, "data_profile": compact, "result_id": rid}
+
+
+def _keys(data):
+    """Small typed key signatures for discovery only. Never expose values."""
+    if not fits(data, 1_500_000):
+        return {}
+    rows = tables.find_rows(data)[:500]
+    if len(rows) < 2 or not isinstance(rows[0], (list, dict)):
+        return {}
+    keys = list(rows[0])[:32] if isinstance(rows[0], dict) else range(min(len(rows[0]), 32))
+    result = {}
+    for k in keys:
+        if len(str(k)) > 80:
+            continue
+        vals = [tables._cell(r, k) for r in rows]
+        if not all(type(v) in (str, int) and 0 < len(str(v).strip()) <= 128 for v in vals):
+            continue
+        distinct = {(type(v), v) for v in vals}
+        if len(distinct) >= 2:
+            result[str(k)] = (distinct, len(distinct) == len(rows))
+    return result
+
+
+def relationships(data, previous):
+    current = _keys(data)
+    candidates = []
+    for rec in previous[-4:]:
+        if not current or not rec.get("analytics_read") or rec.get("coverage_issue"):
+            continue
+        other = _keys(rec["data"])
+        for k, (values, unique) in current.items():
+            for column, (old, old_unique) in other.items():
+                if not (unique or old_unique):
+                    continue
+                matched = len(old & values)
+                if matched < 2 or matched * 2 < min(len(old), len(values)):
+                    continue
+                candidates.append(
+                    dict(
+                        column=k,
+                        other_result=rec["result_id"],
+                        other_column=column,
+                        overlap=matched,
+                        unique_in_sample="both" if unique and old_unique else "current" if unique else "other",
+                    )
+                )
+    return sorted(candidates, key=lambda x: -x["overlap"])[:5]

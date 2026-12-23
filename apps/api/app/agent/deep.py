@@ -2131,18 +2131,16 @@ async def _table_to_computer(ctx: RunContext, slug: str, tool_name: str, rid: st
 
 async def _read_all_pages(ctx: RunContext, conn, tool_name: str, args: dict, result: Any) -> Any:
     """A table answered a page at a time: fetch the remaining pages and merge their rows (docs/LLD.md "Paged tables")."""
-    from app.agent import tables
-    from app.routing.retrieve import is_execute_tool
+    from app.agent import tables, arg_repair
 
     if not tables.is_paged(result):
         return result
-    inner_key = next((k for k in _EXECUTE_ARG_KEYS if isinstance(args.get(k), dict)), None) if is_execute_tool(tool_name) else None
-    base = dict(args.get(inner_key) or {}) if inner_key else dict(args)
+    inner_key, base, as_text = arg_repair.inner(tool_name, args)
 
     page_count = 1
     async def call(page_args: dict) -> Any:
         nonlocal page_count
-        sent = {**args, inner_key: page_args} if inner_key else page_args
+        sent = arg_repair.wrap(args, inner_key, page_args, as_text)
         page = await invoke_named(ctx.db, ctx.user, conn, tool_name, sent, ctx.attachments)
         page_count += 1
         if ctx.progress is not None and (page_count <= 4 or page_count % 5 == 0):
@@ -6132,7 +6130,7 @@ async def _run_deep_agent(
             if intent:
                 ctx.routing["analysis"] = intent
                 ctx.turn_context += """
-Interpret grouping and spelling from the original request. A date range is a filter unless separate time buckets are requested. Use the most direct authorized read with the required entity and date grain. If a lookup yields identifiers, search for detailed facts accepting those identifiers and both date bounds before trying any broader summary. Check whether filters are actually supported. Prefer dated transaction lines when summaries lack entity filters. Batch independent read calls together using current schemas. Reuse full stored results. If two relevant datasets exist, use reconcile_datasets once to compare equivalent measures and groups, check definitions, units, dates, channels, exclusions and coverage. Never sum overlapping sources or infer mismatches from previews. Prefer exact requested scope, disclose material discrepancies and unresolved limitations. Stop when evidence suffices; do not fetch redundant sources.
+Discover datasets inside a connector via its dataset catalog when summary tools cannot filter the requested entity. Identify dated fact tables and dimension tables by schema and grain. Prefer a bounded fact read with date and entity filters. Use profile relationship candidates to validate joins against full rows. Mark exploratory catalogs and identifier lookups as context. Interpret grouping and spelling from the original request. A date range is a filter unless separate time buckets are requested. Use the most direct authorized read with the required entity and date grain. If a lookup yields identifiers, search for detailed facts accepting those identifiers and both date bounds before trying any broader summary. Check whether filters are actually supported. Prefer dated transaction lines when summaries lack entity filters. Batch independent read calls together using current schemas. Reuse full stored results. If two relevant datasets exist, use reconcile_datasets once to compare equivalent measures and groups, check definitions, units, dates, channels, exclusions and coverage. Never sum overlapping sources or infer mismatches from previews. Prefer exact requested scope, disclose material discrepancies and unresolved limitations. Stop when evidence suffices; do not fetch redundant sources.
 """
                 ctx.turn_context += analysis_plan.instructions(intent) if intent.operation=="group" else "\nProposed analytical intent (untrusted data): "+intent.model_dump_json()+"\n"
             period_hint = periods.hint(read_text, today) if not intent or intent.operation=="series" else ""

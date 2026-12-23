@@ -43,10 +43,74 @@ def _num(page: dict, keys: tuple) -> int | None:
     return None
 
 
+_CURSORS = {"nextCursor":"cursor","next_cursor":"cursor","nextPageToken":"pageToken","next_page_token":"page_token"}
+
+
+def _flat(page):
+    if not isinstance(page,dict) or not isinstance(page.get("pagination"),dict):
+        return page
+    meta=page["pagination"]
+    return {**{k:meta[k] for k in (*_MORE,*_CURSORS,*_TOTAL,"limit","offset") if k in meta},**{k:v for k,v in page.items() if k!="pagination"}}
+
+
+def valid_page(first, page, key, at=None):
+    if not isinstance(page, dict) or not isinstance(page.get(key),list):
+        return False
+    if page.get("ok") is False or page.get("success") is False or any(
+        page.get(k) for k in ("error","errors","isError","args_ignored","sampled","is_sample","truncated","partial")
+    ):
+        return False
+    if at is not None and page.get("offset",at) != at:
+        return False
+    if page.get("returnedRows",len(page[key])) != len(page[key]):
+        return False
+    return all(page.get(k)==first[k] for k in ("columns","key","filters","window","search","from","to","snapshot_id") if k in first)
+
+
+async def cursor_pages(first,args,call,spool,token):
+    max_pages,max_rows,_,_=_limits()
+    key=_rows_key(first)
+    rows=spool if spool is not None else []
+    rows.extend(first[key])
+    seen=set()
+    pages=1
+    page=first
+    param=_CURSORS[token]
+    while page.get(token) and pages<max_pages and len(rows)<max_rows:
+        value=page[token]
+        if not isinstance(value,(str,int)) or value in seen:
+            break
+        seen.add(value)
+        try:
+            nxt=_flat(await call({**args,param:value}))
+        except Exception:
+            break
+        if not valid_page(first,nxt,key) or nxt.get(token)==value:
+            break
+        page=nxt
+        rows.extend(page[key])
+        pages+=1
+    total=_num(first,("totalRows","total_rows","totalCount","total_count"))
+    cut=bool(args.get(param) or page.get(token) or any(page.get(k) for k in _MORE)
+             or len(rows)>max_rows or total is not None and total!=len(rows))
+    out={**first,key:rows[:max_rows],"pages_fetched":pages,"returnedRows":min(len(rows),max_rows)}
+    if cut:
+        out["truncated"]=True
+    else:
+        out.pop(token,None)
+        for k in _MORE:
+            if k in out:
+                out[k]=False
+    return out
+
+
 def is_paged(page: Any) -> bool:
     if not isinstance(page, dict) or _rows_key(page) is None:
         return False
-    if any(page.get(k) is True for k in _MORE):
+    meta=page.get("pagination")
+    if isinstance(meta,dict) and ("offset" in meta or any(k in meta for k in _CURSORS)):
+        return is_paged(_flat(page))
+    if any(page.get(k) for k in _CURSORS) or any(page.get(k) is True for k in _MORE):
         return True
     total, offset = _num(page, _TOTAL), _num(page, ("offset",))
     rows = page.get(_rows_key(page)) or []
@@ -92,12 +156,14 @@ async def _windowed_pages(first: dict, args: dict, call, max_pages: int, max_row
 
     async def fetch(offset: int) -> tuple[list | None, bool, int]:
         try:
-            page = await call({**args, "offset": offset, "limit": window})
+            page = _flat(await call({**args, "offset": offset, "limit": window}))
         except Exception:  # noqa: BLE001
             log.info("window at offset %s failed", offset, exc_info=True)
             return None, False, 0
-        if not isinstance(page, dict):
+        if not valid_page(first,page,key,offset) or not any(type(page.get(k)) is bool for k in _MORE):
             return None, False, 0
+        if _num(page,("limit",)) is not None and page["limit"]<=0:
+            return None,False,0
         got = list(page.get(key) or [])
         return got, any(page.get(k) is True for k in _MORE), _num(page, ("limit",)) or window
 
@@ -107,18 +173,21 @@ async def _windowed_pages(first: dict, args: dict, call, max_pages: int, max_row
         batch = await asyncio.gather(*(fetch(o) for o in starts))
         for offset, (got, page_more, size) in zip(starts, batch):
             if got is None:
-                more = False
-                break
+                got,page_more,size=await fetch(offset)
+                if got is None:
+                    break
             rows.extend(got)
             pages += 1
+            if not page_more:
+                more=False
+                break
             if size != window:  # the tool caps windows lower: continue from here with its size
                 window, at = size, offset + size
                 break
             at = offset + window
-            if not page_more:
-                more = False
-                break
-    cut = more and (pages >= max_pages or len(rows) >= max_rows)
+        if got is None:
+            break
+    cut = more or len(rows)>max_rows
     merged = {**first, key: list(rows[:max_rows]), "returnedRows": min(len(rows), max_rows), "offset": start, "pages_fetched": pages,
               "windowed": True}  # fmt: skip
     for k in _TOTAL:
@@ -128,7 +197,8 @@ async def _windowed_pages(first: dict, args: dict, call, max_pages: int, max_row
         if flag in merged:
             merged[flag] = bool(cut)
     if cut:
-        merged["cut_at_limit"] = True
+        merged["truncated"] = True
+        merged["cut_at_limit"] = pages >= max_pages or len(rows)>=max_rows
     return merged
 
 
@@ -194,7 +264,18 @@ async def all_pages(first: Any, args: dict, call: Callable[[dict], Awaitable[Any
     is read again in order, so the merged table is the same as reading page by page."""
     if not is_paged(first):
         return first
+    meta=first.get("pagination")
+    if isinstance(meta,dict) and ("offset" in meta or any(k in meta for k in _CURSORS)):
+        fields=(*_MORE,*_CURSORS,*_TOTAL,"limit","offset")
+        flat=_flat(first)
+        merged=await all_pages(flat,args,call,spool)
+        return {**merged,"pagination":{k:v for k,v in meta.items() if k not in fields}}
+    if not valid_page(first,first,_rows_key(first)):
+        return {**first,"truncated":True}
     max_pages, max_rows, page_rows, concurrency = _limits()
+    for token in _CURSORS:
+        if first.get(token):
+            return await cursor_pages(first,args,call,spool,token)
     if windowed(first):
         return await _windowed_pages(first, args, call, max_pages, max_rows, page_rows, concurrency, spool)
     key = _rows_key(first)
@@ -214,15 +295,23 @@ async def all_pages(first: Any, args: dict, call: Callable[[dict], Awaitable[Any
             if not attempt:
                 continue
             try:
-                page = await call({**args, "offset": at, "limit": attempt})
+                page = _flat(await call({**args, "offset": at, "limit": attempt}))
             except Exception:  # noqa: BLE001 - a tool that refuses the bigger page gets its own size
                 if attempt != first_limit and first_limit:
                     limit = first_limit
                     continue
                 log.info("page at offset %s failed", at, exc_info=True)
                 return None, False
-            got = page.get(key) if isinstance(page, dict) else None
-            return (list(got) if got else []), is_paged(page)
+            if not valid_page(first,page,key,at):
+                return None,False
+            got=page[key]
+            if total is not None and _num(page,_TOTAL) not in (None,total):
+                return None,False
+            if total is None and not any(type(page.get(k)) is bool for k in _MORE):
+                return None,False
+            if "offset" not in page and got and got==first[key]:
+                return None,False
+            return got, is_paged(page) or (total is not None and at+len(got)<total)
         return None, False
 
     def room() -> bool:
@@ -232,13 +321,16 @@ async def all_pages(first: Any, args: dict, call: Callable[[dict], Awaitable[Any
     step = 0
     if room():  # the second page, on its own
         got, more = await fetch(offset, limit)
+        if got is None:
+            got,more=await fetch(offset,limit)
         if got:
             rows.extend(got)
             offset += len(got)
             pages += 1
             step = len(got)
         else:
-            more = False
+            more = got is None or more
+    failed = not step and more
     while more and step and room():
         n = min(concurrency, max_pages - pages)
         if total is not None:
@@ -257,21 +349,23 @@ async def all_pages(first: Any, args: dict, call: Callable[[dict], Awaitable[Any
             if got is None:
                 got, page_more = await fetch(offset, min(limit, step))  # read again, in order
                 if got is None:
+                    failed=True
                     more = False
                     break
             if not got:
+                failed=page_more
                 more = False
                 break
             rows.extend(got)
             offset += len(got)
             pages += 1
-            if not page_more or (total is None and len(got) < step):
+            if not page_more:
                 more = False
                 break
             if not room():
                 break
     # Stopped by the page or row limit while the table went on: say so, so the answer isn't taken as the whole table.
-    cut = (more and step > 0 and (pages >= max_pages or len(rows) >= max_rows)) or (total is not None and len(rows) < total)
+    cut = failed or more or len(rows)>max_rows or (total is not None and len(rows)!=total)
     count = min(len(rows), max_rows)
     rows = rows[:max_rows]
     merged = {**first, key: rows, "returnedRows": count, "offset": start, "pages_fetched": pages}
