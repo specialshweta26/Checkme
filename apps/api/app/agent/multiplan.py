@@ -271,14 +271,15 @@ def analytics(ctx, value, rid):
         k in value for k in ("big_table", "parameters", "partial", "error", "errors", "too_large")
     ):
         return deep.fit_payload(value, deep.CONNECTOR_RESULT_CHARS)
-    original = deep.fit_payload(value, 12000)
+    budget = 4500 if getattr(ctx,"routing",{}).get("analysis") else 12000
+    original = deep.fit_payload(value, budget)
     if not fits(value, 1500000):
         return original
     table = deep.tabulate(value)
     if table == value:
         return original
-    small, dropped = deep._cap_lists(table, 40)
-    if not fits(small, 12000):
+    small, dropped = deep._cap_lists(table, 6 if budget < 12000 else 40)
+    if not fits(small, budget):
         return original
     if isinstance(small, dict) and "result_id" not in small:
         output = dict(small)

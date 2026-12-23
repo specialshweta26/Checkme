@@ -123,7 +123,7 @@ def recovery(ctx, result):
 class Group(BaseModel):
     result_id: str
     path: list[str] = Field(default_factory=list, max_length=10)
-    dimensions: list[str] = Field(min_length=1, max_length=6)
+    dimensions: list[str] = Field(max_length=6)
     measures: list[str] = Field(min_length=1, max_length=6)
     where: dict = Field(default_factory=dict, max_length=10)
     date_field: str | None = None
@@ -161,7 +161,7 @@ def field(row, k):
     return v
 
 
-def compute(ctx, g):
+def compute(ctx, g, *, group_limit=100):
     rec, rows = source(ctx, g.result_id, g.path)
     plan = ctx.routing.get("analysis")
     start, end = (plan.start, plan.end) if plan else (None, None)
@@ -236,7 +236,7 @@ def compute(ctx, g):
         "totals": dict(zip(g.measures, map(str, sums))),
         "groups": [
             {"values": key, "sums": dict(zip(g.measures, map(str, vals)))}
-            for key, vals in sorted(groups.items(), key=lambda p: -p[1][0])[:100]
+            for key, vals in sorted(groups.items(), key=lambda p: -p[1][0])[:group_limit]
         ],
         "note": "Totals cover matched rows only. Confirm full source coverage and filters. At most 100 groups displayed.",
     }
@@ -276,4 +276,111 @@ def tool(ctx):
         coroutine=group_records,
         args_schema=Group,
         description="Group a complete stored table using dimension and additive measure names or zero-based array indexes as strings. Optional where exact values, lists or ranges. Optional unique lookup_id join via key and lookup_key, prefix its dimensions with lookup. Supply date_field for dated facts. Use original table path.",
+    )
+
+
+class Comparison(BaseModel):
+    left: Group
+    right: Group
+
+
+def reconcile(ctx, left, right):
+    """Compare aligned aggregate columns. Never pool sources or resolve conflicting evidence by voting."""
+    if left.result_id == right.result_id and left.path == right.path:
+        raise ValueError("Select two distinct datasets")
+    if len(left.measures) != len(right.measures) or len(left.dimensions) != len(right.dimensions):
+        raise ValueError("Align dimensions and measures in the same order")
+    a, b = compute(ctx, left, group_limit=10000), compute(ctx, right, group_limit=10000)
+    issues = []
+    scopes = []
+    for spec, result in ((left, a), (right, b)):
+        rec, _ = source(ctx, spec.result_id, spec.path)
+        data = rec["data"] if isinstance(rec["data"], dict) else {}
+        sent = arg_repair.inner(rec.get("tool_name", ""), rec.get("args", {}))[1]
+        scope = {k: v for k, v in sent.items() if k not in ("limit", "offset", "page", "cursor", "sort", "order")}
+        scopes.append(
+            (
+                scope,
+                spec.where,
+                {
+                    k: data.get(k)
+                    for k in (
+                        "currency",
+                        "unit",
+                        "units",
+                        "filters",
+                        "definition",
+                        "metric_definition",
+                        "channel",
+                        "timezone",
+                        "as_of",
+                        "exclusions",
+                    )
+                },
+            )
+        )
+        if "unconfirmed" in result["date_evidence"]:
+            issues.append("unconfirmed date coverage")
+        if result["group_count"] > len(result["groups"]):
+            issues.append("group preview capped")
+    for label, x, y in zip(("request filters", "local filters", "metadata"), *scopes):
+        if x != y:
+            issues.extend(
+                label + " differs: " + str(k)[:50]
+                for k in sorted(set(x) | set(y), key=str)
+                if x.get(k) != y.get(k) or (k in x) != (k in y)
+            )
+    if not (scopes[0][2]["currency"] or scopes[0][2]["unit"] or scopes[0][2]["units"]):
+        issues.append("units unconfirmed")
+    if not (scopes[0][2]["definition"] or scopes[0][2]["metric_definition"]):
+        issues.append("measure definition unconfirmed")
+    if left.lookup_id != right.lookup_id or left.key != right.key or left.lookup_key != right.lookup_key:
+        issues.append("lookup differs")
+    if left.dimensions != right.dimensions or left.measures != right.measures:
+        issues.append("confirm column mapping")
+
+    def index(result):
+        return {tuple((type(v), v) for v in g["values"]): g for g in result["groups"]}
+
+    first, second = index(a), index(b)
+    diffs = []
+    for key in () if issues else dict.fromkeys([*first, *second]):
+        x, y = first.get(key), second.get(key)
+        if not x or not y:
+            diffs.append({"group": (x or y)["values"], "only_in": left.result_id if x else right.result_id})
+        else:
+            delta = [str(Decimal(y["sums"][j]) - Decimal(x["sums"][i])) for i, j in zip(left.measures, right.measures)]
+            if any(Decimal(v) for v in delta):
+                diffs.append({"group": x["values"], "right_minus_left": delta})
+    return {
+        "left": dict(a, result_id=left.result_id, groups=a["groups"][:10]),
+        "right": dict(b, result_id=right.result_id, groups=b["groups"][:10]),
+        "scope_warnings": sorted(set(issues))[:30],
+        "status": "scope needs review" if issues else "discrepancy" if diffs else "observed agreement",
+        "observed_differences": diffs[:20],
+        "difference_count": None if issues else len(diffs),
+        "note": "Compare matched rows only. Never combine totals. Check coverage and scope before interpreting differences. Missing groups are unknown. Up to 10 groups and 20 differences shown.",
+    }
+
+
+def reconciliation_tool(ctx):
+    from langchain_core.tools import StructuredTool
+
+    async def reconcile_datasets(**kwargs):
+        try:
+            await cp.refresh(ctx)
+            spec = Comparison.model_validate(kwargs)
+            out = reconcile(ctx, spec.left, spec.right)
+            ctx.used_tools.append("reconcile_datasets")
+            return out
+        except (ValueError, TypeError, KeyError, IndexError, InvalidOperation) as exc:
+            return {
+                "error": str(exc)[:200],
+                "next": "Check scope, pagination and column mapping. Keep conflicting results separate.",
+            }
+
+    return StructuredTool.from_function(
+        coroutine=reconcile_datasets,
+        args_schema=Comparison,
+        description="Compare two complete stored tables in one call. Align dimensions and additive measures by position. Use dimensions=[] for totals. Use date_field on dated rows. Optional unique lookup as in group_records.",
     )

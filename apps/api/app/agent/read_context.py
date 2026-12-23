@@ -18,6 +18,7 @@ READ_TOOLS = frozenset(
         "inspect_result",
         "aggregate_result",
         "group_records",
+        "reconcile_datasets",
         "aggregate_connector_reads",
         "ask_user",
         "report_incomplete",
@@ -221,7 +222,7 @@ def reduced_request(request, scoped, ctx):
     else:
         content = replace(content)
     messages = relevant(list(request.messages), (ctx.routing.get("semantic") or {}).get("text") or ctx.query)
-    if ctx.routing.get("period_request"):
+    if ctx.routing.get("period_request") or ctx.routing.get("analysis"):
         messages = period_messages(messages, ctx)
     info = (ctx.routing.get("semantic") or {}).get("info", {})
     info["compact"] = content != system.content
@@ -278,7 +279,7 @@ def period_messages(messages, ctx):
                         source_data=preview,
                         partial=True,
                         left_out_items=dropped,
-                        preview_note="Sample only. Use the full stored result_id with the period tools or inspect_result. Never sum preview rows.",
+                        preview_note="Sample only. Use the full stored result_id with the appropriate aggregation tools or inspect_result. Never sum preview rows.",
                     ),
                     ensure_ascii=False,
                 )

@@ -109,3 +109,65 @@ def test_semantic_breakdown_handles_subset_role():
     assert not coverage.check(*args)
     ctx.routing.pop("analysis")
     assert coverage.check(*args)
+
+
+def paired():
+    from copy import deepcopy
+
+    ctx, g = fixture()
+    ctx.results[0]["data"].update(currency="USD", definition="net")
+    ctx.results.append(dict(deepcopy(ctx.results[0]), result_id="second"))
+    return ctx, g, g.model_copy(update={"result_id": "second"})
+
+
+def test_compare_full_before_preview():
+    ctx, a, b = paired()
+    assert ap.reconcile(ctx, a, b)["status"] == "observed agreement"
+    ctx.results[-1]["data"]["rows"][0]["cost"] = "3.50"
+    result = ap.reconcile(ctx, a, b)
+    assert result["status"] == "discrepancy"
+    assert result["observed_differences"][0]["right_minus_left"] == ["1.40"]
+    ctx.results[-1]["data"]["currency"] = "EUR"
+    assert ap.reconcile(ctx, a, b)["status"] == "scope needs review"
+    ctx.results[-1]["data"]["has_more"] = True
+    with pytest.raises(ValueError):
+        ap.reconcile(ctx, a, b)
+
+
+def test_missing_groups_are_unknown():
+    ctx, a, b = paired()
+    a.dimensions = b.dimensions = ["id"]
+    ctx.results[-1]["data"]["rows"].pop(0)
+    assert ap.reconcile(ctx, a, b)["observed_differences"] == [{"group": (1,), "only_in": "facts"}]
+    with pytest.raises(ValueError):
+        ap.reconcile(ctx, a, a)
+
+
+@pytest.mark.asyncio
+async def test_compare_tool(monkeypatch):
+    ctx, a, b = paired()
+    monkeypatch.setattr(ap.cp, "refresh", AsyncMock())
+    result = await ap.reconciliation_tool(ctx).ainvoke({"left": a.model_dump(), "right": b.model_dump()})
+    assert result["status"] == "observed agreement"
+
+
+def test_smaller_model_preview():
+    from app.agent import multiplan
+
+    ctx, _ = fixture()
+    data = {"rows": [{"id": i, "description": "item" * 30} for i in range(80)]}
+    short = multiplan.analytics(ctx, data, "facts")
+    ctx.routing.clear()
+    assert len(str(short)) < len(str(multiplan.analytics(ctx, data, "facts")))
+    assert len(data["rows"]) == 80
+
+
+def test_compare_beyond_display_limit():
+    ctx, a, b = paired()
+    for i in (0, 2):
+        ctx.results[i]["data"]["rows"] = [dict(id=n, cost=n + 1, day="2026-12-12") for n in range(130)]
+    a.dimensions = b.dimensions = ["id"]
+    ctx.results[2]["data"]["rows"][0]["cost"] = 2
+    assert ap.reconcile(ctx, a, b)["difference_count"] == 1
+    a.dimensions = b.dimensions = []
+    assert ap.reconcile(ctx, a, b)["observed_differences"][0]["right_minus_left"] == ["1"]

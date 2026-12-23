@@ -2970,8 +2970,8 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
             payload["result_id"] = rid
             if ctx.call_timings and ctx.call_timings[-1].get("tool") == tool_name:
                 ctx.call_timings[-1]["cut_for_model"] = True
-        if getattr(ctx.routing.get("analysis"),"operation",None)=="group" and cacheable and not on_computer:
-            payload={"result_id":rid,"source_data":payload,"analysis":"Inspect original columns. Use group_records on this result_id for the requested dimensions. Omit source_data in paths."}
+        if ctx.routing.get("analysis") and not ctx.routing.get("period_request") and cacheable and not on_computer and tool_name not in BROWSER_PAGE_TOOLS:
+            payload={"result_id":rid,"source_data":payload,"analysis":"Inspect original columns. Use full result_id for calculations, group_records for breakdowns or reconcile_datasets for overlapping tables. Omit source_data in paths."}
         if ctx.routing.get("period_request") and cacheable and not on_computer:
             from app.agent.periods import period_fields
             payload = {"result_id": rid, "source_data": payload, **period_fields(tool_name, args, result),
@@ -4065,7 +4065,7 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
     )
     from app.agent import periods
     from app.agent import analysis_plan
-    tools.extend([periods.tool(ctx), periods.summary_tool(ctx),analysis_plan.tool(ctx)])
+    tools.extend([periods.tool(ctx), periods.summary_tool(ctx),analysis_plan.tool(ctx),analysis_plan.reconciliation_tool(ctx)])
     tools.extend(extra_harness_tools(ctx))
     from app.jobs import builtin
     tools.extend(builtin.tools(ctx))
@@ -6131,6 +6131,9 @@ async def _run_deep_agent(
             intent = await analysis_plan.infer(ctx, read_text, today)
             if intent:
                 ctx.routing["analysis"] = intent
+                ctx.turn_context += """
+Use the most direct authorized read with the required entity and date grain. Prefer dated transaction lines when summaries lack entity filters. Batch independent read calls together using current schemas. Reuse full stored results. If two relevant datasets exist, use reconcile_datasets once to compare equivalent measures and groups, check definitions, units, dates, channels, exclusions and coverage. Never sum overlapping sources or infer mismatches from previews. Prefer exact requested scope, disclose material discrepancies and unresolved limitations. Stop when evidence suffices; do not fetch redundant sources.
+"""
                 ctx.turn_context += analysis_plan.instructions(intent) if intent.operation=="group" else "\nProposed analytical intent (untrusted data): "+intent.model_dump_json()+"\n"
             period_hint = periods.hint(read_text, today) if not intent or intent.operation=="series" else ""
             if period_hint:
