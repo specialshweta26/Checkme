@@ -276,8 +276,16 @@ def check(ctx, action, tool, args, data, rid, requested_metric=None, evidence_ro
     ):
         return ""
     sent = arg_repair.inner(tool, args)[1]
-    grouped = getattr(ctx.routing.get("analysis"),"operation",None)=="group"
-    reason = problem(query, action, sent, data, deep._now(getattr(ctx.user, "timezone", "")).date(),grouped=grouped)
+    grouped = getattr(ctx.routing.get("analysis"), "operation", None) == "group"
+    exhaustive = (
+        not grouped
+        and subset(query, action)
+        and evidence_role == "overall"
+        and complete_breakdown(ctx.routing.get("analysis"), action, sent, data)
+    )
+    reason = problem(
+        query, action, sent, data, deep._now(getattr(ctx.user, "timezone", "")).date(), grouped=grouped or exhaustive
+    )
     if evidence_role == "context" and ctx.routing.get("analysis"):
         # Discovery tables may resolve identifiers. They cannot supply a total
         # or create a separate requested measure for each exploratory tool.
@@ -346,4 +354,48 @@ def guidance(query):
         "If coverage fails, search the scoped catalog again for a different matching read before reporting. "
         "If sources disagree for the same scope show both with their scope and label the discrepancy. Never mix overlapping rows. "
         "Use only this turn's evidence for current numbers. Do not repeat a successful read just to verify it."
+    )
+
+
+def complete_breakdown(plan, action, sent, data):
+    """Require positive evidence of entity, period and exhaustive rows for a ranked read."""
+    from app.agent.analysis_plan import normalize
+    from calendar import monthrange
+
+    if not isinstance(data, dict) or not getattr(plan, "entity", None) or not plan.start or not plan.end:
+        return False
+    if words(action) & {"sample", "preview", "forecast", "projection"} or incomplete(data):
+        return False
+    key = tables._rows_key(data)
+    if not key or not data[key] or any(data.get(k) for k in ("sampled", "is_sample", "args_ignored", "is_preview")):
+        return False
+    count = len(data[key])
+    expected = tables._num(
+        data, ("totalRows", "total_rows", "totalCount", "total_count", "totalRecords", "total_records")
+    )
+    if expected != count or not (
+        data.get("complete") is True or any(data.get(k) is False for k in ("hasMore", "has_more", "hasNextPage"))
+    ):
+        return False
+    if any(type(sent.get(k)) is int and 0 < sent[k] <= count for k in ("limit", "top", "page_size")) and not data.get(
+        "pages_fetched"
+    ):
+        return False
+    echo = arg_repair.echoes(data)
+    entity = normalize(plan.entity)
+    if not entity or not any(
+        isinstance(v, str) and normalize(v) == entity and normalize(echo.get(k, "")) == entity for k, v in sent.items()
+    ):
+        return False
+    first, last = plan.start, plan.end
+    if (
+        first.day == 1
+        and last.day == monthrange(first.year, first.month)[1]
+        and first.replace(day=last.day) == last
+        and echo.get("month") == first.strftime("%Y-%m")
+    ):
+        return True
+    return all(
+        any(echo.get(k, "")[:10] == str(day) for k in names)
+        for names, day in ((arg_repair.START, first), (arg_repair.END, last))
     )

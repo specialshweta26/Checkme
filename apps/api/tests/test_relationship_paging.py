@@ -69,3 +69,26 @@ async def test_nested_metadata():
 
     out = await tables.all_pages(await call({"offset": 0}), {}, call)
     assert out["rows"] == [0, 1, 2] and not coverage.incomplete(out)
+
+
+def test_ranked_report_requires_proven_scope():
+    from datetime import date
+
+    ctx = deep.RunContext(db=None, user=NS(id="id"), connectors={}, query="Pine Ridge sales November")
+    ctx.routing["analysis"] = ap.Intent(
+        operation="total", entity="Pine Ridge", start=date(2026, 11, 1), end=date(2026, 11, 30)
+    )
+    data = dict(search="Pine Ridge", month="2026-11", totalRows=1, hasMore=False, rows=[{"amount": 10}])
+
+    def check(value):
+        return coverage.check(
+            ctx, "get_top_items", "get_top_items", {"search": "Pine Ridge"}, value, "r1", "sales", "overall"
+        )
+
+    assert check(dict(data, month="2026-10"))
+    assert check(dict(data, hasMore=True))
+    assert check(dict(data, totalRows=2))
+    assert check(dict(data, search="all"))
+    assert check(dict(data, sampled=True))
+    assert not check(data)
+    assert not coverage.unresolved(ctx)

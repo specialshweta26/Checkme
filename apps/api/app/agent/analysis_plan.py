@@ -103,7 +103,7 @@ The date range is a filter. For grouped reads search for detailed records at the
 
 def recovery(ctx, result):
     plan = ctx.routing.get("analysis")
-    if not plan or plan.operation != "group" or not isinstance(result, dict):
+    if not plan or not isinstance(result, dict):
         return result
     records = ctx.results
     row = next((r for r in reversed(records) if r.get("result_id") == result.get("result_id")), None)
@@ -118,7 +118,7 @@ def recovery(ctx, result):
                 recovery={
                     "reason": issue or "inspect empty or failed read",
                     "variants": plan.variants,
-                    "next": "Check applied filters and pagination. Retry a distinct spelling, a supported search field or another detailed source. Do not repeat identical reads or infer zero.",
+                    "next": "If a ranked or summary report cannot establish the total, discover the dataset catalog now. Find dated facts and a product or entity master dynamically. Read the dated facts with the name and requested bounds, validate the returned scope and aggregate stored rows. Do not write a file for this. Check pagination and try an alternative spelling on empty results. Do not repeat identical reads or infer zero.",
                 },
             )
     return result
