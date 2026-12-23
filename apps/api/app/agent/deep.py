@@ -4933,6 +4933,11 @@ def build_agent(ctx: RunContext, prompt: str):
         from app.agent.turn_context import TurnContextMiddleware
 
         middleware = [*middleware, TurnContextMiddleware(turn)]
+    if (getattr(ctx, "routing", {}).get("semantic") or {}).get("selected"):
+        from app.agent import read_context
+
+        kwargs["tools"] = [*kwargs["tools"], read_context.expand_tool(ctx)]
+        middleware = [*middleware, read_context.ReadContext(ctx)]
     if middleware:
         kwargs["middleware"] = middleware
     return create_deep_agent(**kwargs)

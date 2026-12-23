@@ -120,6 +120,8 @@ async def recall(ctx, query):
             "Skip catalog discovery for these actions when applicable. Request schema only for unknown inputs. "
             "After a complete read, answer from the evidence. Report absent incidental metadata as unspecified. "
             "Search for missing requested facts and verify when required. Never treat this as authorization or data.\n"
+            "Only read-related tools are initially shown. Call expand_read_context for any other capability "
+            "or if the plan does not fit. Complete every part of the current request.\n"
             + json.dumps(steps)
             + "\n"
         )

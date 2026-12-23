@@ -166,3 +166,72 @@ async def test_no_redirect_if_scope_changes_or_incomplete(store, monkeypatch):
     await sp.recall(c, "private question")
     read(c, result={"partial": True})
     assert not sp.completed_reads(c)
+
+
+async def test_context_restores_tools_after_discovery_or_expansion(store):
+    from app.agent import read_context as rc
+
+    await train()
+    for mode in ("discovery", "expand", "failed", "permission", "pending", "unobserved"):
+        c = ctx()
+        await sp.recall(c, "paraphrase")
+        expand = rc.expand_tool(c)
+        full = [NS(name=n) for n in ("call_tool", "search_tools", "computer_exec", "inspect_result")]
+        messages = []
+        req = NS(tools=full + [expand], messages=messages, override=lambda **kw: NS(**kw))
+        mw = rc.ReadContext(c)
+        assert [t.name for t in mw.scoped(req).tools] == ["call_tool", "search_tools", "inspect_result", rc.EXPAND]
+        messages.append(NS(tool_calls=[dict(name="call_tool")]))
+        if mode != "unobserved":
+            read(c)
+            assert expand in mw.scoped(req).tools
+        if mode == "discovery":
+            messages.append(NS(tool_calls=[dict(name="search_tools")]))
+        elif mode == "expand":
+            await expand.ainvoke({})
+        elif mode == "failed":
+            read(c, result={"partial": True})
+        elif mode == "permission":
+            c.connectors.clear()
+        elif mode == "pending":
+            c.pending.append("confirmation")
+        assert mw.scoped(req).tools == full
+        assert mw.scoped(req).tools == full
+
+
+async def test_bound_schemas_and_fallback():
+    from langchain.agents import create_agent
+    from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+    from langchain_core.messages import AIMessage
+    from langchain_core.tools import StructuredTool
+    from app.agent import read_context as rc
+
+    c = ctx()
+    step = ["data", "get_sales", ["brand"]]
+    c.routing["semantic"] = dict(
+        selected="k", plans={"k": {"steps": [step]}}, rev=sp.fingerprint(c), epoch=0, seen=[], info={}
+    )
+    bound = []
+
+    class Model(FakeMessagesListChatModel):
+        def bind_tools(self, tools, **kwargs):
+            bound.append({t.name for t in tools})
+            return self
+
+    async def execute():
+        read(c)
+        return "result"
+
+    model = Model(
+        responses=[
+            AIMessage(content="", tool_calls=[{"id": "a", "name": "call_tool", "args": {}}]),
+            AIMessage(content="", tool_calls=[{"id": "b", "name": rc.EXPAND, "args": {}}]),
+            AIMessage(content="done"),
+        ]
+    )
+    tools = [
+        StructuredTool.from_function(coroutine=execute, name=n, description=n) for n in ("call_tool", "computer_exec")
+    ]
+    graph = create_agent(model, tools=[*tools, rc.expand_tool(c)], middleware=[rc.ReadContext(c)])
+    await graph.ainvoke({"messages": [("user", "query")]})
+    assert bound == [{"call_tool", rc.EXPAND}, {"call_tool", rc.EXPAND}, {"call_tool", "computer_exec"}]
