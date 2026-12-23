@@ -42,16 +42,12 @@ class Trend(BaseModel):
     )
 
 
-def hint(text, today):
+def calendar_window(text, today):
     """Explicit relative calendar windows only. Other wording is interpreted by the model."""
-    match = re.search(r"\b(?:past|last|previous)\s+(\d{1,3})\s+(?:completed?\s+)?(days?|weeks?|months?)\b", text, re.I)
-    if re.search(r"\b(schedule|remind|publish|notify|send|book|delete|update|email|calendar)\b", text, re.I):
-        return ""
-    if not match and not re.search(
-        r"\b(trends?|week(?:ly| over week)|month(?:ly| over month)|time series|day by day)\b", text, re.I
-    ):
-        return ""
-    window = ""
+    matches = list(
+        re.finditer(r"\b(?:past|last|previous)\s+(\d{1,3})\s+(?:completed?\s+)?(days?|weeks?|months?)\b", text, re.I)
+    )
+    match = matches[0] if len(matches) == 1 else None
     if (
         match
         and 1 <= int(match[1]) <= 104
@@ -69,10 +65,25 @@ def hint(text, today):
             first = date(year, month + 1, 1)
         else:
             first = stop - count * DAY
-        window = f"Default {count} complete calendar {unit} periods {first} through {stop - DAY} inclusive. State this basis. Explicit user constraints override. "
+        return first, stop - DAY, unit, match.span()
+    return None
+
+
+def hint(text, today):
+    match = calendar_window(text, today)
+    if re.search(r"\b(schedule|remind|publish|notify|send|book|delete|update|email|calendar)\b", text, re.I):
+        return ""
+    if not match and not re.search(
+        r"\b(trends?|week(?:ly| over week)|month(?:ly| over month)|time series|day by day)\b", text, re.I
+    ):
+        return ""
+    window = ""
+    if match:
+        first, last, unit, _ = match
+        window = f"Complete calendar {unit} periods {first} through {last} inclusive. State this basis. Explicit user constraints override. "
     return (
         window
-        + """For time trends, search for a source returning dated DAILY rows and additive measures for the whole range. Prefer one filtered range read per source over per-period calls. Confirm entity, grain, dates, units and filters. Use analyze_periods on stored result IDs for all buckets, changes, high/low and totals in one call. Use separate sources for non-equivalent definitions. Never sum overlapping scopes, percentages or snapshots. If a source returns range totals, call summarize_periods ONCE with the full-range result_id, its actual date parameters and additive metric paths. It retrieves the intervals, verifies totals and renders a report locally. Do not manually loop, write code or use a computer for this. Prefer the same source as a previous comparable report. Keep conflicting figures separate. For report output set report_title to get the local HTML chart and table and cite download_url. Do not recreate the attachment. Use expand_read_context when other tools or earlier history are needed."""
+        + """When a verified period calculation is already supplied, answer directly from it without repeating discovery or creating another report. Otherwise use one search_tools call for a filtered date-range summary or dated daily table. Skip preliminary connector listing, todos and redundant schema inspection when parameters are known. Prefer one filtered range read per source over per-period calls. Confirm entity, grain, dates, units and filters. Use analyze_periods on stored result IDs for all buckets, changes, high/low and totals in one call. Use separate sources for non-equivalent definitions. Never sum overlapping scopes, percentages or snapshots. If a source returns range totals, call summarize_periods ONCE with the full-range result_id, its actual date parameters and additive metric paths. It retrieves the intervals, verifies totals and renders a report locally. Do not manually loop, write code or use a computer for this. Prefer the same source as a previous comparable report. Keep conflicting figures separate. For report output set report_title to get the local HTML chart and table and cite download_url. Do not recreate the attachment. Use expand_read_context when other tools or earlier history are needed."""
     )
 
 
@@ -257,6 +268,10 @@ async def publish(ctx, plan, outputs, sources, operation):
             )
             if isinstance(report, dict):
                 out["report"] = {k: report[k] for k in ("filename", "download_url", "error") if k in report}
+    if ctx.routing.get("period_request"):
+        from app.agent import period_memory
+
+        period_memory.capture(ctx, plan, out)
     return out
 
 

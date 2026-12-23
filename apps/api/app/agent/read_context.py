@@ -70,6 +70,10 @@ class ReadContext(AgentMiddleware):
                     and all(n in allowed - {EXPAND, "use_tools"} for n in calls)
                     and {"call_tool", "analyze_periods", EXPAND} <= {tool_scope._tool_name(t) for t in tools}
                 ):
+                    if state and state["info"].get("period_reused") and len(calls) == 1:
+                        # Verified table and attachment are present. Keep a way to reopen
+                        # discovery if the answer needs more evidence or another capability.
+                        allowed = {EXPAND, "ask_user", "report_incomplete"}
                     scoped = [t for t in tools if tool_scope._tool_name(t) in allowed]
                     return reduced_request(request, scoped, self.ctx)
                 self.ctx.routing["period_expanded"] = True

@@ -129,6 +129,12 @@ async def recall(ctx, query):
 
 def observe(ctx, slug, name, tool, args, result, cacheable, issue):
     state = getattr(ctx, "routing", {}).get("semantic")
+    if (
+        ctx.routing.get("period_request")
+        and tool == "write_analytics_report"
+        and getattr(ctx.connectors.get(slug), "provider", None) == "daytona"
+    ):
+        return
     if not state or multiplan.is_catalog_tool(tool):
         return
     try:
@@ -189,16 +195,32 @@ async def finish(ctx, finished):
         # An optional follow-up may be incomplete even when every planned read succeeded.
         rejected = state.get("rejected", set())
         failed_match = any((slug, name) in rejected for slug, name, _ in expected)
-        if chosen and (failed_match or (finished and not ctx.pending and info["used"] < len(expected))):
+        if chosen and (
+            failed_match
+            or info.get("invalidated")
+            or (finished and not ctx.pending and not info.get("period_reused") and info["used"] < len(expected))
+        ):
             async with asyncio.timeout(0.5):
                 await r.hdel(key, chosen)
             info["invalidated"] = True
         if not ok:
             return
         slots = state.get("slots") if not getattr(ctx, "injections", None) else None
-        if expected == seen and (
-            (chosen != state["field"] and not slots)
-            or (chosen == state["field"] and plans[chosen].get("slots") == slots)
+        recipe = (
+            state.get("period")
+            if not getattr(ctx, "injections", None) and not (getattr(ctx, "fact_report", None) or {}).get("unverified")
+            else None
+        )
+        if recipe:
+            slots = None
+        if (
+            expected == seen
+            and not recipe
+            and not info.get("invalidated")
+            and (
+                (chosen != state["field"] and not slots)
+                or (chosen == state["field"] and plans[chosen].get("slots") == slots)
+            )
         ):
             return
         vec = plans.get(state["field"], {}).get("vec", state.get("vec"))
@@ -208,7 +230,7 @@ async def finish(ctx, finished):
         async with asyncio.timeout(0.5):
             if field not in plans and len(plans) >= LIMIT:
                 await r.hdel(key, min(plans, key=lambda k: plans[k]["at"]))
-            await r.hset(key, field, json.dumps(dict(at=time.time(), steps=seen, vec=vec, slots=slots)))
+            await r.hset(key, field, json.dumps(dict(at=time.time(), steps=seen, vec=vec, slots=slots, period=recipe)))
             await r.expire(key, state["ttl"])
         info["saved"] = True
     except Exception:

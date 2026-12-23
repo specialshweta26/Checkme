@@ -6083,6 +6083,7 @@ async def _run_deep_agent(
             period_hint = periods.hint(connector_plan.request(ctx, query) or "", read_binding.local_day(ctx))
             if period_hint:
                 ctx.routing["period_request"] = True
+                ctx.routing["period_style"] = style
                 ctx.turn_context += "\n" + period_hint + "\n"
                 if style not in ("brief", "conversational"):
                     ctx.turn_context += "Include the downloadable report via report_title and cite its link.\n"
@@ -6145,10 +6146,14 @@ async def _run_deep_agent(
         if how == "restart" and progress is not None:
             await progress.emit("Continuing where it stopped before the restart", kind="retry")
     tools_before = len(ctx.used_tools)
-    if (plan_hint and not ctx.routing.get("period_request") and not approved and not extra and not untrusted_input and not coding
+    if (plan_hint and not approved and not extra and not untrusted_input and not coding
             and next_input is payload and (not durable or how == "new")):
         from app.agent import read_binding
-        payload["messages"].extend(await read_binding.run(ctx))
+        if ctx.routing.get("period_request"):
+            from app.agent import period_memory
+            payload["messages"].extend(await period_memory.run(ctx))
+        else:
+            payload["messages"].extend(await read_binding.run(ctx))
     for attempt in range(3):
         try:
             result = await graph.ainvoke(

@@ -314,3 +314,77 @@ async def test_compact_only_changes_fixed_rules_and_keeps_latest_context():
     assert reduced.system_message.text == "read rules\nextra policy"
     assert req.system_message.text == "original instructions\nextra policy"
     assert reduced.messages == messages
+
+
+async def test_period_plan_rebinds_and_reconciles(store, monkeypatch):
+    from datetime import date
+    from app.agent import deep, period_memory as pm, periods, read_binding
+    from app.desktop import client
+
+    def setup():
+        c = ctx()
+        c.connectors["data"].server_url = "https://example.test"
+        c.routing["period_request"] = True
+        c.results, c.injections, c.derived, c.used_tools = [], [], [], []
+        c.db = None
+        return c
+
+    q = "Alpine demand trend last 2 weeks"
+    monkeypatch.setattr(client, "prefer_local", lambda: False)
+    monkeypatch.setattr(read_binding, "local_day", lambda ctx: date(2026, 1, 12))
+    calls = []
+
+    async def fetch(c, slug, name, args):
+        calls.append(args.copy())
+        count = (date.fromisoformat(args["finish"]) - date.fromisoformat(args["begin"])).days + 1
+        raw = {"total": count}
+        c.results.append(
+            dict(
+                result_id="r" + str(len(c.results) + 1),
+                connector_slug=slug,
+                tool_name=name,
+                source_tool="data.get_summary",
+                data=raw,
+                args=args,
+                analytics_read=True,
+                period_revision=sp.cp.revision(c.connectors[slug]),
+            )
+        )
+        sp.observe(c, slug, name, name, args, raw, True, None)
+        return raw
+
+    monkeypatch.setattr(deep, "call_user_tool", fetch)
+    c = setup()
+    await sp.recall(c, q)
+    await fetch(c, "data", "get_summary", dict(begin="2025-12-29", finish="2026-01-11", region="ALPINE"))
+    result = await periods.summary_tool(c).ainvoke(
+        dict(
+            result_id="r1",
+            start="2025-12-29",
+            end="2026-01-11",
+            interval="week",
+            start_key="begin",
+            end_key="finish",
+            metrics=["total"],
+            label="private",
+        )
+    )
+    assert result["series"][0]["reconciled"]
+    await sp.finish(c, True)
+    assert "ALPINE" not in str(store) and "2025-12-29" not in str(store) and "private" not in str(store)
+    c = setup()
+    assert await sp.recall(c, q)
+    monkeypatch.setattr(read_binding, "local_day", lambda ctx: date(2026, 1, 19))
+    messages = await pm.run(c)
+    assert len(messages) == 2 and messages[-1].name == "summarize_periods"
+    assert calls[3] == dict(region="ALPINE", begin="2026-01-05", finish="2026-01-18")
+    assert len(calls) == 6 and c.routing["semantic"]["info"]["period_reused"]
+    c = setup()
+    await sp.recall(c, q)
+    c.connectors["data"].credentials_enc = "rev2"
+    assert not await pm.run(c)
+    c = setup()
+    await sp.recall(c, q.replace("Alpine", "Pacific"))
+    assert not await pm.run(c)
+    assert len(calls) == 6
+    assert not pm.window("last 4 weeks compared to last 5 days", date.today())
