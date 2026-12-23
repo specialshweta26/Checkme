@@ -219,7 +219,7 @@ async def shortlist(ctx, query, rows, *, broad=False, readonly=False, offset=0):
     scope = [(s, revision(c)) for s, c in sorted(ctx.connectors.items())]
     cache_key = "connector:rank:" + digest([uid, agent, scope, ctx.toolkit_assignments, q, sorted(pool), readonly])
     hit = False
-    if uid and order and not broad and not WRITE.search(q):
+    if uid and order and not broad and not WRITE.search(q) and not ctx.routing.get("fresh_read"):
         try:
             async with asyncio.timeout(0.2):
                 cached = await get_redis().get(cache_key)

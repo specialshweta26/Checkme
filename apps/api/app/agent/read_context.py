@@ -70,7 +70,25 @@ class ReadContext(AgentMiddleware):
                     and all(n in allowed - {EXPAND, "use_tools"} for n in calls)
                     and {"call_tool", "analyze_periods", EXPAND} <= {tool_scope._tool_name(t) for t in tools}
                 ):
-                    if state and state["info"].get("period_reused") and len(calls) == 1:
+                    if not self.ctx.results and all(
+                        n in {"list_connectors", "search_tools", "get_tool_schema"} for n in calls
+                    ):
+                        # Analysis tools need a stored result ID. Expose them after retrieval.
+                        allowed = {
+                            "search_tools",
+                            "call_tool",
+                            "get_tool_schema",
+                            "list_connectors",
+                            "ask_user",
+                            "report_incomplete",
+                            EXPAND,
+                        }
+                    elif (
+                        calls and calls[-1] in ("analyze_periods", "summarize_periods")
+                        and self.ctx.routing.get("plan", {}).get("periods")
+                        and getattr(request.messages[-1], "name", None) == calls[-1]
+                        and '"series"' in str(request.messages[-1].content)
+                    ):
                         # Verified table and attachment are present. Keep a way to reopen
                         # discovery if the answer needs more evidence or another capability.
                         allowed = {EXPAND, "ask_user", "report_incomplete"}
@@ -177,9 +195,67 @@ def reduced_request(request, scoped, ctx):
     else:
         content = replace(content)
     messages = relevant(list(request.messages), (ctx.routing.get("semantic") or {}).get("text") or ctx.query)
+    if ctx.routing.get("period_request"):
+        messages = period_messages(messages, ctx)
     info = (ctx.routing.get("semantic") or {}).get("info", {})
     info["compact"] = content != system.content
     info["history_omitted"] = len(request.messages) - len(messages)
     return request.override(
         tools=scoped, system_message=system.model_copy(update={"content": content}), messages=messages
     )
+
+
+def period_messages(messages, ctx):
+    """Compact only model-facing copies. Expansion restores the original transcript."""
+    from app.agent import coverage
+    from app.agent.jsonsize import fits
+    import json
+
+    if ctx.pending or ctx.injections or coverage.unresolved(ctx):
+        return messages
+    result = list(messages)
+    has_read = any(r.get("analytics_read") for r in ctx.results)
+    for i, msg in enumerate(messages):
+        if getattr(msg, "type", "") != "tool" or not isinstance(msg.content, str):
+            continue
+        if msg.name == "search_tools" and has_read and i < len(messages) - 1 and len(msg.content) > 900:
+            try:
+                rows = json.loads(msg.content)
+            except ValueError:
+                continue
+            if isinstance(rows, list) and all(isinstance(row, dict) and "tool_name" in row for row in rows):
+                compact = [{k: v for k, v in row.items() if k != "parameters"} for row in rows]
+                text = json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+                if len(text) < len(msg.content):
+                    result[i] = msg.model_copy(update={"content": text})
+        elif msg.name == "call_tool" and len(msg.content) > 4000:
+            try:
+                data = json.loads(msg.content)
+            except ValueError:
+                continue
+            if (
+                not isinstance(data, dict)
+                or "source_data" not in data
+                or not any(r.get("analytics_read") and r.get("result_id") == data.get("result_id") for r in ctx.results)
+            ):
+                continue
+            from app.agent.deep import _cap_lists
+
+            source = data["source_data"]
+            if not isinstance(source, dict) or any(k in source for k in ("error", "errors", "partial", "too_large")):
+                continue
+            preview, dropped = _cap_lists(source, 3)
+            if dropped and fits(preview, 3500):
+                text = json.dumps(
+                    dict(
+                        data,
+                        source_data=preview,
+                        partial=True,
+                        left_out_items=dropped,
+                        preview_note="Sample only. Use the full stored result_id with the period tools or inspect_result. Never sum preview rows.",
+                    ),
+                    ensure_ascii=False,
+                )
+                if len(text) < len(msg.content):
+                    result[i] = msg.model_copy(update={"content": text})
+    return result

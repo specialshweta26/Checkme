@@ -199,3 +199,35 @@ def test_quick_web_questions_skip_skill_routing():
     assert web.kind == fast_path.QUICK_WEB and deep.skip_skill_routing(web, "what's the weather in Pune today")
     assert not deep.skip_skill_routing(web, "run my usual news skill today")
     assert not deep.skip_skill_routing(fast_path.TurnPlan(fast_path.DIRECT), "send the weekly sales report")
+
+
+def test_period_read_model_view_is_bounded_and_reversible():
+    from app.agent.read_context import period_messages
+
+    ctx = SimpleNamespace(pending=[], injections=[], routing={}, results=[dict(analytics_read=True, result_id="r1")])
+    search = ToolMessage(name="search_tools", tool_call_id="a", content=json.dumps([
+        dict(tool_name="get_readings", parameters={"description": "x" * 2000}, scope_note="limited")
+    ]))
+    raw = dict(result_id="r1", source_data=dict(rows=list(range(2000)), units="kWh", total=1999000))
+    read = ToolMessage(name="call_tool", tool_call_id="b", content=json.dumps(raw))
+    messages = [search, read]
+    compact = period_messages(messages, ctx)
+    assert json.loads(compact[0].content) == [dict(tool_name="get_readings", scope_note="limited")]
+    preview = json.loads(compact[1].content)
+    assert preview["partial"] and preview["left_out_items"] == 1997
+    assert preview["source_data"]["total"] == 1999000 and compact[1].tool_call_id == "b"
+    assert len(compact[1].content) < len(read.content) / 10
+    assert json.loads(read.content) == raw
+    ctx.injections.append("unsafe")
+    assert period_messages(messages, ctx) == messages
+
+
+def test_cold_period_discovery_defers_analytics_tools():
+    from app.agent.read_context import ReadContext, EXPAND
+
+    ctx = SimpleNamespace(pending=[], injections=[], routing={"period_request": True}, results=[])
+    tools = [SimpleNamespace(name=n) for n in ("search_tools", "call_tool", EXPAND, "analyze_periods")]
+    req = SimpleNamespace(tools=tools, messages=[], override=lambda **kw: SimpleNamespace(**kw))
+    assert ReadContext(ctx).scoped(req).tools == tools[:3]
+    ctx.results.append({"result_id": "r"})
+    assert ReadContext(ctx).scoped(req).tools == tools

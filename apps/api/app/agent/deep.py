@@ -631,7 +631,7 @@ async def _catalog_locked(ctx, conn, search_name, args, key):
     from app.agent import read_cache
 
     ttl = int(getattr(get_settings(), "catalog_cache_s", 600) or 0)
-    shared = ttl > 0 and ctx.call_impl is None and getattr(ctx.user, "id", None) is not None
+    shared = ttl > 0 and not ctx.routing.get("fresh_read") and ctx.call_impl is None and getattr(ctx.user, "id", None) is not None
     from app.agent.connector_plan import revision
     identity = {"revision":revision(conn),"args":args}
     raw = await read_cache.get(ctx.user.id, conn.slug, search_name, identity, ttl=ttl) if shared else None
@@ -2816,7 +2816,7 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
                 return await fetch_read()
             key = connector_plan.digest([connector_slug,tool_name,identity])
             return await multiplan.once(ctx,key,fetch_read)
-        cached = await read_cache.get(ctx.user.id, connector_slug, tool_name, identity) if cacheable else None
+        cached = await read_cache.get(ctx.user.id, connector_slug, tool_name, identity) if cacheable and not ctx.routing.get("fresh_read") else None
         if cached is not None and _is_user_mcp(conn) and ctx.call_impl is None:
             await mcp_policy.count(conn, data_hits=1)
         if not cacheable and not is_catalog_tool(tool_name):
@@ -5820,6 +5820,9 @@ async def _run_deep_agent(
         mentions.pop("kickoff", None)
         mentions.pop("roll_call", None)
         mentions.pop("everyone", None)
+    fresh_read = not (untrusted_input or job or confirmations or teammate_depth or group) and query.startswith("/fresh ") and bool(query[7:].strip())
+    if fresh_read:
+        query = query[7:].strip()
     ctx = RunContext(
         db=db,
         user=user,
@@ -5838,6 +5841,8 @@ async def _run_deep_agent(
         job=job,
         toolkit_assignments=toolkits,
     )
+    if fresh_read:
+        ctx.routing["fresh_read"] = True
     from app.agent import connector_plan
     if not images and not recent_files and not mentions and not teammates and not confirmations:
         try:
@@ -6079,7 +6084,7 @@ async def _run_deep_agent(
     if suggest:
         prompt += followups.RULE
     if not matched_skills and not ctx.task_state and not images and not recent_files and not confirmations:
-        if not teammate_depth:
+        if not teammate_depth and not fresh_read:
             plan_hint = await semantic_plans.recall(ctx, query)
         from app.agent import periods, read_binding
         if (not teammate_depth and not untrusted_input and not group and not mentions and not _coding_agent(workspace_agent)
@@ -6104,7 +6109,7 @@ async def _run_deep_agent(
 
     from app.agent import coverage
     ctx.turn_context += coverage.guidance(query)
-    remembered = await action_memory.recall(ctx, query) if not teammate_depth and "semantic" not in ctx.routing else []
+    remembered = await action_memory.recall(ctx, query) if not teammate_depth and not fresh_read and "semantic" not in ctx.routing else []
     if remembered:
         # The actions that answered questions like this before (docs/LLD.md "Action memory"): skip the catalog hunt.
         action_memory.preload(ctx, remembered)
