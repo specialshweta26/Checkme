@@ -312,14 +312,23 @@ async def discover_reads(ctx, capability):
         await cp.refresh(ctx, discover=True)
         gateways = [c for c in ctx.connectors.values() if deep._is_user_mcp(c) and cp.provider(ctx, c.slug) == "mcp"]
         if gateways and len(gateways) <= 4:
-            results = await asyncio.gather(
-                *(deep._expand_gateway_catalog(ctx, c, capability) for c in gateways), return_exceptions=True
-            )
+            from app.agent import catalog_index
+
+            async def discover(conn):
+                return await catalog_index.lookup(
+                    ctx, conn, capability, lambda: deep._expand_gateway_catalog(ctx, conn, capability)
+                )
+
+            results = await asyncio.gather(*(discover(c) for c in gateways), return_exceptions=True)
             for batch in results:
                 if isinstance(batch, list):
                     rows.extend(batch)
     if not any(read_name(r.get("tool_name", "")) and not r.get("destructive") for r in rows):
-        rows = await deep.search_user_tools(ctx, capability)
+        ctx.routing["discovery_capability"] = capability
+        try:
+            rows = await deep.search_user_tools(ctx, capability)
+        finally:
+            ctx.routing.pop("discovery_capability", None)
     searched = time.monotonic()
     available = [
         r
@@ -337,7 +346,8 @@ async def discover_reads(ctx, capability):
     # Only resolve missing inputs. Catalog argument names suffice for discovery;
     # the execution layer still validates the chosen action and its parameters.
     async def schema(row):
-        if row.get("arguments") or (row.get("parameters") or {}).get("properties"):
+        if row.get("arguments") or (row.get("parameters") or {}).get("properties") or ctx.routing.get("catalog_hits"):
+            # Leave unresolved alternatives available through explicit schema discovery.
             return {}
         return await deep.get_user_tool_schema(ctx, row["connector_slug"], row["tool_name"])
 
@@ -368,9 +378,9 @@ async def discover_reads(ctx, capability):
             )
             if k in row
         }
-        if index < 2:
+        if index < 2 or row.get("schema"):
             params = row.get("parameters") or deep.brief_schema(row.get("schema")) or {}
-            if not params.get("properties"):
+            if not params.get("properties") and index < 2:
                 meta = metas[index]
                 if isinstance(meta, BaseException):
                     continue

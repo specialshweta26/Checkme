@@ -1387,7 +1387,12 @@ async def search_user_tools(ctx: RunContext, query: str, connector_slug: str | N
             continue
         expand.append(conn)
     # Each gateway's catalog at the same time (they were searched one after another).
-    for rows in await asyncio.gather(*(_expand_gateway_catalog(ctx, c, query) for c in expand)):
+    async def catalog(c):
+        from app.agent import catalog_index
+        if not broad and query == ctx.routing.get("discovery_capability") and _is_user_mcp(c):
+            return await catalog_index.lookup(ctx,c,query,lambda: _expand_gateway_catalog(ctx,c,query))
+        return await _expand_gateway_catalog(ctx,c,query)
+    for rows in await asyncio.gather(*(catalog(c) for c in expand)):
         nested.extend(rows)
     nested.sort(key=lambda row: float(row.get("score") or 0), reverse=True)
     nested_keys = {(row["connector_slug"], row["tool_name"]) for row in nested}
@@ -1436,7 +1441,12 @@ async def gateway_action_args(ctx: RunContext, conn, tool_name: str) -> dict | N
     key = (conn.slug, tool_name)
     if key not in ctx.gateway_args:
         try:
-            await _expand_gateway_catalog(ctx, conn, tool_name.replace("_", " "))
+            from app.agent import catalog_index, multiplan
+            query = tool_name.replace("_", " ")
+            if multiplan.read_name(tool_name) and not ctx.routing.get("catalog_failed"):
+                await catalog_index.lookup(ctx, conn, query, lambda: _expand_gateway_catalog(ctx,conn,query))
+            else:
+                await _expand_gateway_catalog(ctx, conn, query)
         except Exception:  # noqa: BLE001
             log.info("gateway catalog lookup for %s failed", tool_name, exc_info=True)
         ctx.gateway_args.setdefault(key, None)
@@ -3658,6 +3668,9 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         hint = await discovery_hint(ctx, query, connector_slug, broad, offset)
         if hint:
             return dumps_full(hint)
+        if broad and ctx.routing.get("catalog_hits"):
+            from app.agent import catalog_index
+            await catalog_index.invalidate(ctx)
         rows = await search_user_tools(ctx, query, connector_slug,broad=broad)
         return dumps_full(await shortlist(ctx, query, rows, broad=broad,offset=offset))
 
@@ -3694,7 +3707,12 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         if redirect:
             return dumps_full(redirect)
         scope = {"requested_metric":requested_metric,"evidence_role":evidence_role} if requested_metric else {}
-        return dumps_full(await call_user_tool(ctx, connector_slug, tool_name, args, **scope))
+        result = await call_user_tool(ctx, connector_slug, tool_name, args, **scope)
+        if ctx.routing.get("catalog_hits") and isinstance(result,dict) and any(
+                result.get(k) for k in ("error","not_run","args_ignored","reconnect","isError")):
+            from app.agent import catalog_index
+            await catalog_index.invalidate(ctx)
+        return dumps_full(result)
 
     async def schedule_task(prompt: str, agent_name: str = "") -> str:
         """Queue work for a future time on this agent's own routines (or on a named agent with agent_name). Required when the user says in N minutes, later, tonight, tomorrow, every day, or any clock. Pass their full request. Do not fetch data or send mail in this turn. Scheduled git pushes, PRs and merges still wait for the user's approval."""
@@ -6298,6 +6316,9 @@ async def _run_deep_agent(
         digest = tool_digest.build((state.values or {}).get("messages") or [])
     except Exception:  # noqa: BLE001 - the reply stands without its tool record
         log.info("tool digest skipped", exc_info=True)
+    from app.agent import catalog_index
+    if finished:
+        await catalog_index.finish(ctx)
     await semantic_plans.finish(ctx, finished)
     if finished and not ctx.pending:
         await action_memory.remember(ctx, query)
