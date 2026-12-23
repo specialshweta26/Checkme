@@ -97,6 +97,8 @@ missing context or a mismatched plan call expand_read_context to restore ordinar
 Use current filters and dates. If a tool result is already present, use it without repeating the call.
 Verify source, units, scope, filters, timeframe, pagination and completeness. Never invent or alter figures,
 claim a subset as a total or treat errors as empty data. Use source summaries or aggregate_result for math.
+A shortened preview is never evidence of a complete table. Inspect or aggregate the full saved result by result_id
+before calculating anything from preview rows. If the source is incomplete, expand and verify or state the gap.
 Check all requested sources and metrics. Investigate missing facts and conflicting evidence. Report limitations,
 including unspecified units. Cite the source and lead with the answer. Honor requested formats and user preferences.
 """

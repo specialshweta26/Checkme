@@ -112,7 +112,11 @@ async def run(ctx):
             content="",
             tool_calls=[dict(name="call_tool", id=call_id, args=dict(connector_slug=slug, tool_name=name, args=args))],
         )
-        if not state["seen"] or not cp.valid(result):
+        # observe() validates the raw response and coverage before a model preview is built.
+        # The preview may be marked partial even though the authorized original is complete.
+        from app.agent.semantic_plans import completed_reads
+
+        if not completed_reads(ctx):
             state["expanded"] = True
         else:
             state["info"]["direct_read"] = True

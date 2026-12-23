@@ -260,11 +260,12 @@ async def test_direct_exact_read_and_parameter_guards(store, monkeypatch):
     async def invoke(context, slug, name, fields):
         assert context.routing["binding_read"]
         sp.observe(context, slug, name, name, fields, {"total": 42}, True, None)
-        return {"total": 42}
+        return {"partial": True, "result_id": "r1", "left_out_items": 500}
 
     monkeypatch.setattr(deep, "call_user_tool", invoke)
     messages = await rb.run(c)
     assert messages[1].type == "tool" and messages[1].tool_call_id == messages[0].tool_calls[0]["id"]
+    assert c.routing["semantic"]["info"]["direct_read"]
     assert "binding_read" not in c.routing
     c = ctx()
     await sp.recall(c, q.replace("Alpine", "Lakes"))
