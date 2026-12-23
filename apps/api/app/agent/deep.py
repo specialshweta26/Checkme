@@ -2743,6 +2743,10 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
     injected = bool(ctx.injections) and not _plain_read(tool_name, args, hit)
     used_approval = None
     needs_card = False
+    if ctx.routing.get("binding_read") and (
+        destructive or git_write or unvetted or injected or not _plain_read(tool_name, args, hit)
+    ):
+        return {"error": "Read validation changed. Rediscover the tool.", "not_run": True}
     if destructive or git_write or unvetted or injected:
         self_ok = (not git_write) and (not injected) and await may_self_approve(ctx, tool_name, args)
         if not self_ok and not (git_write or injected or ctx.auto_confirm or ctx.job is not None):
@@ -4509,6 +4513,7 @@ def system_prompt(
     can_background: bool = False,
     hidden: list[str] | None = None,
     reply_style: str = "detailed",
+    read_rules: dict | None = None,
 ) -> str:
     """``hidden``: tool groups this turn starts without (tool_scope); their rules are left out too (prompt_rules)."""
     from app.agent import prompt_rules
@@ -4593,6 +4598,8 @@ def system_prompt(
         "For delete_agent and delete_agent_group, explain what will be removed in conversational language and wait for a clear reply. "
         "After creating or changing one, tell the user its name and that it is in the left sidebar under Personal, where they can open it.\n"
     )
+    if read_rules is not None:
+        read_rules["identity"] = identity
     return (
         identity
         + workspace_bit
@@ -6008,10 +6015,12 @@ async def _run_deep_agent(
         and not ctx.task_state and not matched_skills
     )
     style = (getattr(user, "assistant_prefs", None) or {}).get("style", "conversational") if interactive else None
+    read_rules = {}
     prompt = system_prompt(
         user,
         conns,
         memory,
+        read_rules=read_rules,
         agent=workspace_agent,
         group=group,
         teammates=teammates,
@@ -6036,6 +6045,7 @@ async def _run_deep_agent(
     # Fixed rules stay in the system prompt (cached by the provider across turns); time, memory, skills, connectors
     # and hints for this turn go in a context message beside the user's message (app/agent/turn_context.py).
     prompt, ctx.turn_context = split_prompt(prompt)
+    original_rules = prompt
     if style == "detailed":
         prompt += (
             "\nThe user selected Detailed replies. For explanations and advice, give a structured walkthrough "
@@ -6051,6 +6061,9 @@ async def _run_deep_agent(
     if not matched_skills and not ctx.task_state and not images and not recent_files and not confirmations:
         if not teammate_depth:
             plan_hint = await semantic_plans.recall(ctx, query)
+        if plan_hint and read_rules.get("identity"):
+            from app.agent.read_context import compact_rules
+            ctx.routing["read_rules"] = (original_rules, compact_rules(read_rules["identity"], injection_rule(), style))
         ctx.turn_context += plan_hint or await multiplan.prepare(ctx)
     from app.goals import tools as goal_tools
 
@@ -6107,6 +6120,10 @@ async def _run_deep_agent(
         if how == "restart" and progress is not None:
             await progress.emit("Continuing where it stopped before the restart", kind="retry")
     tools_before = len(ctx.used_tools)
+    if (plan_hint and not approved and not extra and not untrusted_input and not coding
+            and next_input is payload and (not durable or how == "new")):
+        from app.agent import read_binding
+        payload["messages"].extend(await read_binding.run(ctx))
     for attempt in range(3):
         try:
             result = await graph.ainvoke(

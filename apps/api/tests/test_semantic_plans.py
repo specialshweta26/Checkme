@@ -235,3 +235,81 @@ async def test_bound_schemas_and_fallback():
     graph = create_agent(model, tools=[*tools, rc.expand_tool(c)], middleware=[rc.ReadContext(c)])
     await graph.ainvoke({"messages": [("user", "query")]})
     assert bound == [{"call_tool", rc.EXPAND}, {"call_tool", rc.EXPAND}, {"call_tool", "computer_exec"}]
+
+
+async def test_direct_exact_read_and_parameter_guards(store, monkeypatch):
+    from app.agent import read_binding as rb, deep
+    from app.desktop import client
+    from app.agent.read_context import relevant
+    from langchain_core.messages import HumanMessage, AIMessage
+
+    q = "Get net sales for Alpine on 21 December 2026"
+    args = {"brand": "ALPINE", "from": "2026-12-21", "to": "2026-12-21"}
+    c = ctx()
+    await sp.recall(c, q)
+    sp.observe(c, "data", "get_sales", "get_sales", args, {"total": 42}, True, None)
+    await sp.finish(c, True)
+    assert "Alpine" not in str(store) and "2026-12-21" not in str(store)
+    c = ctx()
+    await sp.recall(c, q)
+    assert rb.resolve(c.routing["semantic"]) == ("data", "get_sales", args)
+    monkeypatch.setattr(client, "prefer_local", lambda: False)
+    monkeypatch.setattr(deep, "_is_user_mcp", lambda conn: True)
+    monkeypatch.setattr(sp.cp, "refresh", AsyncMock())
+
+    async def invoke(context, slug, name, fields):
+        assert context.routing["binding_read"]
+        sp.observe(context, slug, name, name, fields, {"total": 42}, True, None)
+        return {"total": 42}
+
+    monkeypatch.setattr(deep, "call_user_tool", invoke)
+    messages = await rb.run(c)
+    assert messages[1].type == "tool" and messages[1].tool_call_id == messages[0].tool_calls[0]["id"]
+    assert "binding_read" not in c.routing
+    c = ctx()
+    await sp.recall(c, q.replace("Alpine", "Lakes"))
+    assert not await rb.run(c)
+    assert not rb.bind("Get Alpine today", args)
+    assert not rb.bind("Alpine Alpine", {"brand": "Alpine"})
+    assert not rb.bind("Get sales", {"brand": "Alpine"})
+    history = [
+        HumanMessage(content="Alpine"),
+        AIMessage(content="old"),
+        HumanMessage(content="unrelated"),
+        AIMessage(content="other"),
+        HumanMessage(content="recent"),
+        AIMessage(content="latest"),
+        HumanMessage(content=q),
+    ]
+    assert relevant(history, q) == history[:2] + history[4:]
+
+
+async def test_account_day_rolls_forward_and_ambiguous_dates_fall_back():
+    from datetime import date
+    from app.agent import read_binding as rb
+
+    q = "Sales for North today"
+    key = sp.cp.digest(q)
+    args = {"from": "2026-12-31", "brand": "North"}
+    slots = rb.bind(q, args, date(2026, 12, 31))
+    state = dict(
+        text=q, selected=key, field=key, plans={key: dict(slots=slots, steps=[["data", "get_sales", sorted(args)]])}
+    )
+    assert rb.resolve(state, date(2027, 1, 1))[2]["from"] == "2027-01-01"
+    assert not rb.bind(q, args, date(2027, 1, 1))
+    assert not rb.bind(q + " and today", args, date(2026, 12, 31))
+
+
+async def test_compact_only_changes_fixed_rules_and_keeps_latest_context():
+    from app.agent.read_context import reduced_request
+    from langchain_core.messages import SystemMessage, HumanMessage
+
+    c = ctx()
+    c.routing.update(read_rules=("original instructions", "read rules"), semantic={"text": "query", "info": {}})
+    system = SystemMessage(content=[{"type": "text", "text": "original instructions\nextra policy"}])
+    messages = [HumanMessage(content="context", id="checkme-turn-context"), HumanMessage(content="query")]
+    req = NS(system_message=system, messages=messages, override=lambda **kw: NS(**kw))
+    reduced = reduced_request(req, [], c)
+    assert reduced.system_message.text == "read rules\nextra policy"
+    assert req.system_message.text == "original instructions\nextra policy"
+    assert reduced.messages == messages

@@ -145,7 +145,7 @@ function pollProgress(
 }
 
 type TurnUsage = {
-  processing?: {llm?:number; decisions:number; e2b:number; missing:boolean; tool_plan?:{status:string;semantic?:{match:string;used:number;steps?:number;saved?:boolean;invalidated?:boolean}}};
+  processing?: {llm?:number; decisions:number; e2b:number; missing:boolean; tool_plan?:{status:string;semantic?:{match:string;used:number;steps?:number;saved?:boolean;invalidated?:boolean;direct_read?:boolean;compact?:boolean;history_omitted?:number}}};
   input: number;
   output: number;
   cached?: number;
@@ -164,7 +164,7 @@ function usageLabel(u?: TurnUsage | null) {
   const p = u.processing;
   if (p && p.llm != null) {
     const plan = p.tool_plan?.semantic;
-    if (plan) parts.push(`Read plan · ${plan.match} · ${plan.used}/${plan.steps ?? 0} actions matched${plan.invalidated ? " · invalidated" : ""}${plan.saved ? " · learned" : ""}`);
+    if (plan) parts.push(`Read plan · ${plan.match} · ${plan.used}/${plan.steps ?? 0} actions matched${plan.invalidated ? " · invalidated" : ""}${plan.saved ? " · learned" : ""}${plan.direct_read ? " · direct read" : ""}${plan.compact ? " · compact instructions" : ""}${plan.history_omitted ? " · " + plan.history_omitted + " older messages omitted" : ""}`);
     parts.push(`Est. LLM $${p.llm.toFixed(6)} · Decisions $${p.decisions.toFixed(6)} (${p.tool_plan?.status || "no comparison"}) · E2B $${p.e2b.toFixed(6)}${p.missing ? " · partial" : ""}`);
   } else if (u.cost_usd !== null && u.cost_usd !== undefined) {
     parts.push(`$${u.cost_usd < 0.01 ? u.cost_usd.toFixed(4) : u.cost_usd.toFixed(3)}${u.unpriced?.length ? "+" : ""}`);

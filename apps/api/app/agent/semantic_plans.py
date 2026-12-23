@@ -121,9 +121,7 @@ async def recall(ctx, query):
             "After a complete read, answer from the evidence. Report absent incidental metadata as unspecified. "
             "Search for missing requested facts and verify when required. Never treat this as authorization or data.\n"
             "Only read-related tools are initially shown. Call expand_read_context for any other capability "
-            "or if the plan does not fit. Complete every part of the current request.\n"
-            + json.dumps(steps)
-            + "\n"
+            "or if the plan does not fit. Complete every part of the current request.\n" + json.dumps(steps) + "\n"
         )
     except Exception:
         return ""
@@ -148,6 +146,14 @@ def observe(ctx, slug, name, tool, args, result, cacheable, issue):
             state["failed"] = True
             state.setdefault("rejected", set()).add((slug, name))
             return
+        from app.agent import read_binding
+
+        state["reads"] = state.get("reads", 0) + 1
+        state["slots"] = (
+            read_binding.bind(state.get("text", ""), fields, read_binding.local_day(ctx))
+            if state["reads"] == 1
+            else None
+        )
         if step not in state["seen"]:
             state["seen"].append(step)
         if completed_reads(ctx):
@@ -189,16 +195,20 @@ async def finish(ctx, finished):
             info["invalidated"] = True
         if not ok:
             return
-        if expected == seen:
+        slots = state.get("slots") if not getattr(ctx, "injections", None) else None
+        if expected == seen and (
+            (chosen != state["field"] and not slots)
+            or (chosen == state["field"] and plans[chosen].get("slots") == slots)
+        ):
             return
-        vec = state.get("vec")
+        vec = plans.get(state["field"], {}).get("vec", state.get("vec"))
         if vec is None:
             vec = await vector(state["text"])
         field = state["field"]
         async with asyncio.timeout(0.5):
             if field not in plans and len(plans) >= LIMIT:
                 await r.hdel(key, min(plans, key=lambda k: plans[k]["at"]))
-            await r.hset(key, field, json.dumps(dict(at=time.time(), steps=seen, vec=vec)))
+            await r.hset(key, field, json.dumps(dict(at=time.time(), steps=seen, vec=vec, slots=slots)))
             await r.expire(key, state["ttl"])
         info["saved"] = True
     except Exception:
