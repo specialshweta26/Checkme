@@ -329,7 +329,7 @@ async def test_period_plan_rebinds_and_reconciles(store, monkeypatch):
         c.db = None
         return c
 
-    q = "Alpine demand trend last 2 weeks"
+    q = "alpine demand trend last 2 weeks"
     monkeypatch.setattr(client, "prefer_local", lambda: False)
     monkeypatch.setattr(read_binding, "local_day", lambda ctx: date(2026, 1, 12))
     calls = []
@@ -356,7 +356,12 @@ async def test_period_plan_rebinds_and_reconciles(store, monkeypatch):
     monkeypatch.setattr(deep, "call_user_tool", fetch)
     c = setup()
     await sp.recall(c, q)
-    await fetch(c, "data", "get_summary", dict(begin="2025-12-29", finish="2026-01-11", region="ALPINE"))
+    await fetch(
+        c,
+        "data",
+        "get_summary",
+        dict(begin="2025-12-29", finish="2026-01-11", region="Alpine", division=None, format=""),
+    )
     result = await periods.summary_tool(c).ainvoke(
         dict(
             result_id="r1",
@@ -365,7 +370,7 @@ async def test_period_plan_rebinds_and_reconciles(store, monkeypatch):
             interval="week",
             start_key="begin",
             end_key="finish",
-            metrics=["total"],
+            metrics=["$.total"],
             label="private",
         )
     )
@@ -377,14 +382,14 @@ async def test_period_plan_rebinds_and_reconciles(store, monkeypatch):
     monkeypatch.setattr(read_binding, "local_day", lambda ctx: date(2026, 1, 19))
     messages = await pm.run(c)
     assert len(messages) == 2 and messages[-1].name == "summarize_periods"
-    assert calls[3] == dict(region="ALPINE", begin="2026-01-05", finish="2026-01-18")
+    assert calls[3] == dict(region="Alpine", division=None, format="", begin="2026-01-05", finish="2026-01-18")
     assert len(calls) == 6 and c.routing["semantic"]["info"]["period_reused"]
     c = setup()
     await sp.recall(c, q)
     c.connectors["data"].credentials_enc = "rev2"
     assert not await pm.run(c)
     c = setup()
-    await sp.recall(c, q.replace("Alpine", "Pacific"))
+    await sp.recall(c, q.replace("alpine", "Pacific"))
     assert not await pm.run(c)
     assert len(calls) == 6
     assert not pm.window("last 4 weeks compared to last 5 days", date.today())

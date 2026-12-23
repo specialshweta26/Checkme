@@ -233,6 +233,8 @@ async def finish(ctx, finished):
             await r.hset(key, field, json.dumps(dict(at=time.time(), steps=seen, vec=vec, slots=slots, period=recipe)))
             await r.expire(key, state["ttl"])
         info["saved"] = True
+        if recipe and not info.get("period_reused"):
+            info["period_status"] = "calculation saved"
     except Exception:
         pass
     finally:

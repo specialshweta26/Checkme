@@ -27,7 +27,7 @@ def local_day(ctx):
 def convert(raw, kind, today=None):
     if kind == "day" and today and raw.lower() in {"today", "yesterday"}:
         return (today - timedelta(days=int(raw.lower() == "yesterday"))).isoformat()
-    if kind in ("literal", "upper", "lower"):
+    if kind in ("literal", "upper", "lower", "capitalize", "title"):
         if not re.fullmatch(r"[\w.-]{1,80}", raw):
             raise ValueError
         return raw if kind == "literal" else getattr(raw, kind)()
@@ -54,7 +54,8 @@ def bind(text, args, today=None):
             DATES + (("day", "today|yesterday"),)
             if date
             else [
-                (k, re.escape(str(value))) for k in (("int",) if type(value) == int else ("literal", "upper", "lower"))
+                (k, re.escape(str(value)))
+                for k in (("int",) if type(value) == int else ("literal", "upper", "lower", "capitalize", "title"))
             ]
         )
         matches = {}

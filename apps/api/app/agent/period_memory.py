@@ -28,8 +28,7 @@ def candidate(ctx, plan, out):
     dates = window(state["text"], today)
     if not dates or dates[:3] != (plan.start, plan.end, plan.interval) or len(out["series"]) != 1:
         return None
-    if plan.report_title and not (out.get("report") or {}).get("download_url"):
-        return None
+    state["info"]["period_status"] = "checking source"
     summary = isinstance(plan, periods.SummaryPlan)
     spec = plan if summary else plan.sources[0]
     record = next(r for r in ctx.results if r["result_id"] == spec.result_id)
@@ -43,6 +42,7 @@ def candidate(ctx, plan, out):
         or step not in state["seen"]
     ):
         return None
+    state["info"]["period_status"] = "date mapping"
     keys = []
     for bound in dates[:2]:
         found = [k for k, v in fields.items() if v == str(bound)]
@@ -50,15 +50,23 @@ def candidate(ctx, plan, out):
             return None
         keys.append(found[0])
         del fields[found[0]]
+    state["info"]["period_status"] = "filter mapping"
+    empty = {k: "null" if v is None else "blank" for k, v in fields.items() if v is None or v == ""}
+    fields = {k: v for k, v in fields.items() if k not in empty}
     slots = read_binding.bind(dates[3], fields, today) if fields else {}
     if slots is None:
         return None
+    state["info"]["period_status"] = "measure mapping"
     schema = spec.model_dump(include={"metrics", "path", "dimensions", "date_field"})
+    if summary:
+        schema["metrics"] = [m.removeprefix("$.") for m in schema["metrics"]]
     if any(
         not re.fullmatch(r"[\w.-]{1,180}", key) for v in schema.values() for key in (v if isinstance(v, list) else [v])
     ):
         return None
+    state["info"]["period_status"] = "validated"
     return dict(
+        empty=empty,
         step=step,
         keys=keys,
         slots=slots,
@@ -89,6 +97,7 @@ async def run(ctx):
     if not state or state.get("selected") != state["field"] or prefer_local():
         return []
     recipe = state["plans"][state["field"]].get("period")
+    state["info"]["period_status"] = "no verified calculation" if not recipe else "checking scope"
     if not recipe or recipe.get("style") != ctx.routing.get("period_style"):
         return []
     try:
@@ -106,10 +115,13 @@ async def run(ctx):
         args = {k: read_binding.convert(masked[a:b], kind, today) for k, (a, b, kind) in recipe["slots"].items()}
         if args and read_binding.bind(masked, args, today) != recipe["slots"]:
             return []
+        for k, kind in recipe.get("empty", {}).items():
+            args[k] = None if kind == "null" else ""
         start_key, end_key = recipe["keys"]
         args.update({start_key: str(first), end_key: str(last)})
         if sorted(args) != fields:
             return []
+        state["info"]["period_status"] = "source revalidation"
         before = len(ctx.results)
         rev = cp.revision(ctx.connectors[slug])
         token = periods.EXPECTED_READ.set((slug, name, rev))
@@ -127,6 +139,7 @@ async def run(ctx):
             or arg_repair.inner(record["tool_name"], record["args"])[1] != args
         ):
             return []
+        state["info"]["period_status"] = "reconciling"
         label = f"{name} ({first} – {last})"
         spec = dict(recipe["schema"], result_id=record["result_id"], label=label[:100])
         params = dict(
@@ -142,6 +155,7 @@ async def run(ctx):
         if not response.get("series") or coverage.unresolved(ctx):
             state["info"]["invalidated"] = True
             return []
+        state["info"].pop("period_status", None)
         state["info"]["period_reused"] = True
         call_id = "period_" + uuid.uuid4().hex[:12]
         return [
