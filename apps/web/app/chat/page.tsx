@@ -11,6 +11,7 @@ import { AppShell } from "../components/AppShell";
 import { chatAttachments, ComputerIcon, computerFromMeta, ScreenRail } from "../components/ComputerPanel";
 import { cardsFromMeta, ConnectCards } from "../components/ConnectCard";
 import { EmailThreadButton, mailRefsFromMeta } from "../components/EmailThread";
+import { Followups } from "../components/Followups";
 import { Markdown } from "../components/Markdown";
 import { dismissFocusCard, focusCardDismissed, FocusOnboarding } from "../components/FocusCard";
 import { AgentAvatar } from "../components/AgentAvatar";
@@ -1191,10 +1192,8 @@ export default function ChatPage() {
                     </div>
                   ) : null}
                   {i===messages.length-1 && m.role==="assistant" && !busyHere && !pending.length && !m.meta?.question && !m.meta?.failed && !m.meta?.stopped && !m.meta?.in_progress && !text && (
-                    <div className="chips" aria-label="Follow-up drafts">
-                      {["Show me the sources", "Explain that in more detail", "Suggest a next step"].map(label=>
-                        <button type="button" className="chip" key={label} onClick={()=>{setText(label);box.current?.focus()}}>{label}</button>)}
-                    </div>)}
+                    <Followups key={m.meta?.request_id || i} answer={m.content} data={m.meta?.followups}
+                      draft={value=>{setText(value);box.current?.focus()}} />)}
                   <EmailThreadButton refs={mailRefsFromMeta(m.meta)} />
                   {sessionId && m.meta?.request_id && !m.meta?.in_progress && !(i === messages.length - 1 && busyHere) ? (
                     <ReplyFeedback

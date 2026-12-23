@@ -5521,6 +5521,7 @@ async def run_deep_agent(
                 images,
                 recent_files,
                 untrusted_input,
+                chat_ui=client_kind is not None,
             )
     finally:
         if integrity_task is not None and not integrity_task.done():
@@ -5658,6 +5659,7 @@ async def _run_deep_agent(
     images: list[str] | None = None,
     recent_files: list[str] | None = None,
     untrusted_input: bool = False,
+    chat_ui: bool = False,
 ) -> dict[str, Any]:
     from app.connectors.platform import ensure_platform_connectors
 
@@ -5951,7 +5953,11 @@ async def _run_deep_agent(
             "\nThe user selected Detailed replies. For explanations and advice, give a structured walkthrough "
             "with reasoning, a worked example and common pitfalls. Respect explicit requests for a different format."
         )
-    from app.agent import multiplan
+    from app.agent import followups, multiplan
+
+    suggest = chat_ui and interactive and not confirmations and not untrusted_input
+    if suggest:
+        prompt += followups.RULE
     if not matched_skills and not ctx.task_state and not images and not recent_files and not confirmations:
         ctx.turn_context += await multiplan.prepare(ctx)
     from app.goals import tools as goal_tools
@@ -6078,11 +6084,23 @@ async def _run_deep_agent(
             log.exception("deep agent failed")
             text = f"I could not finish that request: {str(exc)[:240]}"
             break
+    suggestions = {}
+
+    def unpack(answer):
+        nonlocal suggestions
+        if suggest:
+            answer, suggestions = followups.split(answer)
+        return answer
+
+    if finished:
+        text = unpack(text)
     _c = _time.monotonic()
     if finished and get_settings().agent_finish_check and finish_check.only_promised(ctx, text):
         text = await _do_what_was_promised(ctx, graph, text, result, progress, callbacks, limit, thread)
+        text = unpack(text)
     if finished and get_settings().agent_finish_check and finish_check.should_check(ctx, text, multi_step=_multi_step(ctx, plan)):
         text = await _finish_what_is_left(ctx, graph, query, text, result, progress, callbacks, limit, thread)
+        text = unpack(text)
     timer.mark("finish_check", _c)
     _c = _time.monotonic()
     if finished and getattr(get_settings(), "fact_check", True) and ctx.results:
@@ -6098,6 +6116,8 @@ async def _run_deep_agent(
     if finished and not ctx.pending and not ctx.question and coverage.unresolved(ctx):
         text=coverage.warning(coverage.unresolved(ctx))
         ctx.incomplete={"root_cause":text,"tried":[],"next_step":"Verify the full period and scope with an authorized summary or complete dataset."}
+    if (ctx.fact_report or {}).get("rewritten") or (ctx.fact_report or {}).get("unverified"):
+        suggestions = {}
     timer.mark("fact_check", _c)
     timer.mark("agent", _t)
     timer.log()
@@ -6130,6 +6150,9 @@ async def _run_deep_agent(
         }
     return {
         "text": text or "Done.",
+        **({"followups": suggestions} if suggestions and not (
+            ctx.pending or ctx.question or ctx.incomplete or cards or ctx.jobs_started
+        ) else {}),
         "pending_confirms": ctx.pending,
         "attachments": ctx.attachments,
         "used_tools": ctx.used_tools,

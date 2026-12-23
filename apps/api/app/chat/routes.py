@@ -583,6 +583,7 @@ async def chat(
             }
             meta = {
                 "request_id": request_id,
+                **({"followups": result["followups"]} if result.get("followups") else {}),
                 "route": result.get("route"),
                 "used_tools": result.get("used_tools"),
                 "skills_used": result.get("skills_used") or [],

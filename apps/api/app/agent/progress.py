@@ -466,7 +466,9 @@ class ProgressReporter:
         shows it in the working bubble). Teammate runs do not stream into the lead's bubble."""
         if self._parent is not None:
             return
-        self.draft_text = text or ""
+        from app.agent.followups import visible_draft
+
+        self.draft_text = visible_draft(text or "")
         if not self.enabled or self.draft_text == self._draft_sent:
             return
         now = time.monotonic()
