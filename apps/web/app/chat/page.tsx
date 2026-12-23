@@ -1189,6 +1189,9 @@ export default function ChatPage() {
                   {usageLabel(m.meta?.usage) ? (
                     <div className="turn-usage" title={usageTitle(m.meta?.usage)}>
                       {usageLabel(m.meta?.usage)}
+                      {m.meta?.performance && <span title="Connector time sums completed calls, which may overlap.">
+                        {" · "}{(m.meta.performance.elapsed/1000).toFixed(1)}s elapsed · {m.meta.performance.model_calls} model calls · {m.meta.performance.calls} connector calls ({(m.meta.performance.connector/1000).toFixed(1)}s total, {m.meta.performance.cached} cached)
+                      </span>}
                     </div>
                   ) : null}
                   {i===messages.length-1 && m.role==="assistant" && !busyHere && !pending.length && !m.meta?.question && !m.meta?.failed && !m.meta?.stopped && !m.meta?.in_progress && !text && (

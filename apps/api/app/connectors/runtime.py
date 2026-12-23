@@ -90,7 +90,17 @@ class RuntimeConnector:
         if not self.row.server_url:
             raise ToolError("MCP connector has no server URL")
         try:
-            return await call_mcp_tool(self.row.server_url, creds, name, args)
+            from app.connectors import mcp_policy
+
+            from app.connectors.mcp_client import MANAGED
+
+            token = MANAGED.set(True)
+            try:
+                return await mcp_policy.run(
+                    self.row, name, args, lambda: call_mcp_tool(self.row.server_url, creds, name, args)
+                )
+            finally:
+                MANAGED.reset(token)
         except ReauthRequired as exc:
             raise ToolError(str(exc)) from exc
 

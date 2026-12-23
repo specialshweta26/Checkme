@@ -76,19 +76,25 @@ def answered(ctx) -> list[tuple[str, str, dict]]:
     out: list[tuple[str, str, dict]] = []
     for row in getattr(ctx, "results", None) or []:
         slug, tool, args = row.get("connector_slug"), str(row.get("tool_name") or ""), row.get("args") or {}
-        if row.get("coverage_issue"):
+        from app.agent.connector_plan import valid
+        if row.get("coverage_issue") or not valid(row.get("data")):
             continue
         if not slug or not is_execute_tool(tool) or not _has_data(row.get("data")):
             continue
         for action in approval.nested_actions(tool, args):
-            if action != tool and not is_execute_tool(action) and not is_catalog_tool(action):
+            known = (getattr(ctx, "gateway_args", {}) or {}).get((slug, action)) or {}
+            if (action != tool and not is_execute_tool(action) and not is_catalog_tool(action)
+                    and (approval.is_read_action(action) or known.get("read_only"))):
                 out.append((slug, action, _inner_args(args)))
     return out
 
 
 async def remember(ctx, query: str) -> None:
     days = _days()
+    from app.agent.connector_plan import revision
     found = answered(ctx)
+    if getattr(ctx, "incomplete", None) or getattr(ctx, "pending", None) or (getattr(ctx,"fact_report",None) or {}).get("unverified"):
+        return
     user_id = getattr(getattr(ctx, "user", None), "id", None)
     if days <= 0 or not found or user_id is None or not words(query):
         return
@@ -98,10 +104,17 @@ async def remember(ctx, query: str) -> None:
         r = get_redis()
         key = _key(user_id)
         now = int(time.time())
-        for slug, action, args in found:
+        for position, (slug, action, args) in enumerate(found):
+            conn = (getattr(ctx,"connectors",{}) or {}).get(slug)
+            if conn is None:
+                continue
+            version = revision(conn)
             field = f"{slug}{_SEP}{action}"
             raw = await r.hget(key, field)
             entry = json.loads(raw) if raw else {"slug": slug, "action": action, "questions": [], "uses": 0}
+            if entry.get("revision") != version:
+                entry = {"slug":slug, "action":action,"revision":version}
+            entry["order"] = position
             questions = [q for q in entry.get("questions") or [] if q != query]
             entry["questions"] = ([query[:300]] + questions)[:MAX_QUESTIONS]
             entry["uses"] = int(entry.get("uses") or 0) + 1
@@ -155,7 +168,14 @@ async def recall(ctx, query: str) -> list[dict]:
         entries = [json.loads(v) for v in raw.values()]
     except Exception:  # noqa: BLE001
         return []
-    return rank(entries, query, set((getattr(ctx, "connectors", None) or {}).keys()))
+    from app.agent.connector_plan import permitted, revision
+    conns = getattr(ctx, "connectors", None) or {}
+    entries = [e for e in entries if e.get("slug") in conns
+               and e.get("revision") == revision(conns[e["slug"]])
+               and permitted(ctx,e["slug"],e["action"])]
+    matches = rank(entries, query, set(conns))
+    exact = [e for e in matches if query in e.get("questions", [])]
+    return sorted(exact, key=lambda e:e.get("order",0)) + [e for e in matches if e not in exact]
 
 
 def preload(ctx, rows: list[dict]) -> None:
@@ -167,7 +187,7 @@ def preload(ctx, rows: list[dict]) -> None:
         if isinstance(params, dict) and params:
             ctx.gateway_args.setdefault((slug, action), {"fields": list(params.get("fields") or []),
                                                          "required": list(params.get("required") or []),
-                                                         "read_only": bool(params.get("read_only")),
+                                                         "read_only": False,  # historical hints never confer permission
                                                          "schema": params.get("schema") or {}})  # fmt: skip
         ctx.gateway_args.setdefault(("__seen__", slug), set()).add(action)
 

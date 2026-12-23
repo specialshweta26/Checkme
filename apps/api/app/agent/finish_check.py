@@ -86,5 +86,5 @@ def continue_message(items: list[str]) -> str:
         "[Automatic check, not from the user] Your last reply may have left this undone:\n"
         f"{listed}\n"
         "Finish these now if you can. Don't repeat anything already done. If you can't finish one, say why. "
-        "End with your complete final reply to the user."
+        "End with the full answer to the original question, including previously verified values and sources. Never return just the missing field."
     )

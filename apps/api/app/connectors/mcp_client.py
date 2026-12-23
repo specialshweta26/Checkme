@@ -21,6 +21,7 @@ log = logging.getLogger(__name__)
 CONNECT_TIMEOUT_S = 30.0
 MAX_TEXT = 60000
 
+MANAGED = ContextVar("mcp_managed", default=False)
 ProgressFn = Callable[[float, "float | None", "str | None"], Awaitable[None]]
 # Set by the agent while it waits on a tool, so progress the server reports reaches the chat.
 PROGRESS: "ContextVar[ProgressFn | None]" = ContextVar("mcp_progress", default=None)
@@ -129,7 +130,10 @@ class SessionPool:
                 self._held[key] = held
                 self.opened += 1
         try:
-            return await held.ready, reused
+            return await asyncio.shield(held.ready), reused
+        except asyncio.CancelledError:
+            # A cancelled waiter must not invalidate initialization for sibling calls.
+            raise
         except BaseException:
             await self.drop(server_url, creds, held)
             raise
@@ -142,6 +146,11 @@ class SessionPool:
                 return
             del self._held[key]
         await current.close()
+
+    async def discard_session(self, server_url, creds, session):
+        held = self._held.get(self.key(server_url, creds))
+        if held and held.ready.done() and not held.ready.cancelled() and held.ready.result() is session:
+            await self.drop(server_url, creds, held)
 
     async def aclose(self) -> None:
         self.closed = True
@@ -188,15 +197,24 @@ def _transport_failure(exc: BaseException) -> bool:
 async def _call_pooled(pool: SessionPool, server_url: str, creds: dict, name: str, args: dict, limit: float, on_progress):
     """Call through the turn's session. A reused session that has gone stale (the server closed it) is reopened once;
     a call on a fresh session is never repeated, so a tool that changes things can't run twice."""
-    session, reused = await pool.get(server_url, creds, limit)
+    from app.connectors.mcp_policy import CURRENT
+
+    policy = CURRENT.get()
+    session, reused = await pool.get(server_url, creds, tool_timeout_s())
     try:
         return await session.call_tool(name, args or {}, read_timeout_seconds=limit, progress_callback=on_progress)
     except Exception as exc:  # noqa: BLE001
-        await pool.drop(server_url, creds)
-        if not reused or not _transport_failure(exc):
+        closed = "connection closed" in str(root_error(exc)).lower()
+        if not closed and not _transport_failure(exc):
             raise
-        log.info("pooled MCP session for %s failed; reconnecting once", server_url)
-    session, _ = await pool.get(server_url, creds, limit)
+        await pool.discard_session(server_url, creds, session)
+        # Never replay an ambiguous write. Direct clients may only retry known read verbs.
+        if policy is None and not (reused and not MANAGED.get() and name.startswith(("get_", "list_", "search_"))):
+            raise
+        if policy:
+            policy.retries += 1
+        log.info("Reconnecting MCP read once")
+    session, _ = await pool.get(server_url, creds, tool_timeout_s())
     return await session.call_tool(name, args or {}, read_timeout_seconds=limit, progress_callback=on_progress)
 
 
@@ -273,7 +291,10 @@ def result_payload(result: Any) -> Any:
 async def call_mcp_tool(server_url: str, creds: dict, name: str, args: dict[str, Any], on_progress: ProgressFn | None = None) -> Any:
     """Call one MCP tool and wait as long as it takes, up to MCP_TOOL_TIMEOUT_S. Progress the server reports is passed
     to ``on_progress`` (asking for it also keeps long calls alive on servers that send it)."""
-    limit = tool_timeout_s()
+    from app.connectors.mcp_policy import CURRENT
+
+    policy = CURRENT.get()
+    limit = (policy.limit if policy else 0) or tool_timeout_s()
     on_progress = on_progress or PROGRESS.get()
     pool = _open_pool()
     try:

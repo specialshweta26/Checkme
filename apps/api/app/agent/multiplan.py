@@ -221,15 +221,28 @@ async def once(ctx, key, invoke):
 
     epoch = ctx.routing.get("epoch", 0)
     reads = ctx.routing.setdefault("reads", {})
-    lock = ctx.routing.setdefault("locks", {}).setdefault((epoch, key), asyncio.Lock())
-    async with lock:
-        if (epoch, key) in reads and epoch == ctx.routing.get("epoch", 0):
-            trace(ctx)["reused"] += 1
-            return reads[epoch, key]
+    identity = (epoch, key)
+    pending = ctx.routing.setdefault("inflight_reads", {})
+    if identity in reads:
+        trace(ctx)["reused"] += 1
+        return reads[identity]
+    if identity in pending:
+        trace(ctx)["reused"] += 1
+        return await asyncio.shield(pending[identity])
+    # The leader owns the operation. Cancelling one follower cannot cancel its siblings.
+    future = pending[identity] = asyncio.get_running_loop().create_future()
+    try:
         result = await invoke()
         if valid(result) and len(reads) < 32 and epoch == ctx.routing.get("epoch", 0):
-            reads[epoch, key] = result
+            reads[identity] = result
+        future.set_result(result)
         return result
+    except BaseException as exc:
+        future.set_exception(exc)
+        future.exception()
+        raise
+    finally:
+        pending.pop(identity, None)
 
 
 def analytics(ctx, value, rid):

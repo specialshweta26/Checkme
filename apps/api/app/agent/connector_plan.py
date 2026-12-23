@@ -206,6 +206,13 @@ async def shortlist(ctx, query, rows, *, broad=False, readonly=False, offset=0):
         goal=q
     tokens = terms(q)
     scores = {k: score(v, q, tokens) + coverage.rank(goal,k[1],v.get("description")) for k,v in pool.items()}
+    from app.connectors.mcp_policy import aggregate_options
+    controls = {k: aggregate_options(row.get("parameters") or
+                ((getattr(ctx,"gateway_args",{}).get(k) or {}).get("schema"))) for k,row in pool.items()}
+    if re.search(r"\b(total|aggregate|average|summary|breakdown|trend|compare|count|grouped)\b",goal,re.I):
+        for k, available in controls.items():
+            if available and scores[k] > 0 and safe(pool[k]):
+                scores[k] += 2
     order = sorted(pool, key=scores.get, reverse=True)
     uid = getattr(ctx.user, "id", None)
     agent = getattr(ctx.agent, "id", None)
@@ -234,6 +241,8 @@ async def shortlist(ctx, query, rows, *, broad=False, readonly=False, offset=0):
             if i >= 2:
                 item.pop("parameters", None)
             item["description"] = str(item.get("description", ""))[:220]
+        if controls[k]:
+            item["source_aggregation"] = controls[k]
         output.append(item)
     next_index = offset + len(selected) if broad else len(selected)
     if selected and len(order) > next_index:
@@ -556,7 +565,7 @@ def revision(conn):
     return digest(
         [
             getattr(conn, field, None)
-            for field in ("id", "provider", "account_id", "server_key", "last_synced_at", "health", "enabled")
+            for field in ("id", "provider", "account_id", "server_key", "server_url", "credentials_enc", "auth_type", "last_synced_at", "health", "enabled")
         ]
     )
 

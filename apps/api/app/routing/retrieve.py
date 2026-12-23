@@ -255,7 +255,7 @@ def search_call_args(schema: dict | None, query: str) -> dict:
 
 def resolve_call_args(schema: dict | None, tool_name: str) -> dict:
     props = (schema or {}).get("properties") or {}
-    for key in ("name", "tool_name", "public_name", "tool"):
+    for key in ("name", "tool_name", "public_name", "tool", "query", "q"):
         if key in props:
             return {key: tool_name}
     return {"name": tool_name}

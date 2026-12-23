@@ -612,7 +612,20 @@ async def _catalog_search(ctx: RunContext, conn, search_name: str, args: dict) -
     """A gateway's catalog search, at most once per turn for the same arguments, and from the read cache across turns
     (app/agent/read_cache.py). search_tools, get_tool_schema and the checks before call_tool all search the catalog,
     often for the same words: each repeat was another 3-7 s round trip to the gateway."""
-    key = ("__search__", conn.slug, json.dumps([search_name, args], sort_keys=True, default=str))
+    from app.agent.connector_plan import revision
+
+    key = ("__search__", conn.slug, revision(conn), json.dumps([search_name, args], sort_keys=True, default=str))
+    async with ctx.routing.setdefault("catalog_locks", {}).setdefault(key, asyncio.Lock()):
+        return await _catalog_locked(ctx, conn, search_name, args, key)
+
+
+async def _catalog_locked(ctx, conn, search_name, args, key):
+    from app.connectors import mcp_policy
+    surface = ctx.gateway_surface.get(conn.slug, {})
+    schema = surface.get("resolve_schema" if search_name == surface.get("resolve") else "search_schema")
+    missing = mcp_policy.validate_required(schema, args)
+    if missing:
+        return {"error": "Catalog requires additional arguments", "required": missing, "not_run": True}
     if key in ctx.gateway_args:
         return ctx.gateway_args[key]
     from app.agent import read_cache
@@ -623,9 +636,14 @@ async def _catalog_search(ctx: RunContext, conn, search_name: str, args: dict) -
     identity = {"revision":revision(conn),"args":args}
     raw = await read_cache.get(ctx.user.id, conn.slug, search_name, identity, ttl=ttl) if shared else None
     if raw is None:
-        raw = await _silent_call(ctx, conn, search_name, args)
+        with mcp_policy.reading(search_name, "catalog"):
+            raw = await _silent_call(ctx, conn, search_name, args)
+        if raw is None or isinstance(raw,dict) and (raw.get("error") or raw.get("isError") or raw.get("ok") is False):
+            return raw
         if shared:
             await read_cache.put(ctx.user.id, conn.slug, search_name, identity, raw, ttl=ttl)
+    elif _is_user_mcp(conn):
+        await mcp_policy.count(conn, catalog_hits=1)
     ctx.gateway_args[key] = raw
     return raw
 
@@ -1832,7 +1850,8 @@ def check_schema_args(schema: Any, tool_name: str, args: dict) -> tuple[dict, di
             value = _slugify(value)
         fixed[name] = value
     unknown = [k for k in fixed if k not in props]
-    required = [r for r in (schema.get("required") or []) if r not in fixed]
+    from app.connectors.mcp_policy import validate_required
+    required = validate_required(schema, fixed)
     if (not unknown or schema.get("additionalProperties") is True) and not required:
         return fixed, None
     params = {name: {k: spec[k] for k in ("type", "description", "enum", "format") if isinstance(spec, dict) and k in spec}
@@ -2092,9 +2111,15 @@ async def _read_all_pages(ctx: RunContext, conn, tool_name: str, args: dict, res
     inner_key = next((k for k in _EXECUTE_ARG_KEYS if isinstance(args.get(k), dict)), None) if is_execute_tool(tool_name) else None
     base = dict(args.get(inner_key) or {}) if inner_key else dict(args)
 
+    page_count = 1
     async def call(page_args: dict) -> Any:
+        nonlocal page_count
         sent = {**args, inner_key: page_args} if inner_key else page_args
-        return await invoke_named(ctx.db, ctx.user, conn, tool_name, sent, ctx.attachments)
+        page = await invoke_named(ctx.db, ctx.user, conn, tool_name, sent, ctx.attachments)
+        page_count += 1
+        if ctx.progress is not None and (page_count <= 4 or page_count % 5 == 0):
+            await ctx.progress.emit(f"{conn.slug} · {_action_of(tool_name,args)} · received {page_count} pages", kind="tool", tool=tool_name)
+        return page
 
     if ctx.progress is not None:
         total = next((result.get(k) for k in ("totalRows", "total_rows", "total") if isinstance(result.get(k), int)), None)
@@ -2165,7 +2190,8 @@ def check_gateway_args(known: dict | None, tool_name: str, args: dict) -> dict |
         return None
     fields = list(known["fields"])
     unknown = [k for k in (args or {}) if k not in fields]
-    missing = [r for r in known.get("required") or [] if r not in (args or {})]
+    missing = [r for r in known.get("required") or [] if r not in (args or {}) or args[r] is None
+               or (isinstance(args[r],str) and not args[r].strip())]
     if not unknown and not missing:
         return None
     parts = [f"{tool_name} takes {', '.join(fields)}"]
@@ -2198,14 +2224,26 @@ async def get_user_tool_schema(ctx: RunContext, connector_slug: str, tool_name: 
         surface = await _load_gateway_surface(ctx, conn)
         execute = surface.get("execute")
         if execute and tool_name != execute and not is_catalog_tool(tool_name):
+            described = ctx.gateway_args.get((connector_slug, tool_name)) or {}
+            cached_schema = described.get("schema") or {}
+            if cached_schema.get("properties") and getattr(conn, "provider", None) != "composio":
+                return {"connector_slug": connector_slug, "tool_name": tool_name, "execute_via": execute,
+                        "description": ctx.gateway_args.get(("__desc__", connector_slug, tool_name), ""),
+                        "parameters": cached_schema, "read_only": bool(described.get("read_only"))}
             resolve = surface.get("resolve")
             if resolve:
                 try:
                     raw = await _catalog_search(  # once per turn, and cached: describing an action changes nothing
                         ctx, conn, resolve, resolve_call_args(surface.get("resolve_schema"), tool_name)
                     )
-                    shaped = _schema_from_resolve(connector_slug, tool_name, raw)
+                    shaped = _schema_from_resolve(connector_slug, tool_name, raw) if isinstance(raw,dict) and not raw.get("error") else None
                     if shaped:
+                        params = shaped.get("parameters") or {}
+                        if shaped["tool_name"] == tool_name and params.get("properties"):
+                            ctx.gateway_args[(connector_slug, tool_name)] = {
+                                "fields": list(params["properties"]), "schema": params,
+                                "required": params.get("required", []), "read_only": bool(described.get("read_only")),
+                            }
                         shaped["execute_via"] = execute
                         return shaped
                 except Exception:  # noqa: BLE001
@@ -2478,6 +2516,9 @@ async def waiting_on(ctx: RunContext, conn, tool_name: str):
             share = f" ({int(progress / total * 100)}%)" if total else ""
             await ctx.progress.emit(f"{name}: {message or 'working'}{share}", kind="tool", tool=tool_name)
 
+    from app.connectors.mcp_policy import CURRENT
+    read = CURRENT.get()
+
     async def still_waiting() -> None:
         started = asyncio.get_running_loop().time()
         await asyncio.sleep(SLOW_TOOL_FIRST_S)
@@ -2485,7 +2526,10 @@ async def waiting_on(ctx: RunContext, conn, tool_name: str):
             run_cancel.touch()
             waited = int(asyncio.get_running_loop().time() - started)
             if ctx.progress is not None:
-                await ctx.progress.emit(f"Still waiting for {name} ({waited}s): its data can take a few minutes to load", kind="tool", tool=tool_name)
+                detail = f"{read.action} · {read.phase}" if read else tool_name
+                if read and read.retries:
+                    detail += " · reconnected"
+                await ctx.progress.emit(f"Still waiting for {name} ({waited}s) · {detail}", kind="tool", tool=tool_name)
             await asyncio.sleep(SLOW_TOOL_EVERY_S)
 
     token = mcp_client.PROGRESS.set(on_progress)
@@ -2638,6 +2682,15 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
         if wrong:
             return wrong
     args = _rewrite_catalog_search_args(tool_name, args, ctx.query, conn)
+    from app.connectors import mcp_policy
+    from app.routing.retrieve import is_catalog_tool as is_catalog_tool_name
+    if _is_user_mcp(conn) and hit is not None and (is_catalog_tool_name(tool_name) or _execute_tool(tool_name)):
+        schema = getattr(hit, "schema", None) or {}
+        if "query" in (schema.get("required") or []) and not str(args.get("query") or "").strip() and ctx.query:
+            args = {**args, "query": ctx.query}
+        missing = mcp_policy.validate_required(schema, args)
+        if missing:
+            return {"error": "Missing required MCP arguments", "required": missing, "not_run": True}
     from app.routing.retrieve import is_catalog_tool as _is_catalog, is_execute_tool as _is_execute
 
     if hit is not None and _is_user_mcp(conn) and not _is_catalog(tool_name) and not _is_execute(tool_name):
@@ -2737,6 +2790,9 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
         from app.agent import multiplan
         action = _action_of(tool_name,args)
         share = cacheable and _is_user_mcp(conn) and multiplan.read_name(action) and not _full_table(ctx)
+        if cacheable and _is_user_mcp(conn) and not _full_table(ctx):
+            known_read = (ctx.gateway_args.get((connector_slug,action)) or {}).get("read_only")
+            share = share or bool(known_read or getattr(hit, "read_only", False))
         async def fetch_read():
             if ctx.call_impl is not None:
                 return await ctx.call_impl(connector_slug,tool_name,args)
@@ -2749,7 +2805,9 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
             key = connector_plan.digest([connector_slug,tool_name,identity])
             return await multiplan.once(ctx,key,fetch_read)
         cached = await read_cache.get(ctx.user.id, connector_slug, tool_name, identity) if cacheable else None
-        if not cacheable:
+        if cached is not None and _is_user_mcp(conn) and ctx.call_impl is None:
+            await mcp_policy.count(conn, data_hits=1)
+        if not cacheable and not is_catalog_tool(tool_name):
             ctx.routing["epoch"]=ctx.routing.get("epoch",0)+1
             await read_cache.wrote(ctx.user.id, connector_slug)
         from app.agent import source_limit
@@ -2766,7 +2824,12 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
         elif ctx.call_impl is not None:
             result = await fetch_once()
         else:
-            async with waiting_on(ctx, conn, tool_name):
+            catalog_read = is_catalog_tool(tool_name)
+            eligible = _is_user_mcp(conn) and (catalog_read or cacheable)
+            policy = mcp_policy.reading(action, "catalog" if catalog_read else "data") if eligible else contextlib.nullcontext()
+            async with contextlib.AsyncExitStack() as stack:
+                stack.enter_context(policy)
+                await stack.enter_async_context(waiting_on(ctx, conn, tool_name))
                 _t0 = _time.monotonic()
                 reused = _sampled_first_page(ctx, connector_slug, tool_name, args) if _is_user_mcp(conn) else None
                 result = reused if reused is not None else await fetch_once()
@@ -4520,7 +4583,12 @@ def system_prompt(
         + workspace_bit
         + mail_quick_ref(connectors)
         + "Only use the connectors listed in the Checkme context for this turn. Other users have different connectors.\n"
-        "Discover first when the user wants a connected app (mail, calendar, a marketplace app): list_connectors, then search_tools with the user's request in their own words (names, metrics, dates kept). "
+        "When a previously successful read plan matches, reuse its tool sequence with current arguments and permissions. "
+        "Prefer source_aggregation controls for totals and grouped comparisons whenever the schema supports the requested scope. "
+        "Never fetch the full table when a complete filtered summary is available. Send independent reads in parallel. "
+        "When a unit is absent, check authoritative metadata once and explicitly mark it unavailable if needed. "
+        "Keep all verified values in your final reply even if one field remains unavailable. "
+        "Without a matching plan, discover first when the user wants a connected app (mail, calendar, a marketplace app): list_connectors, then search_tools with the user's request in their own words (names, metrics, dates kept). "
         "A file, folder, or this-computer request is not a connector or skill lookup. Use search_files, list_files, list_dir, read_file, or write_file. Every agent has them. "
         "Keep the names, metrics and dates in the search query too. "
         "For a question about the user's data (sales, products, channels, stock...): 1) find the tool: search with the user's "

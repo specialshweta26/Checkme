@@ -29,6 +29,7 @@ export function CostPanel({days}:{days:number}){
  const baseline=sum(r=>r.baseline), net=baseline-sum(r=>r.compared),matched=sum(r=>r.matched);
  const spend=sum(total);
  const catalog=data?.connectors?.catalog||{};
+ const mcpRows=Object.entries(data?.connectors||{}).filter(([key])=>key.startsWith("mcp:"));
  const ratio=(n:number,d:number)=>d?((n||0)/d*100).toFixed(1)+"%":"—";
  return <section aria-label="Cost savings" className={styles.panel}>
    <div className={styles.head}><div><h2>Cost savings</h2><small>Account-wide · {days} days through today UTC · USD</small></div>
@@ -56,7 +57,19 @@ export function CostPanel({days}:{days:number}){
    <p>Catalog-only predictions agreed with local ranking on {catalog.catalog_agreed||0} of {catalog.catalog_compared||0} comparisons.</p>
    <p>Agreement compares the prediction with a successful tool selection. It does not measure answer correctness. Comparison costs may already appear in execution totals. * Some usage was unavailable.</p>
    <div className={styles.scroll}><table><thead><tr><th>Provider</th><th>Completed calls</th><th>Invalid results</th><th>Read retries</th></tr></thead>
-   <tbody>{Object.entries(data.connectors).filter(([name])=>name!=="catalog").map(([name,r])=><tr key={name}><th>{name}</th><td>{r.calls||0}</td><td>{r.invalid||0}</td><td>{r.retries||0}</td></tr>)}</tbody></table></div></>}
+   <tbody>{Object.entries(data.connectors).filter(([name])=>name!=="catalog"&&!name.startsWith("mcp:")).map(([name,r])=><tr key={name}><th>{name}</th><td>{r.calls||0}</td><td>{r.invalid||0}</td><td>{r.retries||0}</td></tr>)}</tbody></table></div></>}
+   {mcpRows.length>0&&<>
+     <h3>MCP performance</h3>
+     <p>Elapsed time includes queueing and recovery. Slow calls took at least 20 seconds. Cache hits are excluded from calls. Failed calls include circuit breaker rejections.</p>
+     <div className={styles.scroll}><table><thead><tr>
+       <th>Connector</th><th>Calls</th><th>Mean</th><th>Mean wait in queue</th><th>Slow</th><th>Failures</th><th>Timeouts</th><th>Reconnects</th><th>Blocked</th><th>Discovery</th><th>Catalog hits</th><th>Data hits</th>
+     </tr></thead><tbody>{mcpRows.map(([name,r])=><tr key={name}>
+       <th>{name.slice(4)}</th><td>{r.requests||0}</td><td>{r.requests?((r.elapsed_ms||0)/r.requests/1000).toFixed(2)+" s":"—"}</td>
+       <td>{r.requests?Math.round((r.queue_ms||0)/r.requests)+" ms":"—"}</td>
+       <td>{r.slow||0}</td><td>{r.errors||0}</td><td>{r.timeouts||0}</td><td>{r.reconnects||0}</td><td>{r.blocked||0}</td>
+       <td>{r.discovery||0}</td><td>{r.catalog_hits||0}</td><td>{r.data_hits||0}</td>
+     </tr>)}</tbody></table></div>
+   </>}
    {Object.keys(data.connector_spend||{}).length>0&&<>
     <h3>Spend on runs using connectors</h3>
     <div className={styles.scroll}><table><thead><tr><th>Provider</th><th>Runs</th><th>LLM</th><th>Decisions</th><th>E2B</th><th>Total</th></tr></thead>
