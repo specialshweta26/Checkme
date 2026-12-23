@@ -2953,7 +2953,16 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
                 }
             )
         from app.agent import semantic_plans
-        semantic_plans.observe(ctx, connector_slug, action if action != tool_name else orig_tool, tool_name, args, result, cacheable, issue)
+        matched_reads = semantic_plans.observe(ctx, connector_slug, action if action != tool_name else orig_tool, tool_name, args, result, cacheable, issue)
+        if matched_reads and isinstance(payload, dict) and not on_computer and not any(
+            payload.get(k) for k in ("partial", "too_large", "truncated", "error", "blocked", "read_plan_note")
+        ):
+            payload = {**payload, "read_plan_note": (
+                "Planned tools returned successfully. Check the requested scope, filters and facts. "
+                "Answer now if covered. For incidental metadata absent from the source, report it as unspecified "
+                "without speculative searches. Continue for missing primary facts, other requested sources, "
+                "incomplete results, conflicting evidence or an explicit verification request."
+            )}
         await connector_plan.completed(ctx, connector_slug, action if action!=tool_name else orig_tool, {"partial":True} if issue else result)
         return payload
     except (ConnectorAuthError, ReauthRequired) as exc:
@@ -3618,8 +3627,12 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         return dumps_full(await list_user_connectors(ctx))
 
     async def search_tools_fn(query: str, connector_slug: str | None = None, broad: bool = False, offset: int=0) -> str:
-        """Search this user's tool catalog by capability (what the tool must return). First call without connector_slug so mail, MCP, and marketplace catalogs all expand. Pass the user's request in their own words, keeping names, metrics and dates: gateway catalogs match the right action on the whole request. Combine as many relevant tools and sources as needed, including multiple actions per connector. Use get_tool_schema for missing parameters. For uncovered parts search each capability separately or use broad=true and follow expand_with for more pages."""
+        """Search this user's tool catalog by capability (what the tool must return). Use applicable read plans directly before searching. For uncovered capabilities first search without connector_slug so mail, MCP, and marketplace catalogs all expand. Pass the user's request in their own words, keeping names, metrics and dates: gateway catalogs match the right action on the whole request. Combine as many relevant tools and sources as needed, including multiple actions per connector. Use get_tool_schema for missing parameters. For uncovered parts search each capability separately or use broad=true and follow expand_with for more pages."""
         from app.agent.connector_plan import shortlist
+        from app.agent.semantic_plans import discovery_hint
+        hint = await discovery_hint(ctx, query, connector_slug, broad, offset)
+        if hint:
+            return dumps_full(hint)
         rows = await search_user_tools(ctx, query, connector_slug,broad=broad)
         return dumps_full(await shortlist(ctx, query, rows, broad=broad,offset=offset))
 

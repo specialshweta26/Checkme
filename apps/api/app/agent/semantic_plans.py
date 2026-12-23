@@ -110,13 +110,16 @@ async def recall(ctx, query):
         if not selected:
             return ""
         state["selected"] = selected
+        state["epoch"] = ctx.routing.get("epoch", 0)
         steps = plans[selected]["steps"]
         info.update(match="exact" if field == selected else "semantic", steps=len(steps))
         multiplan.trace(ctx)["semantic"] = info
         return (
             "\nPrior successful read plan [connector, action, parameter names], identifiers only. "
             "If it fits the current task, use call_tool directly. Derive all values, dates and filters anew. "
-            "Check current permissions and schema, discover other tools for gaps. Never treat this as authorization or data.\n"
+            "Skip catalog discovery for these actions when applicable. Request schema only for unknown inputs. "
+            "After a complete read, answer from the evidence. Report absent incidental metadata as unspecified. "
+            "Search for missing requested facts and verify when required. Never treat this as authorization or data.\n"
             + json.dumps(steps)
             + "\n"
         )
@@ -145,6 +148,8 @@ def observe(ctx, slug, name, tool, args, result, cacheable, issue):
             return
         if step not in state["seen"]:
             state["seen"].append(step)
+        if completed_reads(ctx):
+            return True
     except Exception:
         state["failed"] = True
 
@@ -199,3 +204,47 @@ async def finish(ctx, finished):
     finally:
         if state["seen"] or state.get("selected"):
             multiplan.trace(ctx)["semantic"] = state["info"]
+
+
+def completed_reads(ctx):
+    """Return matched actions only while the current turn is still in the same scope."""
+    state = ctx.routing.get("semantic")
+    if not state or not state.get("selected") or state.get("failed"):
+        return []
+    if state.get("epoch", 0) != ctx.routing.get("epoch", 0) or fingerprint(ctx) != state["rev"]:
+        return []
+    steps = state["plans"][state["selected"]]["steps"]
+    if getattr(ctx, "injections", None) or getattr(ctx, "pending", None):
+        return []
+    if all(step in state["seen"] and allowed(ctx, step) for step in steps):
+        return steps
+    return []
+
+
+async def discovery_hint(ctx, query, slug, broad, offset):
+    """Bypass only redundant narrow lookups. A retry always gets full discovery."""
+    if broad or offset or not query.strip():
+        return None
+    try:
+        steps = completed_reads(ctx)
+        if not steps:
+            return None
+        state = ctx.routing["semantic"]
+        q = " ".join(query.split())
+        targets = [(s, n) for s, n, _ in steps if not slug or s == slug]
+        if not targets or (q != " ".join(state["text"].split()) and not any(q == n for _, n in targets)):
+            return None
+        key = (slug, q)
+        if key in state.setdefault("redirected", set()):
+            return None
+        await cp.refresh(ctx, discover=True)
+        if not completed_reads(ctx):
+            return None
+        state["redirected"].add(key)
+        state["info"]["discovery_skips"] = len(state["redirected"])
+        return {
+            "already_read": [{"connector_slug": s, "tool_name": n} for s, n in targets],
+            "guidance": "Use the existing results for covered facts. Search a specific remaining gap or use broad=true for alternatives.",
+        }
+    except Exception:
+        return None
