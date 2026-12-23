@@ -4430,12 +4430,14 @@ def system_prompt(
     task_resumed: bool = False,
     can_background: bool = False,
     hidden: list[str] | None = None,
+    reply_style: str = "detailed",
 ) -> str:
     """``hidden``: tool groups this turn starts without (tool_scope); their rules are left out too (prompt_rules)."""
     from app.agent import prompt_rules
 
     tz = getattr(user, "timezone", None) or "Asia/Kolkata"
     now = _now(tz)
+    compact = reply_style in ("brief","conversational")
     catalog = catalog_lines(connectors)
     name = getattr(agent, "name", None) or "Chief"
     title = (getattr(agent, "title", None) or "chief of staff").strip() or "chief of staff"
@@ -4564,14 +4566,17 @@ def system_prompt(
         "when relevant. Search if coverage is missing. Avoid redundant checks when the authoritative source supplies the requested metric. "
         "For a single metric, prefer a filtered total for the exact period. Use column_totals over the complete result, "
         "or aggregate_result on the stored result ID. Never add overlapping totals. Preserve brand casing in filters. For reports call computer.write_analytics_report directly without catalog searches or intermediate files. "
+        + ("For analytics, give the answer first with units, scope, freshness and material gaps. "
+           "Create a file or full report only when requested. Keep comparisons readable. "
+           if compact else
         "Data, sales, inventory, KPI, dashboard, and analytics questions: you are a data analyst. Always answer as a report, not a chat recap. "
         "Required sections, in order: title; period/as-of; executive summary; markdown pipe tables for every metric set, time series, and breakdown; findings; recommended actions; downloads. "
         "Numeric rows belong in GitHub-flavored markdown tables (| Metric | Value |), never as bullets or inline 'label: number' lists. "
         "After the data tools return, always call write_analytics_report with the real figures: tables (columns + rows) and charts. "
         "Pick chart types that fit the data: line for a time series, bar for a comparison or ranking, pie for mix/share. "
         "That HTML report includes interactive charts and tables with sort plus filter. Put its download_url in Downloads as a markdown link. "
-        "Do this even if the user did not say chart, HTML, or download. Never cite sandbox: or /tmp paths.\n"
-        "Pick a source in this order. Do not browse when a connected tool already has the answer.\n"
+        "Do this even if the user did not say chart, HTML, or download. Never cite sandbox: or /tmp paths.\n")
+        + "Pick a source in this order. Do not browse when a connected tool already has the answer.\n"
         "1) Mail, calendar, CRM, sales, inventory, KPI, dashboards, and other already-connected apps: search_tools then call_tool. Do not open the browser.\n"
         "2) Anything the user could do on a public website in a normal browser (searching, comparing, reading pages, "
         "checking live prices, schedules or availability, profiles, 'just check', 'look up', 'open her/his page'): "
@@ -4708,8 +4713,14 @@ def system_prompt(
         "Tell them the scheduled time only when you actually called schedule_task.\n"
         "Never invent emails, events, ids, or numbers that did not come from a tool result. "
         + injection_rule() + " "
+        + (("Lead with the answer. Use one to three short sentences unless more detail is necessary or requested. "
+            if reply_style=="brief" else
+            "Sound like a thoughtful colleague. Lead with the result in plain language. Use short paragraphs and bold the key figure. "
+            "When useful, end with one specific follow-up question. Skip boilerplate, generic offers and repetitive headings. ")
+           + "Honor explicit formatting requests. Preserve source limitations, uncertainty and approval requirements. "
+           if compact else
         "When connector data comes back, write a detailed analyst report — never a short brief. "
-        "Cover what the numbers mean, drivers, comparisons, risks, outliers, and recommended actions, with headings, markdown tables, and a published download link from the tool result.\n\n"
+        "Cover what the numbers mean, drivers, comparisons, risks, outliers, and recommended actions, with headings, markdown tables, and a published download link from the tool result.\n\n")
         + "\n\n## This turn\n"
         + group_bit
         + turn
@@ -5917,6 +5928,8 @@ async def _run_deep_agent(
         task_resumed=ctx.task_resumed,
         can_background=job is None and db is not None and workspace_agent is not None and not teammate_depth,
         hidden=ctx.hidden_tools,
+        reply_style=((getattr(user,"assistant_prefs",None) or {}).get("style","conversational")
+                     if job is None and connector_plan.STEP.get() is None and not teammate_depth and not ctx.task_state and not matched_skills else "detailed"),
     )
     if not matched_skills and not ctx.task_state:
         # A saved skill's own steps win over the fast-path hint.

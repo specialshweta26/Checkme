@@ -47,6 +47,7 @@ def new_short_id() -> str:
 def serialize(goal: Goal) -> dict:
     return {
         "id": goal.short_id,
+        "plan": getattr(goal, "plan", None) or {},
         "text": goal.text,
         "status": goal.status,
         "source": goal.source,
@@ -73,7 +74,11 @@ async def get_goal(db: AsyncSession, user_id: uuid.UUID, short_id: str) -> Goal 
 
 async def _active_count(db: AsyncSession, user_id: uuid.UUID) -> int:
     return int(
-        (await db.execute(select(func.count()).select_from(Goal).where(Goal.user_id == user_id, Goal.status == "active"))).scalar_one()
+        (
+            await db.execute(
+                select(func.count()).select_from(Goal).where(Goal.user_id == user_id, Goal.status == "active")
+            )
+        ).scalar_one()
     )
 
 
@@ -83,7 +88,7 @@ async def _check_room(db: AsyncSession, user_id: uuid.UUID) -> None:
 
 
 async def add_goal(db: AsyncSession, user_id: uuid.UUID, text: str, *, source: str = "user", status: str = "active",
-                   note: str = "") -> Goal:  # fmt: skip
+                   note: str = "", plan: dict | None = None) -> Goal:  # fmt: skip
     body = clean_text(text)
     if status not in ("active", "proposed"):
         raise GoalError("A new goal is active or proposed.")
@@ -98,7 +103,15 @@ async def add_goal(db: AsyncSession, user_id: uuid.UUID, text: str, *, source: s
     short = new_short_id()
     while short in taken:
         short = new_short_id()
-    goal = Goal(user_id=user_id, short_id=short, text=body, status=status, source=source, note=str(note or "")[:MAX_NOTE])
+    goal = Goal(
+        plan=plan or {},
+        user_id=user_id,
+        short_id=short,
+        text=body,
+        status=status,
+        source=source,
+        note=str(note or "")[:MAX_NOTE],
+    )
     db.add(goal)
     await db.commit()
     await db.refresh(goal)
@@ -106,7 +119,7 @@ async def add_goal(db: AsyncSession, user_id: uuid.UUID, text: str, *, source: s
 
 
 async def update_goal(db: AsyncSession, user_id: uuid.UUID, short_id: str, *, text: str | None = None,
-                      status: str | None = None, note: str | None = None) -> Goal:  # fmt: skip
+                      status: str | None = None, note: str | None = None, plan: dict | None = None) -> Goal:  # fmt: skip
     goal = await get_goal(db, user_id, short_id)
     if goal is None:
         raise GoalError(f"No goal {short_id!r}.")
@@ -118,6 +131,8 @@ async def update_goal(db: AsyncSession, user_id: uuid.UUID, short_id: str, *, te
         if status == "active" and goal.status != "active":
             await _check_room(db, user_id)
         goal.status = status
+    if plan is not None:
+        goal.plan = plan
     if note is not None:
         goal.note = str(note or "")[:MAX_NOTE]
     goal.updated_at = datetime.now(timezone.utc)
@@ -136,6 +151,12 @@ def context_block(goals: list[Goal], limit: int = CONTEXT_CHARS) -> str:
     used = len(head)
     for goal in active[:MAX_ACTIVE]:
         line = f"- [{goal.short_id}] {goal.text[:200]}"
+        steps = (getattr(goal, "plan", None) or {}).get("steps", [])
+        pending = next((s["text"] for s in steps if not s["done"]), None)
+        if steps:
+            line += f" ({sum(s['done'] for s in steps)}/{len(steps)} steps)"
+            if pending:
+                line += f" Next: {pending[:120]}"
         if used + len(line) + 1 > limit:
             lines.append("- …more goals: goals_list")
             break

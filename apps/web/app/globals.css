@@ -6129,3 +6129,7 @@ input[type="range"].ap-range {
   .sbx-backends { grid-template-columns: 1fr; }
   .sbx-image { width: 100%; }
 }
+
+.chat-goal-slot {display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;padding-inline:8px}
+.chat-goal-slot .cgoal {flex:1 1 200px;min-width:0;padding-inline:6px}
+.chat-goal-slot > label {margin-left:auto;order:2}

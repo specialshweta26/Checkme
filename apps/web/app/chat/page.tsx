@@ -15,6 +15,7 @@ import { Markdown } from "../components/Markdown";
 import { dismissFocusCard, focusCardDismissed, FocusOnboarding } from "../components/FocusCard";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { AboutButton, RoutinesButton } from "../components/Routines";
+import { ReplyStyle } from "../components/ReplyStyle";
 import { ConversationGoal } from "../components/ConversationGoal";
 import { BoardIcon, TaskBoard, useBoard } from "../components/TaskBoard";
 import { ReplyFeedback } from "../components/ReplyFeedback";
@@ -403,6 +404,18 @@ export default function ChatPage() {
         u = { ...u, timezone: "Asia/Kolkata" };
       }
       setMe(u);
+      const draftKey = "checkme.draft." + u.user_id;
+      const rawDraft = window.sessionStorage.getItem(draftKey);
+      if (rawDraft) {
+        window.sessionStorage.removeItem(draftKey);
+        try {
+          const draft = JSON.parse(rawDraft);
+          if (draft.agent === new URLSearchParams(location.search).get("agent") && typeof draft.text === "string") {
+            setText(draft.text);
+            box.current?.focus();
+          }
+        } catch { /* A stale draft should never interrupt chat. */ }
+      }
       setSessions(await listSessions());
     });
     const q = new URLSearchParams(window.location.search);
@@ -983,6 +996,7 @@ export default function ChatPage() {
           </button>
         </div>
         <div className="chat-goal-slot">
+          <ReplyStyle />
           {activeGroup ? null : <ConversationGoal sessionId={sessionId} refreshKey={messages.length + (busyHere ? 0.5 : 0)} />}
         </div>
         <div className="transcript">
@@ -1176,6 +1190,11 @@ export default function ChatPage() {
                       {usageLabel(m.meta?.usage)}
                     </div>
                   ) : null}
+                  {i===messages.length-1 && m.role==="assistant" && !busyHere && !pending.length && !m.meta?.question && !m.meta?.failed && !m.meta?.stopped && !m.meta?.in_progress && !text && (
+                    <div className="chips" aria-label="Follow-up drafts">
+                      {["Show me the sources", "Explain that in more detail", "Suggest a next step"].map(label=>
+                        <button type="button" className="chip" key={label} onClick={()=>{setText(label);box.current?.focus()}}>{label}</button>)}
+                    </div>)}
                   <EmailThreadButton refs={mailRefsFromMeta(m.meta)} />
                   {sessionId && m.meta?.request_id && !m.meta?.in_progress && !(i === messages.length - 1 && busyHere) ? (
                     <ReplyFeedback

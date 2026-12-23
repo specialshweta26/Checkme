@@ -30,7 +30,7 @@ import { BoardIcon } from "./TaskBoard";
 import { AgentAvatar } from "./AgentAvatar";
 import { BellNudges, markNudgesSeen, useNudges, type Nudge } from "./Nudges";
 
-type Nav = "appearance" | "theme" | "sandbox" | "meetings" | "teams" | "billing" | "admin" | "today" | "chat" | "inbox" | "tasks" | "connectors" | "runs" | "memory" | "usage" | "account" | "profile" | "artifacts" | "vault" | "models" | "skills" | "routines" | "workflows" | "apis" | "knowledge" | "quality" | "approvals";
+type Nav = "goals" | "ideas" | "appearance" | "theme" | "sandbox" | "meetings" | "teams" | "billing" | "admin" | "today" | "chat" | "inbox" | "tasks" | "connectors" | "runs" | "memory" | "usage" | "account" | "profile" | "artifacts" | "vault" | "models" | "skills" | "routines" | "workflows" | "apis" | "knowledge" | "quality" | "approvals";
 
 // Everything kept for the user lives under Profile (docs/DESIGN.md "Profile"), not in the sidebar.
 const PROFILE_MENU: [Nav, string, string, (p: { size?: number }) => ReactElement][] = [
@@ -85,6 +85,12 @@ function IconSidebar() {
       <path d="M9.5 4.5v15" />
     </svg>
   );
+}
+
+function DiscoverIcon({goal=false}:{goal?:boolean}) {
+ return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+ {goal?<><circle cx="11" cy="13" r="9"/><circle cx="11" cy="13" r="4.6"/><path d="M11 13 21 3m-4 0h4v4"/></>:<><path d="M9 17c0-3-4-4-4-9a7 7 0 0 1 14 0c0 5-4 6-4 9zM9 20h6m-4 3h2"/></>}
+ </svg>
 }
 
 function IconToday() {
@@ -517,7 +523,7 @@ export function AppShell({
   }
 
   const rows = conversations || own;
-  const titles: Record<Nav, string> = { appearance: "Appearance", theme: "Theme Studio", sandbox: "Sandbox", meetings: "Meetings", teams: "Teams", billing: "Plan and billing", admin: "Admin console", today: "Today", chat: "Chat", inbox: "Inbox", tasks: "Tasks", connectors: "Connectors", runs: "Saved runs", memory: "What I know", usage: "Usage", account: "Your data", profile: "Profile", artifacts: "Artifacts", vault: "Vault", models: "Models and keys", skills: "Skills", routines: "Routines", workflows: "Workflows", apis: "API connections", knowledge: "Memory and knowledge", quality: "Quality", approvals: "Approvals" };
+  const titles: Record<Nav, string> = { goals: "Goals", ideas: "Ideas", appearance: "Appearance", theme: "Theme Studio", sandbox: "Sandbox", meetings: "Meetings", teams: "Teams", billing: "Plan and billing", admin: "Admin console", today: "Today", chat: "Chat", inbox: "Inbox", tasks: "Tasks", connectors: "Connectors", runs: "Saved runs", memory: "What I know", usage: "Usage", account: "Your data", profile: "Profile", artifacts: "Artifacts", vault: "Vault", models: "Models and keys", skills: "Skills", routines: "Routines", workflows: "Workflows", apis: "API connections", knowledge: "Memory and knowledge", quality: "Quality", approvals: "Approvals" };
   const agentId = activeAgentId || scope.agent || null;
   const groupId = activeGroupId || scope.group || null;
 
@@ -595,6 +601,7 @@ export function AppShell({
           <a className="rail-btn" href={chatUrl()} aria-label="Talk to Chief" title="Talk to Chief" onClick={(e) => { e.preventDefault(); visit(chatUrl()); }}>
             <IconTalk />
           </a>
+          {(["ideas","goals"] as const).map(k=><a key={k} className={`rail-btn${current===k?" on":""}`} href={"/"+k} aria-label={titles[k]} title={titles[k]}><DiscoverIcon goal={k==="goals"}/></a>)}
           <a className={`rail-btn${current === "inbox" ? " on" : ""}`} href="/inbox" aria-label="Inbox" title="Inbox">
             <IconInbox />
             {pending > 0 ? <span className="rail-dot" aria-hidden /> : null}
@@ -655,6 +662,7 @@ export function AppShell({
           <a className="side-link" href="/chat" onClick={(e) => { e.preventDefault(); visit(chatUrl()); }}>
             <IconTalk /> Talk to Chief
           </a>
+          {(["ideas","goals"] as const).map(k=><a key={k} className={`side-link${current===k?" on":""}`} href={"/"+k} aria-current={current===k?"page":undefined} onClick={e=>{e.preventDefault();visit("/"+k)}}><DiscoverIcon goal={k==="goals"}/> {titles[k]}</a>)}
           <a className={`side-link${current === "inbox" ? " on" : ""}`} href="/inbox" onClick={(e) => { e.preventDefault(); visit("/inbox"); }}>
             <IconInbox /> Inbox
             {pending > 0 ? <span className="nav-count">{pending > 9 ? "9+" : pending}</span> : null}

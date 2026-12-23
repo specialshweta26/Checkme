@@ -5,7 +5,8 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from typing import Literal
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
@@ -16,11 +17,56 @@ from app.models import User
 router = APIRouter(prefix="/goals", tags=["goals"])
 
 
+class Milestone(BaseModel):
+    text: str = Field(min_length=1, max_length=180)
+    done: bool = False
+
+    @field_validator("text")
+    @classmethod
+    def clean(cls, value):
+        text = " ".join(value.split())
+        if not text:
+            raise ValueError("Enter a subgoal")
+        return text
+
+
+class GoalPlan(BaseModel):
+    category: Literal["Health", "Relationships", "Finance", "Career", "Interests", "Productivity", "Other"] = "Other"
+    steps: list[Milestone] = Field(default_factory=list, max_length=30)
+
+
+class Preferences(BaseModel):
+    style: Literal["conversational", "brief", "detailed"] | None = None
+    hidden: list[str] | None = Field(None, max_length=100)
+    favorites: list[str] | None = Field(None, max_length=100)
+
+    @field_validator("hidden", "favorites")
+    @classmethod
+    def ids(cls, values):
+        if values is not None and any(not v or len(v) > 80 for v in values):
+            raise ValueError("Invalid idea ID")
+        return values
+
+
+@router.get("/preferences/chat")
+async def read_preferences(user: User = Depends(current_user)):
+    return {"style": "conversational", "hidden": [], "favorites": [], **(user.assistant_prefs or {})}
+
+
+@router.patch("/preferences/chat")
+async def write_preferences(body: Preferences, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    user.assistant_prefs = {**(user.assistant_prefs or {}), **body.model_dump(exclude_none=True)}
+    await db.commit()
+    return await read_preferences(user)
+
+
 class GoalIn(BaseModel):
+    plan: GoalPlan | None = None
     text: str
 
 
 class GoalPatch(BaseModel):
+    plan: GoalPlan | None = None
     text: str | None = None
     status: str | None = None
 
@@ -35,19 +81,44 @@ async def list_goals(all: bool = False, user: User = Depends(current_user), db: 
 @router.post("")
 async def add_goal(body: GoalIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     try:
-        goal = await service.add_goal(db, user.id, body.text, source="user")
+        goal = await service.add_goal(
+            db, user.id, body.text, source="user", plan=body.plan.model_dump() if body.plan else None
+        )
     except service.GoalError as exc:
         raise HTTPException(400, str(exc)) from exc
     return service.serialize(goal)
 
 
 @router.patch("/{short_id}")
-async def update_goal(short_id: str, body: GoalPatch, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+async def update_goal(
+    short_id: str, body: GoalPatch, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)
+):
     try:
-        goal = await service.update_goal(db, user.id, short_id, text=body.text, status=body.status)
+        goal = await service.update_goal(
+            db,
+            user.id,
+            short_id,
+            text=body.text,
+            status=body.status,
+            plan=body.plan.model_dump() if body.plan else None,
+        )
     except service.GoalError as exc:
         raise HTTPException(404 if "No goal" in str(exc) else 400, str(exc)) from exc
     return service.serialize(goal)
+
+
+@router.delete("/{short_id}")
+async def remove_goal(short_id: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    from sqlalchemy import delete
+    from app.models import LoopNote
+
+    goal = await service.get_goal(db, user.id, short_id)
+    if goal is None:
+        raise HTTPException(404, "Goal not found")
+    await db.execute(delete(LoopNote).where(LoopNote.user_id == user.id, LoopNote.goal_id == goal.short_id))
+    await db.delete(goal)
+    await db.commit()
+    return {"removed": True}
 
 
 # ---------------------------------------------------------------- one goal per conversation (docs/GOALS.md)
@@ -72,13 +143,17 @@ async def _own_session(db: AsyncSession, user: User, session_id: uuid.UUID) -> N
 
 
 @router.get("/thread/{session_id}")
-async def get_thread_goal(session_id: uuid.UUID, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+async def get_thread_goal(
+    session_id: uuid.UUID, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)
+):
     await _own_session(db, user, session_id)
     return {"goal": thread.serialize(await thread.get(db, user.id, session_id))}
 
 
 @router.put("/thread/{session_id}")
-async def set_thread_goal(session_id: uuid.UUID, body: ThreadGoalIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+async def set_thread_goal(
+    session_id: uuid.UUID, body: ThreadGoalIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)
+):
     await _own_session(db, user, session_id)
     try:
         goal = await thread.set_goal(db, user.id, session_id, body.objective, body.budget_tokens)
@@ -88,7 +163,9 @@ async def set_thread_goal(session_id: uuid.UUID, body: ThreadGoalIn, user: User 
 
 
 @router.patch("/thread/{session_id}")
-async def change_thread_goal(session_id: uuid.UUID, body: ThreadGoalPatch, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+async def change_thread_goal(
+    session_id: uuid.UUID, body: ThreadGoalPatch, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)
+):
     await _own_session(db, user, session_id)
     try:
         goal = await thread.change(db, user.id, session_id, status=body.status, budget_tokens=body.budget_tokens)
@@ -98,7 +175,9 @@ async def change_thread_goal(session_id: uuid.UUID, body: ThreadGoalPatch, user:
 
 
 @router.delete("/thread/{session_id}")
-async def clear_thread_goal(session_id: uuid.UUID, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+async def clear_thread_goal(
+    session_id: uuid.UUID, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)
+):
     await _own_session(db, user, session_id)
     return {"cleared": await thread.clear(db, user.id, session_id)}
 
@@ -134,7 +213,9 @@ async def list_cards(session_id: uuid.UUID, user: User = Depends(current_user), 
 
 
 @router.post("/board/{session_id}")
-async def add_card(session_id: uuid.UUID, body: CardIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+async def add_card(
+    session_id: uuid.UUID, body: CardIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)
+):
     await _own_session(db, user, session_id)
     try:
         card = await board.add_card(db, user.id, session_id, body.title, status=body.status, created_by="user",
@@ -145,7 +226,13 @@ async def add_card(session_id: uuid.UUID, body: CardIn, user: User = Depends(cur
 
 
 @router.patch("/board/{session_id}/{card_id}")
-async def update_card(session_id: uuid.UUID, card_id: str, body: CardPatch, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+async def update_card(
+    session_id: uuid.UUID,
+    card_id: str,
+    body: CardPatch,
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
+):
     await _own_session(db, user, session_id)
     try:
         card = await board.update_card(db, user.id, session_id, card_id, by="user", **body.model_dump())
@@ -155,7 +242,9 @@ async def update_card(session_id: uuid.UUID, card_id: str, body: CardPatch, user
 
 
 @router.delete("/board/{session_id}/{card_id}")
-async def delete_card(session_id: uuid.UUID, card_id: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+async def delete_card(
+    session_id: uuid.UUID, card_id: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)
+):
     await _own_session(db, user, session_id)
     if not await board.delete_card(db, user.id, session_id, card_id):
         raise HTTPException(404, "No such card")
@@ -222,7 +311,9 @@ async def loop_run_now(user: User = Depends(current_user), db: AsyncSession = De
 
 
 @router.patch("/loop/notes/{note_id}")
-async def loop_note(note_id: int, body: NotePatch, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+async def loop_note(
+    note_id: int, body: NotePatch, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)
+):
     from app.models import LoopNote
 
     if body.status not in ("seen", "dismissed"):
@@ -264,7 +355,9 @@ async def get_briefing(user: User = Depends(current_user), db: AsyncSession = De
 
 
 @router.patch("/briefing/settings")
-async def briefing_settings(body: BriefingSettings, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+async def briefing_settings(
+    body: BriefingSettings, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)
+):
     try:
         return {"settings": await briefing.save_settings(db, user.id, on=body.on, time=body.time, channel=body.channel)}
     except ValueError as exc:

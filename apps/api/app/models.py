@@ -57,6 +57,7 @@ class User(Base):
     # How the agent uses this user's own computer (app/desktop/prefs.py): the desktop sandbox, and whether website
     # chats run on the computer while its desktop app is online.
     computer_prefs: Mapped[dict] = mapped_column(JSONB, default=dict)
+    assistant_prefs: Mapped[dict] = mapped_column(JSONB, default=dict)
 
 
 class BrowserProfile(Base):
@@ -643,6 +644,7 @@ class Goal(Base):
     """A long-term goal of the user (docs/GOALS.md): shared by all their agents, at most 12 active."""
 
     __tablename__ = "goals"
+    plan: Mapped[dict] = mapped_column(JSONB, default=dict)
     __table_args__ = (UniqueConstraint("user_id", "short_id", name="uq_goals_user_short"),)
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)

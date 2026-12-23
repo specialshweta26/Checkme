@@ -145,6 +145,8 @@ async def _migrate() -> None:
         await conn.execute(text("ALTER TABLE agent_skills ADD COLUMN IF NOT EXISTS flow JSONB DEFAULT '{}'::jsonb"))
         await conn.execute(text("ALTER TABLE meetings ADD COLUMN IF NOT EXISTS bot JSONB DEFAULT '{}'::jsonb"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS meeting_prefs JSONB DEFAULT '{}'::jsonb"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS assistant_prefs JSONB NOT NULL DEFAULT '{}'::jsonb"))
+        await conn.execute(text("ALTER TABLE goals ADD COLUMN IF NOT EXISTS plan JSONB NOT NULL DEFAULT '{}'::jsonb"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS appearance JSONB DEFAULT '{}'::jsonb"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS computer_prefs JSONB DEFAULT '{}'::jsonb"))
         await conn.execute(text("ALTER TABLE agent_skills ADD COLUMN IF NOT EXISTS description TEXT DEFAULT ''"))

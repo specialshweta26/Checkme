@@ -75,3 +75,31 @@ async def test_proposed_goal_waits_for_accept_and_stays_out_of_context(factory):
         assert accepted.status == "active"
         block = service.context_block(await service.list_goals(db, user.id, ("active",)))
         assert "Berlin" in block
+
+
+async def test_plan_and_preferences_persist_per_user(factory):
+    from app.models import User
+
+    a, _ = await _user_with_agents(factory)
+    b, _ = await _user_with_agents(factory)
+    path = "/api/goals/preferences/chat"
+    plan = {"category": "Career", "steps": [{"text": "Write outline", "done": False}]}
+    async with factory() as db, _client(factory, await db.get(User, a.id)) as client:
+        goal = (await client.post("/api/goals", json={"text": "Teach a class", "plan": plan})).json()
+        url = "/api/goals/" + goal["id"]
+        assert goal["plan"] == plan
+        plan["steps"][0]["done"] = True
+        assert (await client.patch(url, json={"plan": plan})).json()["plan"] == plan
+    async with _client(factory, b) as client:
+        assert (await client.delete(url)).status_code == 404
+    async with _client(factory, a) as client:
+        assert (await client.get("/api/goals")).json()["goals"][0]["plan"] == plan
+        assert (await client.delete(url)).status_code == 200
+        assert (await client.get("/api/goals")).json()["goals"] == []
+    async with factory() as db:
+        from app.goals.routes import Preferences, write_preferences
+        await write_preferences(Preferences(style="brief"), await db.get(User, a.id), db)
+    async with factory() as db, _client(factory, await db.get(User, a.id)) as client:
+        assert (await client.get(path)).json()["style"] == "brief"
+    async with _client(factory, b) as client:
+        assert (await client.get(path)).json()["style"] == "conversational"
