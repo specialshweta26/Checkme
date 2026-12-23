@@ -82,7 +82,11 @@ async def infer(ctx, text, today):
         ]
         intent.start, intent.end = dates(text, today, intent)
         return intent
-    except Exception:  # noqa: BLE001 - optional planner must preserve the agent fallback
+    except Exception:  # noqa: BLE001 - preserve ordinary discovery when optional classification fails
+        window = periods.calendar_window(text, today)
+        if window and window[2] == "day" and multiplan.ANALYTICS.search(text):
+            # An interval alone does not imply a request for a time series.
+            return Intent(operation="other", start=window[0], end=window[1])
         return None
 
 
@@ -371,6 +375,7 @@ def reconciliation_tool(ctx):
             await cp.refresh(ctx)
             spec = Comparison.model_validate(kwargs)
             out = reconcile(ctx, spec.left, spec.right)
+            ctx.derived.append({"source_tool":"reconcile_datasets", "args":spec.model_dump(), "data":out})
             ctx.used_tools.append("reconcile_datasets")
             return out
         except (ValueError, TypeError, KeyError, IndexError, InvalidOperation) as exc:

@@ -183,3 +183,12 @@ def test_discovery_warning_requires_primary_facts():
     assert not coverage.unresolved(ctx)
     coverage.check(ctx, "get_top_items", "get_top_items", {}, {"rows":[{"code":"b"}]}, "facts", "regional", "subset")
     assert coverage.unresolved(ctx)
+
+
+@pytest.mark.asyncio
+async def test_planner_timeout_keeps_date_filter_without_forcing_series(monkeypatch):
+    from app import llm
+    monkeypatch.setattr(llm,"chat_complete",AsyncMock(side_effect=TimeoutError))
+    monkeypatch.setattr(llm,"small_model",lambda:"mock")
+    plan=await ap.infer(None,"regional sales last 16 days",today)
+    assert plan.operation=="other" and plan.start==date(2026,12,8)
