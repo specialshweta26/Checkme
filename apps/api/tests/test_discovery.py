@@ -40,3 +40,12 @@ def test_chat_prompt_styles():
         prompt = system_prompt(user, [], "", reply_style=style)
         assert hint in prompt and "approval requirements" in prompt
         assert "write a detailed analyst report" not in prompt
+
+
+def test_detailed_fast_answers_keep_tool_limits():
+    from app.agent import fast_path
+
+    plan = SimpleNamespace(kind=fast_path.DIRECT)
+    assert "concisely" in fast_path.prompt_hint(plan)
+    hint = fast_path.prompt_hint(plan, detailed=True)
+    assert "concisely" not in hint and "Only use a tool" in hint

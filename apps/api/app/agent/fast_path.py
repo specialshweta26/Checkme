@@ -194,8 +194,9 @@ def classify_turn(query: str, *, has_uploads: bool = False, confirmations: bool 
     return TurnPlan(DIRECT, "no web or computer signal")
 
 
-def prompt_hint(plan: TurnPlan) -> str:
+def prompt_hint(plan: TurnPlan, *, detailed: bool = False) -> str:
     """Short system-prompt addendum that keeps quick turns quick."""
+    manner = "with supporting detail" if detailed else "concisely"
     if plan.kind == QUICK_WEB:
         when = f" Use recency=\"{plan.recency}\"." if plan.recency else ""
         return (
@@ -203,11 +204,11 @@ def prompt_hint(plan: TurnPlan) -> str:
             "each top page's text and a short answer, so answer straight from them. Only if that is not enough, read up "
             "to 3 more pages with ONE web_read call (parallel). Do not use browser_* or computer tools, research_crawl, "
             "write_todos or start_background_task for this, unless a page you truly need requires login or clicking. "
-            "Reply concisely with the key facts, dates and source links."
+            f"Reply {manner} with the key facts, dates and source links."
         )
     if plan.kind == DIRECT:
         return (
-            "\n\nFAST ANSWER: answer directly and concisely. Only use a tool if the request really needs one; "
+            f"\n\nFAST ANSWER: answer directly and {manner}. Only use a tool if the request really needs one; "
             "for current facts use web_search (it returns page text), not the browser."
         )
     return ""

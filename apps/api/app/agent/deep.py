@@ -4713,7 +4713,7 @@ def system_prompt(
         "Tell them the scheduled time only when you actually called schedule_task.\n"
         "Never invent emails, events, ids, or numbers that did not come from a tool result. "
         + injection_rule() + " "
-        + (("Lead with the answer. Use one to three short sentences unless more detail is necessary or requested. "
+        + (("Lead with the answer. Use one to three short sentences in a single paragraph, under 50 words. Omit headings, lists, and follow-up questions unless necessary or requested. "
             if reply_style=="brief" else
             "Sound like a thoughtful colleague. Lead with the result in plain language. Use short paragraphs and bold the key figure. "
             "When useful, end with one specific follow-up question. Skip boilerplate, generic offers and repetitive headings. ")
@@ -5913,6 +5913,11 @@ async def _run_deep_agent(
     )  # fmt: skip
     # Before the prompt: the rules for a left-out group are left out with its tools (app/agent/prompt_rules.py).
     ctx.hidden_tools = await tool_scope.sticky(session_id, ctx.hidden_tools, teammate_depth or job is not None)
+    interactive = (
+        job is None and connector_plan.STEP.get() is None and not teammate_depth
+        and not ctx.task_state and not matched_skills
+    )
+    style = (getattr(user, "assistant_prefs", None) or {}).get("style", "conversational") if interactive else None
     prompt = system_prompt(
         user,
         conns,
@@ -5928,12 +5933,11 @@ async def _run_deep_agent(
         task_resumed=ctx.task_resumed,
         can_background=job is None and db is not None and workspace_agent is not None and not teammate_depth,
         hidden=ctx.hidden_tools,
-        reply_style=((getattr(user,"assistant_prefs",None) or {}).get("style","conversational")
-                     if job is None and connector_plan.STEP.get() is None and not teammate_depth and not ctx.task_state and not matched_skills else "detailed"),
+        reply_style=style or "detailed",
     )
     if not matched_skills and not ctx.task_state:
         # A saved skill's own steps win over the fast-path hint.
-        prompt += fast_path.prompt_hint(plan)
+        prompt += fast_path.prompt_hint(plan, detailed=style == "detailed")
     from app.agent import file_memory
 
     prompt += file_memory.prompt_block(recent_files)
@@ -5942,6 +5946,11 @@ async def _run_deep_agent(
     # Fixed rules stay in the system prompt (cached by the provider across turns); time, memory, skills, connectors
     # and hints for this turn go in a context message beside the user's message (app/agent/turn_context.py).
     prompt, ctx.turn_context = split_prompt(prompt)
+    if style == "detailed":
+        prompt += (
+            "\nThe user selected Detailed replies. For explanations and advice, give a structured walkthrough "
+            "with reasoning, a worked example and common pitfalls. Respect explicit requests for a different format."
+        )
     from app.agent import multiplan
     if not matched_skills and not ctx.task_state and not images and not recent_files and not confirmations:
         ctx.turn_context += await multiplan.prepare(ctx)
