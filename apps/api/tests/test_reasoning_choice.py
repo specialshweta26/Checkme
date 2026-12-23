@@ -94,3 +94,18 @@ async def test_lumios_own_model_can_carry_a_reasoning_level(monkeypatch):
     out = await service.load_all_choices(None, "u1")
     spec = out["user"]["agent"]
     assert spec.reasoning == "high" and spec.is_platform and spec.model == llm_gateway.resolve(None, "agent").model
+
+
+def test_routine_stages_require_verified_context():
+    from langchain_core.messages import ToolMessage
+    ctx = SimpleNamespace(routing={"period_request":True,"prepared_search_id":"discovery_1"},pending=[],injections=[])
+    def stage(name, text, identifier="x"):
+        return data_reasoning.routine_period_stage(ctx,[ToolMessage(name=name,tool_call_id=identifier,content=text)])
+    assert stage("search_tools","[]","discovery_1")
+    assert not stage("search_tools","[]")
+    assert not stage("call_tool","{}")
+    assert not stage("summarize_periods",'{"series":[1]}')
+    ctx.routing["plan"]={"periods":2}
+    assert stage("summarize_periods",'{"series":[1]}')
+    ctx.pending.append(True)
+    assert not stage("summarize_periods",'{"series":[1]}')

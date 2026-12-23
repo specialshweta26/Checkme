@@ -90,12 +90,14 @@ async def test_period_preflight_uses_capabilities_only(monkeypatch):
         db=AsyncSession(),
         user=SimpleNamespace(id="u"),
         query="Acme shipments last 5 weeks",
-        connectors={"data": SimpleNamespace(provider="mcp", server_url="https://example.test")},
+        connectors={"data": SimpleNamespace(slug="data", provider="mcp", server_url="https://example.test")},
     )
     ctx.routing["period_request"] = True
     search = AsyncMock(
         return_value=[dict(connector_slug="data", tool_name=n) for n in ("get_shipments", "delete_orders")]
     )
+    monkeypatch.setattr(cp, "refresh", AsyncMock())
+    monkeypatch.setattr(deep, "_expand_gateway_catalog", AsyncMock(return_value=[]))
     monkeypatch.setattr(deep, "search_user_tools", search)
     monkeypatch.setattr(cp, "shortlist", AsyncMock(side_effect=lambda c, q, rows: rows))
     monkeypatch.setattr(

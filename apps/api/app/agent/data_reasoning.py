@@ -45,13 +45,31 @@ def settings_for(model_name: str, messages: list) -> dict | None:
     return {"reasoning": {"effort": want, "summary": "auto"}}
 
 
-def middleware(model_name: str, is_openai: bool, picked: str = ""):
+def routine_period_stage(ctx, messages):
+    """Use the configured baseline for prepared discovery or a verified presentation."""
+    if ctx is None or not messages:
+        return False
+    routing = getattr(ctx, "routing", {})
+    if not routing.get("period_request") or routing.get("period_expanded") or ctx.pending or ctx.injections:
+        return False
+    last = messages[-1]
+    if getattr(last, "type", "") != "tool" or getattr(last,"status","success") != "success":
+        return False
+    if last.name == "search_tools":
+        return getattr(last, "tool_call_id", "") == routing.get("prepared_search_id")
+    if last.name in {"summarize_periods","analyze_periods"} and routing.get("plan",{}).get("periods"):
+        from app.agent import coverage
+        return not coverage.unresolved(ctx) and '"series"' in str(last.content) and '"error"' not in str(last.content)
+    return False
+
+
+def middleware(model_name: str, is_openai: bool, picked: str = "", *, ctx=None):
     """``picked``: a reasoning level the user chose for this model; their choice is kept as it is."""
     from langchain.agents.middleware import AgentMiddleware
 
     class DataReasoning(AgentMiddleware):
         def _request(self, request):  # noqa: ANN001
-            if not is_openai or picked:
+            if not is_openai or picked or routine_period_stage(ctx, request.messages):
                 return request
             extra = settings_for(model_name, list(request.messages))
             if not extra:

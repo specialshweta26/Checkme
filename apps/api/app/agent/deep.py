@@ -714,6 +714,10 @@ async def _expand_gateway_catalog(ctx: RunContext, conn, query: str) -> list[dic
     calls = []
     for q in queries:
         args = search_call_args(search_schema, q)
+        if ctx.routing.get("period_request"):
+            for field, definition in (search_schema.get("properties") or {}).items():
+                if field in {"include_schema","include_schemas","include_input_schema","include_parameters"} and isinstance(definition,dict) and definition.get("type")=="boolean":
+                    args[field]=True
         if toolkit:
             args["toolkit"] = toolkit
         calls.append(args)
@@ -4951,7 +4955,7 @@ def build_agent(ctx: RunContext, prompt: str):
 
         spec = llm_gateway.resolve(ctx, "agent")
         middleware = [*middleware, data_reasoning.middleware(spec.model, bool(getattr(spec, "is_openai", False)),
-                                                             llm_gateway.picked_reasoning(spec))]
+                                                             llm_gateway.picked_reasoning(spec), ctx=ctx)]
     except Exception:  # noqa: BLE001 - the turn runs at its usual effort
         log.info("data reasoning middleware not added", exc_info=True)
     turn = getattr(ctx, "turn_context", "") if ctx is not None else ""
@@ -6099,6 +6103,8 @@ async def _run_deep_agent(
         if (plan_hint or ctx.routing.get("period_request")) and read_rules.get("identity"):
             from app.agent.read_context import compact_rules
             ctx.routing["read_rules"] = (original_rules, compact_rules(read_rules["identity"], injection_rule(), style))
+        if progress is not None and ctx.routing.get("period_request") and not plan_hint:
+            await progress.emit("Finding data sources and checking their tool parameters", kind="tool", tool="search_tools")
         _catalog_start = _time.monotonic()
         ctx.turn_context += plan_hint or await multiplan.prepare(ctx)
         timer.mark("read_planning", _catalog_start)
