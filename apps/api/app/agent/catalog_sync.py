@@ -7,7 +7,7 @@ import time
 from sqlalchemy import select
 
 from app import cache
-from app.agent import action_memory, multiplan
+from app.agent import action_memory, coverage, multiplan
 from app.agent import catalog_index as index
 from app.agent import connector_plan as cp
 from app.agents import service
@@ -21,7 +21,7 @@ PAGE = 32
 
 
 def prefix(conn):
-    return "gateway-sync:v1:" + cp.digest([conn.user_id, conn.slug, cp.revision(conn)])
+    return "gateway-sync:v2:" + cp.digest([conn.user_id, conn.slug, cp.revision(conn)])
 
 
 def capability(text):
@@ -67,13 +67,38 @@ async def populate(ctx, conn, query):
     rows = [r for r in rows if index.candidate(ctx, r)]
     if not rows or injection.scan(rows):
         return []
-    rows.sort(key=lambda r: cp.score(r, query, cp.terms(query)), reverse=True)
+    recent = ctx.routing.get("known_catalog_actions", set())
+
+    def priority(row):
+        name = row["tool_name"]
+        relevance = cp.score(row, query, cp.terms(query)) + coverage.rank(query, name, row.get("description"))
+        return relevance + (8 if name in recent and cp.terms(query) & cp.terms(name) else 0)
+
+    rows.sort(key=priority, reverse=True)
 
     async def describe(row):
         if not (row.get("schema") or {}).get("properties"):
-            await deep.get_user_tool_schema(ctx, conn.slug, row["tool_name"])
+            meta = await deep.get_user_tool_schema(ctx, conn.slug, row["tool_name"])
+            if (
+                isinstance(meta, dict)
+                and meta.get("tool_name") == row["tool_name"]
+                and not meta.get("error")
+                and not meta.get("destructive")
+                and (meta.get("parameters") or {}).get("properties")
+            ):
+                row["schema"] = meta["parameters"]
 
-    await asyncio.gather(*(describe(row) for row in rows[:3]), return_exceptions=True)
+    selected = rows[:3]
+    for row in rows[3:]:
+        if row["tool_name"] in recent and len(selected) < 5:
+            selected.append(row)
+    for i in range(0, len(selected), 3):
+        await asyncio.gather(*(describe(row) for row in selected[i : i + 3]), return_exceptions=True)
+    log.info(
+        "background catalog checked schemas=%d available=%d",
+        len(selected),
+        sum(bool(r.get("schema")) for r in selected),
+    )
     return rows
 
 
@@ -130,7 +155,12 @@ async def refresh_one(factory, cid, ttl):
         demand = [q.decode() if isinstance(q, bytes) else q for q in await redis.zrevrange(base + ":demand", 0, 7)]
         queries = [q for q in demand if capability(q)]
         if action_memory._days() > 0:
-            queries.extend(interests(conn.slug, await redis.hkeys(action_memory._key(user.id))))
+            names = await redis.hkeys(action_memory._key(user.id))
+            queries.extend(interests(conn.slug, names))
+            fields = [n.decode() if isinstance(n, bytes) else n for n in names]
+            ctx.routing["known_catalog_actions"] = {
+                n.partition(action_memory._SEP)[2] for n in fields if n.startswith(conn.slug + action_memory._SEP)
+            }
         queries = list(dict.fromkeys(queries))[:3] or [SEED]
         log.info("background catalog checking capabilities=%d", len(queries))
         successes = 0

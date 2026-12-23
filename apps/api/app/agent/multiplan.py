@@ -410,9 +410,10 @@ async def discover_reads(ctx, capability):
             dates = [
                 k
                 for k in names
-                if re.search(r"date|start|end|from|until|since|^to$", k, re.I)
+                if re.search(r"date|start|end|from|until|since|^to$|^to_|_to$", k, re.I)
                 or (fields.get(k) or {}).get("format") == "date"
             ]
+            # ISO ranges also use "from/to", "since/until" and compact camelCase bounds.
             if len(dates) >= 2:
                 ctx.routing["prepared_range"] = True
                 break

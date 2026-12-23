@@ -133,8 +133,12 @@ async def finish(ctx):
                     read_only=False,
                     destructive=False,
                 )
-                if schema and len(json.dumps(schema)) <= 12000:
-                    item["schema"] = schema
+                if schema:
+                    if len(json.dumps(schema)) <= 12000:
+                        item["schema"] = schema
+                    elif schema.get("properties"):
+                        # Keep the parameter names even if a large schema must be fetched on demand.
+                        item["arguments"] = list(schema["properties"])[:80]
                 if len(json.dumps([*saved, item])) <= MAX_BYTES:
                     saved.append(item)
             left = int(until - time.time())

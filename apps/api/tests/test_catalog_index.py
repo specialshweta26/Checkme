@@ -127,3 +127,26 @@ async def test_sweep_skips_current_leases_and_limits_work(monkeypatch):
     redis.set.return_value = None
     assert await sync.sweep(factory) is None
     refresh.assert_awaited_once()
+
+
+async def test_prefetch_prioritizes_live_actions_without_reintroducing_removed_tools(monkeypatch):
+    from app.agent import catalog_sync as sync
+
+    c = context()
+    c.routing["known_catalog_actions"] = {"get_shipments_region", "get_shipments_removed"}
+    rows = [dict(connector_slug="gw", tool_name=f"get_shipments_{n}") for n in ("a", "b", "c", "d", "region")]
+    monkeypatch.setattr(deep, "_expand_gateway_catalog", AsyncMock(return_value=rows))
+    describe = AsyncMock(
+        return_value={"tool_name": "get_shipments_region", "parameters": {"properties": {"start": {}, "end": {}}}}
+    )
+    monkeypatch.setattr(deep, "get_user_tool_schema", describe)
+    chosen = await sync.populate(c, c.connectors["gw"], "shipments summary date range")
+    assert chosen[0]["tool_name"] == "get_shipments_region"
+    assert chosen[0]["schema"]["properties"] == {"start": {}, "end": {}}
+    assert all("removed" not in call.args[2] for call in describe.await_args_list)
+
+
+async def test_wrapped_resolver_metadata():
+    schema = {"type": "object", "properties": {"since": {}, "until": {}}}
+    wrapped = {"structuredContent": {"tool": {"name": "get_energy", "schema": schema}}}
+    assert deep._schema_from_resolve("gw", "get_energy", wrapped)["parameters"] == schema

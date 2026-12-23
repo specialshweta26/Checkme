@@ -573,6 +573,12 @@ def full_request(query: str, question: str = "") -> str:
 def _schema_from_resolve(slug: str, tool_name: str, result: Any) -> dict | None:
     if not isinstance(result, dict):
         return None
+    for wrapper in ("structuredContent", "structured_content", "result", "data"):
+        inner = result.get(wrapper)
+        if isinstance(inner, dict) and any(k in inner for k in ("tool", "resolved", "candidate", "inputSchema", "input_schema", "parameters", "schema")):
+            if not any(k in result for k in ("tool", "resolved", "candidate", "inputSchema", "input_schema", "parameters", "schema")):
+                result = inner
+            break
     item = result.get("tool") or result.get("resolved") or result.get("candidate") or result
     if not isinstance(item, dict):
         return None
@@ -581,6 +587,7 @@ def _schema_from_resolve(slug: str, tool_name: str, result: Any) -> dict | None:
         nested.get("input_schema")
         or nested.get("inputSchema")
         or nested.get("parameters")
+        or nested.get("schema")
         or nested.get("arguments")
         or {}
     )
