@@ -302,7 +302,11 @@ async def discover_reads(ctx, capability):
     from app.agent import connector_plan as cp, deep, injection
     from app.agent.jsonsize import fits
 
+    import time
+
+    start = time.monotonic()
     rows = await deep.search_user_tools(ctx, capability)
+    searched = time.monotonic()
     available = [
         r
         for r in rows
@@ -314,8 +318,24 @@ async def discover_reads(ctx, capability):
     if not available:
         return ""
     selected = await cp.shortlist(ctx, capability, available)
+    ranked = time.monotonic()
+
+    # Only resolve missing inputs. Catalog argument names suffice for discovery;
+    # the execution layer still validates the chosen action and its parameters.
+    async def schema(row):
+        if row.get("arguments") or (row.get("parameters") or {}).get("properties"):
+            return {}
+        return await deep.get_user_tool_schema(ctx, row["connector_slug"], row["tool_name"])
+
+    metas = await asyncio.gather(*(schema(row) for row in selected[:2]), return_exceptions=True)
+    logging.getLogger(__name__).info(
+        "analytics discovery ms search=%d rank=%d schema=%d",
+        (searched - start) * 1000,
+        (ranked - searched) * 1000,
+        (time.monotonic() - ranked) * 1000,
+    )
     shown = []
-    for row in selected[:8]:
+    for index, row in enumerate(selected[:8]):
         slug, name = row["connector_slug"], row["tool_name"]
         if not cp.permitted(ctx, slug, name):
             continue
@@ -334,10 +354,12 @@ async def discover_reads(ctx, capability):
             )
             if k in row
         }
-        if len(shown) < 2:
+        if index < 2:
             params = row.get("parameters") or {}
             if not params.get("properties"):
-                meta = await deep.get_user_tool_schema(ctx, slug, name)
+                meta = metas[index]
+                if isinstance(meta, BaseException):
+                    continue
                 if meta.get("error") or meta.get("destructive"):
                     continue
                 params = deep.brief_schema(meta.get("parameters")) or {}

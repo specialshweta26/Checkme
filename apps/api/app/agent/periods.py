@@ -1,5 +1,6 @@
 """Bounded time-series analytics over authorized results already held in this turn."""
 
+import asyncio
 import re
 from contextvars import ContextVar
 from datetime import date, timedelta
@@ -83,7 +84,7 @@ def hint(text, today):
         window = f"Complete calendar {unit} periods {first} through {last} inclusive. State this basis. Explicit user constraints override. "
     return (
         window
-        + """When a verified period calculation is already supplied, answer directly from it without repeating discovery or creating another report. If no applicable catalog results are supplied, use one search_tools call for a filtered date-range summary or dated daily table. Skip preliminary connector listing, todos and redundant schema inspection when parameters are known. Start with one full-range call per source using the exact calendar bounds. Never add weekly values in your head. Use the worker tools to check every total before answering. Use report_title for an HTML chart when requested or expected by the prior report format. Respect text-only requests. Confirm entity, grain, dates, units and filters. Use analyze_periods on stored result IDs for all buckets, changes, high/low and totals in one call. Use separate sources for non-equivalent definitions. Never sum overlapping scopes, percentages or snapshots. If a source returns range totals, call summarize_periods ONCE with the full-range result_id, its actual date parameters and additive metric paths. It retrieves the intervals, verifies totals and renders a report locally. Do not manually loop, write code or use a computer for this. Prefer the same source as a previous comparable report. Keep conflicting figures separate. For report output set report_title to get the local HTML chart and table and cite download_url. Do not recreate the attachment. Use expand_read_context when other tools or earlier history are needed."""
+        + """When a verified period calculation is already supplied, answer directly from it without repeating discovery or creating another report. If no applicable catalog results are supplied, use one search_tools call for a filtered date-range summary or dated daily table. Skip preliminary connector listing, todos and redundant schema inspection when parameters are known. Start with one full-range call per source using the exact calendar bounds. Never add weekly values in your head. Use the worker tools to check every total before answering. Use report_title for an HTML chart when requested or expected by the prior report format. Respect text-only requests. Confirm entity, grain, dates, units and filters. Use analyze_periods on stored result IDs for all buckets, changes, high/low and totals in one call. Use separate sources for non-equivalent definitions. Never sum overlapping scopes, percentages or snapshots. If a source returns range totals, call summarize_periods ONCE with the full-range result_id, its actual date parameters and additive metric paths. It retrieves the intervals, verifies totals and renders a report locally. Do not manually loop, write code or use a computer for this. For a verified single series in a chat table emit [[period_table]] once instead of copying rows. The worker inserts exact values. Give the totals, units, scope and concise insights in prose. Prefer the same source as a previous comparable report. Keep conflicting figures separate. For report output set report_title to get the local HTML chart and table and cite download_url. Do not recreate the attachment. Use expand_read_context when other tools or earlier history are needed."""
     )
 
 
@@ -272,7 +273,39 @@ async def publish(ctx, plan, outputs, sources, operation):
         from app.agent import period_memory
 
         period_memory.capture(ctx, plan, out)
+    if len(outputs) == 1 and not coverage.unresolved(ctx) and ctx.routing.get("period_request"):
+        out["presentation"] = (
+            "For a table use [[period_table]] on its own line. The worker fills it with verified rows. State units and metric definitions in the prose. Do not transcribe rows."
+        )
     return out
+
+
+def render_table(ctx, text):
+    if "[[period_table]]" not in text:
+        return text
+    series = [
+        t
+        for d in ctx.derived
+        if d.get("source_tool") in ("summarize_periods", "analyze_periods")
+        for t in d.get("data", {}).get("series", [])
+    ]
+    if len(series) != 1 or ctx.pending or ctx.injections or coverage.unresolved(ctx):
+        return text.replace("[[period_table]]", "")
+    table = series[0]
+
+    def cell(value):
+        if value is None:
+            return "—"
+        if isinstance(value, float) and value.is_integer():
+            return str(int(value))
+        return re.sub(r"[^\w .%:-]", "_", str(value))
+
+    def line(values):
+        return "| " + " | ".join(map(cell, values)) + " |"
+
+    cols = table["columns"]
+    lines = [line(cols), "| " + " | ".join(["---"] * len(cols)) + " |", *map(line, table["rows"])]
+    return text.replace("[[period_table]]", "\n\n" + "\n".join(lines) + "\n\n", 1).replace("[[period_table]]", "")
 
 
 EXPECTED_READ = ContextVar("period_expected_read", default=None)
@@ -360,7 +393,8 @@ async def from_summary(ctx, plan):
     if not 2 <= len(groups) <= 16:
         raise ValueError("Use daily rows for more than 16 intervals")
     keys = list(groups)
-    for first, stop in zip(keys, keys[1:] + [plan.end + DAY]):
+
+    async def interval(first, stop):
         if ctx.pending or ctx.injections or cp.revision(ctx.connectors.get(slug)) != record["period_revision"]:
             raise ValueError("Read scope changed or batch paused")
         scoped = {**fields, plan.start_key: str(first), plan.end_key: str(stop - DAY)}
@@ -369,7 +403,7 @@ async def from_summary(ctx, plan):
             if any(row != previous[0] for row in previous):
                 raise ValueError("Conflicting reads for the same period")
             groups[first] = previous[0]
-            continue
+            return
         if ctx.routing.get("period_calls", 0) >= 16:
             raise ValueError("Read limit reached. Use a daily table.")
         ctx.routing["period_calls"] = ctx.routing.get("period_calls", 0) + 1
@@ -381,9 +415,22 @@ async def from_summary(ctx, plan):
         finally:
             EXPECTED_READ.reset(token)
         returned = [r for r in ctx.results[pos:] if matches(r, scoped)]
-        if len(returned) != 1 or ctx.injections:
+        if len(returned) != 1 or ctx.injections or ctx.pending:
             raise ValueError("Read changed or failed. Verify current scope.")
         groups[first] = measures(returned[0], plan)
+
+    # Match the MCP per-connector concurrency ceiling. Drain each batch before
+    # returning any error so late reads cannot mutate the next agent step.
+    ranges = list(zip(keys, keys[1:] + [plan.end + DAY]))
+    for offset in range(0, len(ranges), 4):
+        outcomes = await asyncio.gather(
+            *(interval(a, b) for a, b in ranges[offset : offset + 4]), return_exceptions=True
+        )
+        for outcome in outcomes:
+            if isinstance(outcome, BaseException):
+                raise outcome
+    if ctx.pending or ctx.injections or cp.revision(ctx.connectors.get(slug)) != record["period_revision"]:
+        raise ValueError("Read scope changed or batch paused")
     for i, total in enumerate(reference):
         if abs(sum(row[i] for row in groups.values()) - total) > Decimal("0.00001"):
             raise ValueError("Interval sums conflict with the full-range total. Verify metric grain and filters.")

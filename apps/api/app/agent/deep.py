@@ -6099,7 +6099,9 @@ async def _run_deep_agent(
         if (plan_hint or ctx.routing.get("period_request")) and read_rules.get("identity"):
             from app.agent.read_context import compact_rules
             ctx.routing["read_rules"] = (original_rules, compact_rules(read_rules["identity"], injection_rule(), style))
+        _catalog_start = _time.monotonic()
         ctx.turn_context += plan_hint or await multiplan.prepare(ctx)
+        timer.mark("read_planning", _catalog_start)
     from app.goals import tools as goal_tools
 
     goals_note = await goal_tools.turn_block(ctx)
@@ -6241,6 +6243,9 @@ async def _run_deep_agent(
         nonlocal suggestions
         if suggest:
             answer, suggestions = followups.split(answer)
+        if ctx.routing.get("period_request"):
+            from app.agent.periods import render_table
+            answer = render_table(ctx, answer)
         return answer
 
     if finished:

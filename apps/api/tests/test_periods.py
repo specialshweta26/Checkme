@@ -86,10 +86,25 @@ async def test_summary_reconciliation(monkeypatch, failure):
     )
     c = NS(
         db=None,
-        connectors={"source": conn}, results=[record], used_tools=[], derived=[], pending=[], injections=[], routing={}
+        connectors={"source": conn},
+        results=[record],
+        used_tools=[],
+        derived=[],
+        pending=[],
+        injections=[],
+        routing={},
     )
 
+    active = peak = 0
+
     async def fetch(ctx, slug, name, args):
+        import asyncio
+
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0)
+        active -= 1
         assert p.EXPECTED_READ.get() == (slug, name, record["period_revision"])
         assert args["region"] == "East"
         assert date.fromisoformat(args["finish"]) - date.fromisoformat(args["begin"]) == timedelta(days=6)
@@ -113,7 +128,9 @@ async def test_summary_reconciliation(monkeypatch, failure):
         label="Revenue",
     )
     out = await p.summary_tool(c).ainvoke(params)
-    assert p.EXPECTED_READ.get() is None
+    assert p.EXPECTED_READ.get() is None and active == 0
+    if not failure:
+        assert peak == 4
     if failure:
         assert out.get("error") and not c.derived
     else:
@@ -130,3 +147,14 @@ def test_decimal_noise_and_range_metadata():
         {"begin": "2026-04-01", "finish": "2026-04-30", "region": "East"},
         {"computed": {"value": 5}, "raw": "dont include"},
     ) == {"date_arguments": ["begin", "finish"], "numeric_paths": ["computed.value"]}
+
+
+def test_render_verified_table():
+    series = p.analyze({"items": data}, spec, plan)
+    c = NS(
+        derived=[dict(source_tool="analyze_periods", data={"series": [series]})], pending=[], injections=[], routing={}
+    )
+    text = p.render_table(c, "Summary\n[[period_table]]")
+    assert text.count("\n| 202") == 12 and "2026-03-22 | 84 |" in text
+    c.pending.append("approval")
+    assert not p.render_table(c, "[[period_table]]")
