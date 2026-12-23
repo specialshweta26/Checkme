@@ -280,7 +280,7 @@ def check(ctx, action, tool, args, data, rid, requested_metric=None, evidence_ro
     reason = problem(query, action, sent, data, deep._now(getattr(ctx.user, "timezone", "")).date(),grouped=grouped)
     if grouped and evidence_role=="context":
         return reason
-    if not reason and bound and evidence_role == "subset" and not GROUP.search(query):
+    if not grouped and not reason and bound and evidence_role == "subset" and not GROUP.search(query):
         reason = "the selected read covers only a subset of the requested measure"
     state = ctx.routing.setdefault("coverage", {})
     if not reason:

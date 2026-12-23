@@ -100,3 +100,12 @@ def test_grain_guidance_does_not_clear_pagination():
     assert coverage.problem(*args, {}, today)
     assert not coverage.problem(*args, {}, today, grouped=True)
     assert coverage.problem(*args, {"has_more": True}, today, grouped=True)
+
+
+def test_semantic_breakdown_handles_subset_role():
+    ctx, _ = fixture()
+    ctx.query = "regional demand"
+    args = (ctx, "get_top_items", "get_top_items", {}, {"rows": [{"demand": 4}]}, "facts", "demand", "subset")
+    assert not coverage.check(*args)
+    ctx.routing.pop("analysis")
+    assert coverage.check(*args)
