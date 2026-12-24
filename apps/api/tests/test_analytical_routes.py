@@ -162,3 +162,27 @@ async def test_prepared_group_read(monkeypatch):
     assert await multiplan.prepare(c) == "catalog"
     assert "Hilltop" not in discover.await_args.args[1]
     await c.db.close()
+
+
+@pytest.mark.asyncio
+async def test_scoped_prior_rebinds_dates_without_replaying_unknown_arguments(monkeypatch):
+    from app.agent import fast_analysis, action_memory, connector_plan
+    from unittest.mock import AsyncMock
+
+    ctx, p, _ = fixture()
+    p.standalone_connector_read = True
+    ctx.connectors["src"].provider = "mcp"
+    entry = dict(
+        slug="src", action="get_counts", revision=connector_plan.revision(ctx.connectors["src"]), questions=[ctx.query]
+    )
+    args = dict(q="Hill Top", metric="visits", limit=200, **{"from": "2026-04-01", "to": "2026-04-05"})
+    entry["args"] = json.dumps(args)
+    monkeypatch.setattr(action_memory, "recall", AsyncMock(return_value=[entry]))
+    hint = await fast_analysis.previous(ctx)
+    assert "Hill Top" in hint and "2026-05-01" in hint and "2026-04" not in hint
+    for key, value in [("account", "x"), ("password", "x"), ("q", "Another")]:
+        entry["args"] = json.dumps({**args, key: value})
+        assert not await fast_analysis.previous(ctx)
+    entry["args"] = json.dumps(args)
+    entry["revision"] = "obsolete"
+    assert not await fast_analysis.previous(ctx)

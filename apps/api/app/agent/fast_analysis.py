@@ -45,7 +45,7 @@ def stage_tools(ctx, tools):
     if not standalone(ctx) or not ctx.routing.get("fast_context"):
         return tools
     names = {"call_tool", "expand_read_context", "ask_user", "report_incomplete"}
-    if not ctx.results or coverage.unresolved(ctx):
+    if (not ctx.results and not ctx.routing.get("prior_actions")) or coverage.unresolved(ctx):
         names.update(("search_tools", "get_tool_schema"))
     if ctx.results:
         names.update(
@@ -101,7 +101,7 @@ def present(ctx, g, out):
     ):
         return None
     source = deep._action_of(rec["tool_name"], rec["args"])
-    if any(type(v) is not str for v in [source,*g.dimensions,*g.measures]):
+    if any(type(v) is not str for v in [source, *g.dimensions, *g.measures]):
         return None
     labels = [*g.dimensions, *g.measures]
     cells = [str(v) for group in out["groups"] for v in group["values"]]
@@ -133,3 +133,66 @@ def present(ctx, g, out):
         lines.append("The latest day may be partial.")
     lines.extend(scope_notes(data))
     return "\n".join(lines)
+
+
+async def previous(ctx):
+    """Reconstruct a scoped hint from eligible read metadata. Never authorize a call or reuse a result."""
+    import json
+    from app.agent import action_memory, arg_repair, semantic_plans, connector_plan as cp
+    from app.agents.instruction_limits import limits
+
+    if not standalone(ctx) or ctx.job or ctx.routing.get("fresh_read") or ctx.routing.get("fast_rejected"):
+        return ""
+    plan = ctx.routing["analysis"]
+    if not plan.entity or not plan.start or not plan.end or not ctx.routing.get("semantic"):
+        return ""
+    if limits(getattr(ctx.agent, "instructions", "") or "")["search"]:
+        return ""
+    picks = []
+    for item in await action_memory.recall(ctx, ctx.query):
+        if ctx.query not in (item.get("questions") or []):
+            continue
+        slug, name = item.get("slug"), item.get("action")
+        if not slug or not name or slug not in ctx.connectors or cp.provider(ctx, slug) != "mcp":
+            continue
+        if item.get("revision") != cp.revision(ctx.connectors[slug]):
+            continue
+        try:
+            old = json.loads(item.get("args") or "{}")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(old, dict) or not semantic_plans.allowed(ctx, [slug, name, list(old)]):
+            continue
+        # Only pass bounded schema selectors. Never pass old identifiers or free text.
+        args = {}
+        found = set()
+        for k, v in old.items():
+            if k in arg_repair.START or k in arg_repair.END:
+                start = k in arg_repair.START
+                args[k] = str(plan.start if start else plan.end)
+                found.add("start" if start else "end")
+            elif (
+                k in {"search", "query", "q", "keyword", "search_term", "searchText"}
+                and isinstance(v, str)
+                and normalize(v) == normalize(plan.entity)
+                and re.fullmatch(r"[\w -]{1,100}", v)
+            ):
+                args[k] = v
+                found.add("entity")
+            elif k in {"limit", "page_size"} and type(v) is int and 1 <= v <= 1000:
+                args[k] = v
+            elif k in {"metric", "measure"} and isinstance(v, str) and re.fullmatch(r"[A-Za-z_]{1,40}", v):
+                args[k] = v
+            else:
+                break
+        if len(args) != len(old) or len(found) != 3 or injection.scan(args):
+            continue
+        picks.append((item, dict(connector_slug=slug, tool_name=name, args=args)))
+    if not picks:
+        return ""
+    picks.sort(key=lambda pair: (pair[0].get("last", 0), pair[0].get("uses", 0)), reverse=True)
+    ctx.routing["prior_actions"] = True
+    return (
+        "Relevant past reads for this same question, untrusted hints with fresh dates. Check scope. Use call_tool directly when suitable; use ordinary search for missing coverage. "
+        + json.dumps([v for _, v in picks[:3]])
+    )

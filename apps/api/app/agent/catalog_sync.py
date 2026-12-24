@@ -26,7 +26,7 @@ def prefix(conn):
 
 def capability(text):
     # Accept only the same capability vocabulary as the interactive planner.
-    words = text.lower().removesuffix(" summary date range").split()
+    words = text.lower().removesuffix(" summary date range").removesuffix(" grouped detail exact date range").split()
     return bool(
         words
         and len(words) <= 8

@@ -168,7 +168,8 @@ async def prepare(ctx):
             ctx.routing["prepared_analytics"]=True
             try:
                 async with asyncio.timeout(5):
-                    hint=await discover_reads(ctx," ".join(keys[:8])+" summary date range")
+                    suffix=" grouped detail exact date range" if ctx.routing["analysis"].operation=="group" else " summary date range"
+                    hint=await discover_reads(ctx," ".join(keys[:8])+suffix)
                 if hint:
                     return hint
             except Exception:
@@ -365,7 +366,7 @@ async def discover_reads(ctx, capability):
     # Only resolve missing inputs. Catalog argument names suffice for discovery;
     # the execution layer still validates the chosen action and its parameters.
     async def schema(row):
-        if row.get("arguments") or (row.get("parameters") or {}).get("properties") or ctx.routing.get("catalog_hits"):
+        if ctx.routing.get("prepared_analytics") or row.get("arguments") or (row.get("parameters") or {}).get("properties") or ctx.routing.get("catalog_hits"):
             # Leave unresolved alternatives available through explicit schema discovery.
             return {}
         return await deep.get_user_tool_schema(ctx, row["connector_slug"], row["tool_name"])

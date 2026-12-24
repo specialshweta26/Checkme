@@ -724,7 +724,7 @@ async def _expand_gateway_catalog(ctx: RunContext, conn, query: str) -> list[dic
     calls = []
     for q in queries:
         args = search_call_args(search_schema, q)
-        if ctx.routing.get("period_request"):
+        if ctx.routing.get("period_request") or ctx.routing.get("prepared_analytics"):
             for field, definition in (search_schema.get("properties") or {}).items():
                 if field in {"include_schema","include_schemas","include_input_schema","include_parameters"} and isinstance(definition,dict) and definition.get("type")=="boolean":
                     args[field]=True
@@ -6194,11 +6194,12 @@ Discover datasets inside a connector via its dataset catalog when summary tools 
         if progress is not None and ctx.routing.get("period_request") and not plan_hint:
             await progress.emit("Finding data sources and checking their tool parameters", kind="tool", tool="search_tools")
         _catalog_start = _time.monotonic()
-        scoped_hint=plan_hint or await multiplan.prepare(ctx)
-        ctx.turn_context += scoped_hint
         from app.agent import fast_analysis
+        prior_hint=await fast_analysis.previous(ctx) if interactive else ""
+        scoped_hint=prior_hint or plan_hint or await multiplan.prepare(ctx)
+        ctx.turn_context += scoped_hint
         if (interactive and fast_analysis.standalone(ctx) and ctx.routing.get("read_rules")
-                and (plan_hint or ctx.routing.get("read_discovery"))):
+                and (prior_hint or plan_hint or ctx.routing.get("read_discovery"))):
             ctx.routing["fast_context"]=fast_analysis.context(ctx,scoped_hint)
         timer.mark("read_planning", _catalog_start)
     from app.goals import tools as goal_tools
