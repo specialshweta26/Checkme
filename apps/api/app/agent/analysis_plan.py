@@ -124,6 +124,11 @@ def recovery(ctx, result):
     if issue or empty or result.get("error") or result.get("args_ignored"):
         from app.agent import analytical_routes
         ctx.routing["analysis_retries"] = ctx.routing.get("analysis_retries", 0) + 1
+        if issue and row and row.get("analytics_read") and coverage.incomplete(data) and row.get("connector_slug") and ctx.routing.get("fast_context"):
+            # Keep the original in ctx.results for inspection. Partial previews cannot answer totals.
+            return dict(result_id=row["result_id"], scope_warning=issue, use_as_total=False,
+                        recovery=dict(authorized_alternatives=analytical_routes.recover(ctx, row),
+                                      next="Use a different authorized exact-range read covering the same filters and dimensions. Check all pages. Never combine partial rows with replacement rows or report missing data as zero."))
         if ctx.routing["analysis_retries"] <= 4:
             return dict(
                 result,

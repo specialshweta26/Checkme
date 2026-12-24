@@ -3738,6 +3738,17 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
                 if retry:
                     # Re-enter the normal authorization, read budget and validation path.
                     result=await call_user_tool(ctx,connector_slug,rec["tool_name"],retry,**scope)
+        if ctx.routing.get("recovery_reads") and evidence_role not in ("context", "subset"):
+            from app.agent.fast_analysis import replacement
+            alternative = replacement(ctx, result, connector_slug)
+            if alternative:
+                name, params = alternative
+                result = await call_user_tool(ctx, connector_slug, name, params, requested_metric=requested_metric)
+                if isinstance(result, dict):
+                    result = dict(result, replacement_tool=name, replacement_args=params,
+                                  recovery_note="Original read incomplete. Only use the replacement if verified.")
+                # Column names and evidence roles are specific to the original table.
+                local_measures = None
         if isinstance(result,dict) and result.get("result_id") and ctx.routing.get("analysis") and local_measures:
             from app.agent import analysis_plan, analytical_routes
             rid=result["result_id"]

@@ -205,3 +205,38 @@ def test_read_keeps_scoped_aggregation_without_clearing_trust_guard():
     ctx.results.pop()
     ctx.injections.append("blocked")
     assert not fast_analysis.present(ctx, g, out)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["partial", "hasMore", "truncated"])
+async def test_partial_read_replacement(monkeypatch, flag):
+    from app.agent import fast_analysis, action_memory, connector_plan
+    from unittest.mock import AsyncMock
+
+    ctx, p, row = fixture()
+    p.standalone_connector_read = True
+    ctx.connectors["src"].provider = "mcp"
+    ctx.routing["fast_context"] = "scoped"
+    entry = dict(
+        slug="src",
+        action="get_counts",
+        revision=connector_plan.revision(ctx.connectors["src"]),
+        questions=[ctx.query],
+        args=json.dumps(row["args"]),
+    )
+    monkeypatch.setattr(action_memory, "recall", AsyncMock(return_value=[entry]))
+    assert await fast_analysis.previous(ctx)
+    result = dict(result_id="r1", source_data=row["data"])
+    assert not fast_analysis.replacement(ctx, result, "src")
+    row["coverage_issue"] = "partial"
+    row["data"][flag] = True
+    assert "source_data" not in ap.recovery(ctx, result)
+    assert row["data"]["rows"]
+    row["args"]["region"] = "east"
+    assert not fast_analysis.replacement(ctx, result, "src")
+    del row["args"]["region"]
+    row["data"]["blocked"] = True
+    assert not fast_analysis.replacement(ctx, result, "src")
+    del row["data"]["blocked"]
+    assert fast_analysis.replacement(ctx, result, "src") == ("get_counts", row["args"])
+    assert not fast_analysis.replacement(ctx, result, "src")

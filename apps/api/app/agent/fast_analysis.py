@@ -21,11 +21,7 @@ def standalone(ctx):
         # An already scoped read can still use compact context and local arithmetic.
         and (
             not ctx.untrusted_seen
-            or (
-                ctx.routing.get("fast_context")
-                and ctx.results
-                and all(r.get("analytics_read") for r in ctx.results)
-            )
+            or (ctx.routing.get("fast_context") and ctx.results and all(r.get("analytics_read") for r in ctx.results))
         )
         and not ctx.task_state
         and not ctx.teammate_depth
@@ -200,8 +196,65 @@ async def previous(ctx):
     if not picks:
         return ""
     picks.sort(key=lambda pair: (pair[0].get("last", 0), pair[0].get("uses", 0)), reverse=True)
+    ctx.routing["recovery_reads"] = [
+        (item["revision"], candidate) for item, candidate in picks[:3] if item["questions"][0] == ctx.query
+    ]
     ctx.routing["prior_actions"] = True
     return (
         "Relevant past reads for this same question, untrusted hints with fresh dates. Check scope. Use call_tool directly when suitable; use ordinary search for missing coverage. "
         + json.dumps([v for _, v in picks[:3]])
     )
+
+
+def replacement(ctx, result, slug):
+    """One independent same-source read after pagination fails, never merge partial rows."""
+    from app.agent import arg_repair, connector_plan as cp, deep, semantic_plans
+
+    if (
+        not isinstance(result, dict)
+        or not standalone(ctx)
+        or ctx.job
+        or ctx.routing.get("recovery_attempted")
+        or ctx.routing.get("plan", {}).get("conflict")
+        or slug not in ctx.connectors
+    ):
+        return None
+    row = next((r for r in ctx.results if r.get("result_id") == result.get("result_id")), None)
+    if (
+        not row
+        or row.get("connector_slug") != slug
+        or not row.get("analytics_read")
+        or not row.get("coverage_issue")
+        or not coverage.incomplete(row["data"])
+        or not cp.valid({k: v for k, v in row["data"].items() if k not in {"partial", "truncated"}})
+        or row["data"].get("saved_to_computer_dir")
+    ):
+        return None
+    plan = ctx.routing["analysis"]
+    sent = inner(row["tool_name"], row["args"])[1]
+    # Never discard filters or transfer private arguments across tools.
+    for k, v in sent.items():
+        if k in arg_repair.START and v == str(plan.start) or k in arg_repair.END and v == str(plan.end):
+            continue
+        if k in {"limit", "page_size", "offset", "page"} and type(v) is int:
+            continue
+        if (
+            k in {"q", "query", "keyword", "search", "search_term", "searchText"}
+            and isinstance(v, str)
+            and normalize(v) == normalize(plan.entity)
+        ):
+            continue
+        return None
+    seen = {deep._action_of(r["tool_name"], r["args"]) for r in ctx.results if r.get("connector_slug") == slug}
+    for revision, candidate in ctx.routing.get("recovery_reads", []):
+        name, args = candidate["tool_name"], candidate["args"]
+        if (
+            candidate["connector_slug"] == slug
+            and name not in seen
+            and revision == cp.revision(ctx.connectors[slug])
+            and semantic_plans.allowed(ctx, [slug, name, list(args)])
+            and deep._plain_read(name, args, None)
+        ):
+            ctx.routing["recovery_attempted"] = True
+            return name, dict(args)
+    return None
