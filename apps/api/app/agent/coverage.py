@@ -399,3 +399,110 @@ def complete_breakdown(plan, action, sent, data):
         any(echo.get(k, "")[:10] == str(day) for k in names)
         for names, day in ((arg_repair.START, first), (arg_repair.END, last))
     )
+
+
+def matched_rows(data):
+    """Count evidence for a search result only. This never authorizes an overall figure."""
+    if (
+        not isinstance(data, dict)
+        or incomplete(data)
+        or any(
+            data.get(k)
+            for k in (
+                "args_ignored",
+                "is_preview",
+                "isSample",
+                "sampled",
+                "is_sample",
+                "saved_to_computer_dir",
+                "error",
+                "errors",
+                "isError",
+            )
+        )
+    ):
+        return 0
+    key = tables._rows_key(data)
+    if not key or not data[key] or len(data[key]) > 10000:
+        return 0
+    n = len(data[key])
+    counts = [
+        data.get(k) for k in ("matched", "matched_count", "matchedCount", "total_matches", "totalMatches") if k in data
+    ]
+    return n if counts and all(type(c) is int and c == n for c in counts) and tables.find_rows(data) is data[key] else 0
+
+
+def subtotal(ctx):
+    """Surface computed, explicitly scoped evidence only. Keep the overall gap open."""
+    from app.agent import connector_plan
+    from math import isfinite
+    from app.agent.analysis_plan import normalize
+
+    if ctx.routing.get("plan", {}).get("conflict") or ctx.injections:
+        return ""
+    for entry in reversed(ctx.derived):
+        if entry.get("source_tool") != "aggregate_result":
+            continue
+        args = entry.get("args") or {}
+        rec = next((r for r in ctx.results if r.get("result_id") == args.get("result_id")), None)
+        if (
+            not rec
+            or not rec.get("analytics_read")
+            or rec.get("coverage_issue")
+            not in {
+                "specialized breakdown cannot establish the overall figure",
+                "the selected read covers only a subset of the requested measure",
+            }
+        ):
+            continue
+        data = rec["data"]
+        n = matched_rows(data)
+        sent = arg_repair.inner(rec.get("tool_name", ""), rec.get("args", {}))[1]
+        if not any(
+            isinstance(v, str)
+            and len(normalize(v)) >= 3
+            and normalize(v) in normalize(ctx.query or "")
+            and re.search(r"[a-zA-Z]", v)
+            for v in sent.values()
+        ):
+            continue
+        if not n or not connector_plan.valid(data):
+            continue
+        where = args.get("where") or {}
+        sums = args.get("sums") or []
+        if not sums or len(sums) > 6 or not all(re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_ ]{0,39}", str(k)) for k in sums):
+            continue
+        if any(isinstance(v, dict) and (not v or set(v) - {"gte", "lte", "gt", "lt"}) for v in where.values()):
+            continue
+        rows = [
+            r for r in tables.find_rows(data) if all(tables._matches(tables._cell(r, k), v) for k, v in where.items())
+        ]
+        if not rows or any(
+            type(r.get(k)) not in (int, float) or abs(r[k]) > 10**16 or not isfinite(r[k])
+            for r in rows
+            for k in sums
+            if isinstance(r, dict)
+        ):
+            continue
+        if not all(isinstance(r, dict) for r in rows):
+            continue
+        if any(
+            (((rec.get("profile") or {}).get("columns") or {}).get(k) or {}).get("summation") == "non-additive"
+            for k in sums
+        ):
+            continue
+        from decimal import Decimal
+
+        if any(
+            not isfinite(float(v)) for v in (entry.get("data") or {}).get("totals", {}).values() if type(v) is float
+        ):
+            continue
+        values = ", ".join(f"{k} {sum(Decimal(str(r[k])) for r in rows):,}" for k in sums)
+        echoed = arg_repair.echoes(data)
+        dates = [
+            next((echoed[k] for k in keys if re.fullmatch(r"\d{4}-\d{2}-\d{2}", echoed.get(k, ""))), "")
+            for keys in (arg_repair.START, arg_repair.END)
+        ]
+        period = f" ({dates[0]} to {dates[1]})" if all(dates) else " (dates unconfirmed)"
+        return f"Search-result subtotal{period} for {len(rows)} of {n} returned matches — {values}. The search may include unrelated matches or omit other records. Overall coverage remains unverified."
+    return ""

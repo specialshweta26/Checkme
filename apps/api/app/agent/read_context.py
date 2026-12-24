@@ -4,6 +4,9 @@ The graph keeps its normal tool registry. Only the per-call view is smaller,
 and expansion can only restore tools already permitted by outer middleware.
 """
 
+import asyncio
+import time
+import json
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.tools import StructuredTool
 
@@ -148,7 +151,48 @@ class ReadContext(AgentMiddleware):
         return handler(self.scoped(request))
 
     async def awrap_model_call(self, request, handler):
-        return await handler(self.scoped(request))
+        request = self.scoped(request)
+        ctx = self.ctx
+        if not ctx.routing.get("analysis") or ctx.pending or ctx.injections or getattr(ctx, "job", None):
+            return await handler(request)
+        from langchain_core.messages import AIMessage, SystemMessage
+
+        started = ctx.routing.setdefault("read_started", time.monotonic())
+        elapsed = time.monotonic() - started
+        calls = ctx.routing.get("read_model_calls", 0) + 1
+        ctx.routing["read_model_calls"] = calls
+        messages = compact_analytics(request.messages)
+        if calls >= 8 or elapsed >= 80:
+            ctx.routing["read_final"] = True
+            system = request.system_message
+            note = "Answer now using only verified current-turn evidence. Disclose missing coverage. Never estimate a total from preview rows or prior replies."
+            if system and isinstance(system.content, str):
+                system = system.model_copy(update={"content": system.content + "\n" + note})
+            elif system:
+                system = system.model_copy(update={"content": [*system.content, {"type": "text", "text": note}]})
+            else:
+                system = SystemMessage(content=note)
+            request = request.override(tools=[], tool_choice=None, system_message=system)
+        elif calls >= 6 and ctx.results and not ctx.routing.get("period_expanded"):
+            local = {
+                "aggregate_result",
+                "group_records",
+                "inspect_result",
+                "reconcile_datasets",
+                "analyze_periods",
+                "report_incomplete",
+                "ask_user",
+                EXPAND,
+            }
+            request = request.override(tools=[t for t in request.tools if tool_scope._tool_name(t) in local])
+        try:
+            async with asyncio.timeout(35):
+                return await handler(request.override(messages=messages))
+        except TimeoutError:
+            ctx.routing["read_final"] = True
+            return AIMessage(
+                content="The analysis model timed out before confirming the result. No verified total is available."
+            )
 
 
 def compact_rules(identity, injection, style):
@@ -288,3 +332,62 @@ def period_messages(messages, ctx):
                 if len(text) < len(msg.content):
                     result[i] = msg.model_copy(update={"content": text})
     return result
+
+
+def compact_analytics(messages):
+    """Shrink stale model-only copies without altering tool call IDs, latest results or stored data."""
+    from langchain_core.messages import ToolMessage
+
+    out = list(messages)
+    for i, m in enumerate(messages[:-2]):
+        if not isinstance(m, ToolMessage) or m.name not in {
+            "search_tools",
+            "get_tool_schema",
+            "inspect_result",
+            "call_tool",
+            "list_connectors",
+        }:
+            continue
+        if not isinstance(m.content, str) or len(m.content) < 1800:
+            continue
+        try:
+            item = json.loads(m.content)
+        except (ValueError, RecursionError):
+            continue
+        if m.name == "call_tool":
+            if (
+                not isinstance(item, dict)
+                or not item.get("result_id")
+                or any(item.get(k) for k in ("error", "errors", "isError", "blocked", "needs_approval"))
+            ):
+                continue
+            small = {
+                k: v
+                for k, v in item.items()
+                if k
+                in {
+                    "result_id",
+                    "scope_warning",
+                    "use_as_total",
+                    "coverage_next",
+                    "partial",
+                    "args_ignored",
+                    "recovery",
+                }
+            }
+            small["note"] = (
+                "Earlier read omitted. Inspect or aggregate the full stored result by ID. Never infer completeness."
+            )
+        elif m.name == "search_tools" and isinstance(item, list):
+            small = [
+                {k: r[k] for k in ("tool_name", "connector_slug") if k in r} for r in item[:16] if isinstance(r, dict)
+            ]
+            if not any(small):
+                continue
+            small = {"earlier_candidates": small, "note": "Parameters omitted. Check schema before calling."}
+        else:
+            continue
+        text = json.dumps(small, ensure_ascii=False)
+        if len(text) < len(m.content):
+            out[i] = m.model_copy(update={"content": text})
+    return out

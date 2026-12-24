@@ -2954,7 +2954,8 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
             issue = coverage.check(ctx,action,tool_name,args,result,rid,requested_metric,evidence_role)
             if issue:
                 ctx.results[-1]["coverage_issue"]=issue
-        skip_file = issue and ctx.routing.get("analysis") and not _full_table(ctx) and not (isinstance(result,dict) and result.get("saved_to_computer_dir"))
+        matches = coverage.matched_rows(result) if cacheable and issue else 0
+        skip_file = issue and (ctx.routing.get("analysis") or matches) and not _full_table(ctx) and not (isinstance(result,dict) and result.get("saved_to_computer_dir"))
         on_computer = await _table_to_computer(ctx, connector_slug, tool_name, rid, result) if _is_user_mcp(conn) and not skip_file else None
         if on_computer is not None:
             payload = on_computer  # the rows are in a file on the computer: a script there computes the answer
@@ -2978,6 +2979,8 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
         if issue:
             notice={"scope_warning":issue,"use_as_total":False,
                     "coverage_next":"Search for a full-scope summary using the original request, date and entity filters. Verify it before reporting. Do not treat this subset as the total."}
+            if matches:
+                notice.update(result_id=rid,coverage_next="Use aggregate_result now on the full stored matches. Inspect and filter exact names and categories with where, sum additive measures only. Report a search-result subtotal with scope caveats. Never transfer to a file for this.")
             payload={**payload,**notice} if isinstance(payload,dict) else {"data":payload,**notice}
         if tool_name not in CATALOG_TOOLS:
             from app.agent import injection
@@ -6299,10 +6302,10 @@ Discover datasets inside a connector via its dataset catalog when summary tools 
     if finished:
         text = unpack(text)
     _c = _time.monotonic()
-    if finished and get_settings().agent_finish_check and finish_check.only_promised(ctx, text):
+    if finished and not ctx.routing.get("read_final") and get_settings().agent_finish_check and finish_check.only_promised(ctx, text):
         text = await _do_what_was_promised(ctx, graph, text, result, progress, callbacks, limit, thread)
         text = unpack(text)
-    if finished and get_settings().agent_finish_check and finish_check.should_check(ctx, text, multi_step=_multi_step(ctx, plan)):
+    if finished and not ctx.routing.get("read_final") and get_settings().agent_finish_check and finish_check.should_check(ctx, text, multi_step=_multi_step(ctx, plan)):
         text = await _finish_what_is_left(ctx, graph, query, text, result, progress, callbacks, limit, thread)
         text = unpack(text)
     timer.mark("finish_check", _c)
@@ -6321,7 +6324,7 @@ Discover datasets inside a connector via its dataset catalog when summary tools 
         except Exception:  # noqa: BLE001 - the reply stands unchecked rather than not at all
             log.warning("fact check skipped", exc_info=True)
     if finished and not ctx.pending and not ctx.question and coverage.unresolved(ctx):
-        text=coverage.warning(coverage.unresolved(ctx))
+        text=coverage.subtotal(ctx) or coverage.warning(coverage.unresolved(ctx))
         ctx.incomplete={"root_cause":text,"tried":[],"next_step":"Verify the full period and scope with an authorized summary or complete dataset."}
     if (ctx.fact_report or {}).get("rewritten") or (ctx.fact_report or {}).get("unverified"):
         suggestions = {}

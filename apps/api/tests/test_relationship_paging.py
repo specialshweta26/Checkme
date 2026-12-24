@@ -99,20 +99,79 @@ async def test_named_month_routes_unfamiliar_metric(monkeypatch):
     from datetime import date
     from unittest.mock import AsyncMock
     from app import llm
-    reply=NS(choices=[NS(message=NS(content='{"operation":"total","entity":"Riverbank","start":"2026-08-01","end":"2026-08-31"}'))])
-    monkeypatch.setattr(llm,"chat_complete",AsyncMock(return_value=reply))
-    monkeypatch.setattr(llm,"small_model",lambda:"mock")
-    plan=await ap.infer(None,"Riverbank throughput for Aug",date(2026,12,23))
-    assert plan.operation=="total" and plan.start==date(2026,8,1)
+
+    reply = NS(
+        choices=[
+            NS(message=NS(content='{"operation":"total","entity":"Riverbank","start":"2026-08-01","end":"2026-08-31"}'))
+        ]
+    )
+    monkeypatch.setattr(llm, "chat_complete", AsyncMock(return_value=reply))
+    monkeypatch.setattr(llm, "small_model", lambda: "mock")
+    plan = await ap.infer(None, "Riverbank throughput for Aug", date(2026, 12, 23))
+    assert plan.operation == "total" and plan.start == date(2026, 8, 1)
     assert coverage.intent("Riverbank sale for Aug month")
 
 
 @pytest.mark.asyncio
 async def test_full_local_count_does_not_end_windows(monkeypatch):
-    monkeypatch.setattr(tables,"_limits",lambda:(10,100,2,2))
+    monkeypatch.setattr(tables, "_limits", lambda: (10, 100, 2, 2))
+
     async def call(args):
-        at=args["offset"]
-        rows={0:[1,2],2:[],4:[3]}.get(at,[])
-        return dict(rows=rows,offset=at,limit=2,totalRows=len(rows),hasMore=at<4)
-    out=await tables.all_pages(await call({"offset":0}),{},call)
-    assert out["rows"]==[1,2,3] and not coverage.incomplete(out)
+        at = args["offset"]
+        rows = {0: [1, 2], 2: [], 4: [3]}.get(at, [])
+        return dict(rows=rows, offset=at, limit=2, totalRows=len(rows), hasMore=at < 4)
+
+    out = await tables.all_pages(await call({"offset": 0}), {}, call)
+    assert out["rows"] == [1, 2, 3] and not coverage.incomplete(out)
+
+
+def test_scoped_evidence_is_distinct_from_overall_total():
+    ctx = deep.RunContext(db=None, user=NS(id="id"), connectors={})
+    data = {"matched": 2, "rows": [{"type": "a", "units": 3}, {"type": "b", "units": 7}]}
+    ctx.query = "Riverbank volume"
+    ctx.results = [
+        dict(
+            result_id="r",
+            args={"query": "Riverbank"},
+            analytics_read=True,
+            data=data,
+            coverage_issue="specialized breakdown cannot establish the overall figure",
+        )
+    ]
+    ctx.derived = [dict(source_tool="aggregate_result", args=dict(result_id="r", sums=["units"], where={"type": "a"}))]
+    assert "units 3" in coverage.subtotal(ctx) and "unverified" in coverage.subtotal(ctx)
+    data["matched"] = 3
+    assert not coverage.subtotal(ctx)
+    data.update(matched=2, hasMore=True)
+    assert not coverage.subtotal(ctx)
+
+
+@pytest.mark.asyncio
+async def test_read_budget_and_stale_preview():
+    from app.agent.read_context import ReadContext
+    from langchain_core.messages import ToolMessage, HumanMessage, SystemMessage
+    from langchain.agents.middleware import ModelRequest
+
+    ctx = deep.RunContext(db=None, user=NS(id="u"), connectors={})
+    ctx.routing.update(analysis=ap.Intent(operation="total"), read_model_calls=7)
+    old = ToolMessage(
+        name="call_tool",
+        tool_call_id="id",
+        content=json.dumps({"result_id": "r1", "scope_warning": "incomplete", "source_data": ["a" * 4000]}),
+    )
+    req = ModelRequest(
+        model=None,
+        tools=[{"name": "call_tool"}],
+        messages=[old, HumanMessage(content="a"), HumanMessage(content="b")],
+        system_message=SystemMessage(content="original"),
+    )
+
+    async def handler(request):
+        assert not request.tools
+        assert "original" in request.system_message.content
+        assert len(request.messages[0].content) < 500 and "incomplete" in request.messages[0].content
+        assert request.messages[0].tool_call_id == "id"
+        return "ok"
+
+    assert await ReadContext(ctx).awrap_model_call(req, handler) == "ok"
+    assert len(old.content) > 4000
