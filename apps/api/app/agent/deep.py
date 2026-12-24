@@ -2971,7 +2971,7 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
             if ctx.call_timings and ctx.call_timings[-1].get("tool") == tool_name:
                 ctx.call_timings[-1]["cut_for_model"] = True
         if ctx.routing.get("analysis") and not ctx.routing.get("period_request") and cacheable and not on_computer and tool_name not in BROWSER_PAGE_TOOLS:
-            payload={"result_id":rid,"source_data":payload,"analysis":"Inspect original columns. Use full result_id for calculations, group_records for breakdowns or reconcile_datasets for overlapping tables. Omit source_data in paths."}
+            payload={"result_id":rid,"source_data":payload,"analysis":"Inspect original columns. Only the inline preview is shortened. Unless a scope warning is present, call aggregate_result or group_records NOW on the original result_id before answering. The worker reads all stored rows even when the preview omits rows. Check actual source coverage. Omit source_data in paths."}
         if ctx.routing.get("period_request") and cacheable and not on_computer:
             from app.agent.periods import period_fields
             payload = {"result_id": rid, "source_data": payload, **period_fields(tool_name, args, result),
@@ -3723,7 +3723,14 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
                 result.get(k) for k in ("error","not_run","args_ignored","reconnect","isError")):
             from app.agent import catalog_index
             await catalog_index.invalidate(ctx)
-        from app.agent.analysis_plan import recovery
+        from app.agent.analysis_plan import recovery, spacing_retry
+        if isinstance(result,dict) and result.get("result_id") and ctx.routing.get("analysis"):
+            rec=next((r for r in ctx.results if r.get("result_id")==result["result_id"]),None)
+            if rec and rec.get("connector_slug")==connector_slug:
+                retry=spacing_retry(ctx,rec)
+                if retry:
+                    # Re-enter the normal authorization, read budget and validation path.
+                    result=await call_user_tool(ctx,connector_slug,rec["tool_name"],retry,**scope)
         return dumps_full(recovery(ctx,result))
 
     async def schedule_task(prompt: str, agent_name: str = "") -> str:

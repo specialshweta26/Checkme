@@ -175,3 +175,15 @@ async def test_read_budget_and_stale_preview():
 
     assert await ReadContext(ctx).awrap_model_call(req, handler) == "ok"
     assert len(old.content) > 4000
+
+
+def test_empty_read_retry_only_for_search():
+    ctx = deep.RunContext(db=None, user=NS(id="u"), connectors={})
+    ctx.routing["analysis"] = ap.Intent(operation="group", entity="Rivermist", variants=["Other", "River Mist"])
+    rec = dict(
+        analytics_read=True, tool_name="get_items", args={"search": "Rivermist", "month": "2026-05"}, data={"items": []}
+    )
+    assert ap.spacing_retry(ctx, dict(rec, data={"items": [], "hasMore": True})) is None
+    assert ap.spacing_retry(ctx, dict(rec, args={"account": "Rivermist"})) is None
+    assert ap.spacing_retry(ctx, rec) == {"search": "River Mist", "month": "2026-05"}
+    assert ap.spacing_retry(ctx, rec) is None

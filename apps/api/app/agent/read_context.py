@@ -162,7 +162,32 @@ class ReadContext(AgentMiddleware):
         calls = ctx.routing.get("read_model_calls", 0) + 1
         ctx.routing["read_model_calls"] = calls
         messages = compact_analytics(request.messages)
-        if calls >= 8 or elapsed >= 80:
+        from app.agent import tables, coverage
+
+        available = next(
+            (
+                r
+                for r in reversed(ctx.results)
+                if r.get("analytics_read")
+                and not r.get("coverage_issue")
+                and not coverage.incomplete(r["data"])
+                and tables.find_rows(r["data"])
+            ),
+            None,
+        )
+        due = calls >= 8 or elapsed >= 80
+        local_step = (
+            due
+            and available
+            and not ctx.derived
+            and not ctx.routing.get("read_final")
+            and not ctx.routing.get("last_aggregation")
+        )
+        if local_step:
+            ctx.routing["last_aggregation"] = True
+            tools = [t for t in request.tools if tool_scope._tool_name(t) in {"group_records", "aggregate_result"}]
+            request = request.override(tools=tools)
+        elif due:
             ctx.routing["read_final"] = True
             system = request.system_message
             note = "Answer now using only verified current-turn evidence. Disclose missing coverage. Never estimate a total from preview rows or prior replies."
@@ -173,7 +198,7 @@ class ReadContext(AgentMiddleware):
             else:
                 system = SystemMessage(content=note)
             request = request.override(tools=[], tool_choice=None, system_message=system)
-        elif calls >= 6 and ctx.results and not ctx.routing.get("period_expanded"):
+        elif calls >= 6 and available and not ctx.routing.get("period_expanded"):
             local = {
                 "aggregate_result",
                 "group_records",
