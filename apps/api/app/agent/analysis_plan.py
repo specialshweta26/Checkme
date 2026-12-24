@@ -138,6 +138,7 @@ def recovery(ctx, result):
 
 
 class Group(BaseModel):
+    finish: bool = Field(default=False,description="True to answer a simple single-source table request directly when this covers every requested metric and dimension. False for comparisons, narrative or unresolved filters.")
     result_id: str
     path: list[str] = Field(default_factory=list, max_length=10)
     dimensions: list[str] = Field(max_length=6)
@@ -281,6 +282,9 @@ def tool(ctx):
             ctx.derived.append({"source_tool": "group_records", "args": g.model_dump(), "data": out})
             ctx.used_tools.append("group_records")
             ctx.routing["grouped"] = True
+            if g.finish and ctx.routing.get("fast_context"):
+                from app.agent import fast_analysis
+                ctx.routing["table_answer"]=fast_analysis.present(ctx,g,out)
             state = ctx.routing.get("semantic")
             if state and not g.lookup_id and not g.path:
                 from app.agent import analytical_routes

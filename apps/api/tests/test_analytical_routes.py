@@ -110,3 +110,55 @@ async def test_worker_inline(monkeypatch):
     assert "visits 5" in ar.partial(c)
     c.routing["plan"] = {"conflict": "conflict"}
     assert not ar.partial(c)
+
+
+def test_simple_table_and_refusal_of_ambiguous_scope():
+    from app.agent import fast_analysis
+
+    ctx, p, r = fixture()
+    p.standalone_connector_read = True
+    g = ap.Group(result_id="r1", dimensions=["district"], measures=["visits"], finish=True)
+    out = ap.compute(ctx, g)
+    assert "5 visits" in fast_analysis.present(ctx, g, out)
+    r["data"]["hasMore"] = True
+    assert not fast_analysis.present(ctx, g, out)
+    del r["data"]["hasMore"]
+    ctx.routing["period_expanded"] = True
+    assert not fast_analysis.present(ctx, g, out)
+
+
+def test_history_compaction_and_expansion():
+    from app.agent import fast_analysis
+    from app.agent.turn_context import with_turn_context
+    from langchain_core.messages import HumanMessage, AIMessage
+
+    c, p, _ = fixture()
+    p.standalone_connector_read = True
+    c.routing["fast_context"] = "current hints"
+    msgs = with_turn_context(
+        [HumanMessage(content="irrelevant"), AIMessage(content="old answer"), HumanMessage(content=c.query)],
+        "old hints",
+    )
+    compact = fast_analysis.compact(c, msgs)
+    assert len(compact) == 2 and "current hints" in compact[0].content
+    assert "old hints" in msgs[2].content
+    p.standalone_connector_read = False
+    assert fast_analysis.compact(c, msgs) == msgs
+
+
+@pytest.mark.asyncio
+async def test_prepared_group_read(monkeypatch):
+    from app.agent import multiplan
+    from sqlalchemy.ext.asyncio import AsyncSession
+    from unittest.mock import AsyncMock
+
+    c, p, r = fixture()
+    c.db = AsyncSession()
+    p.standalone_connector_read = True
+    monkeypatch.setattr(deep, "_is_user_mcp", lambda x: True)
+    discover = AsyncMock(return_value="catalog")
+    monkeypatch.setattr(multiplan, "discover_reads", discover)
+    c.query = "Hilltop orders by district last 5 days"
+    assert await multiplan.prepare(c) == "catalog"
+    assert "Hilltop" not in discover.await_args.args[1]
+    await c.db.close()

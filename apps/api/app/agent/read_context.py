@@ -157,6 +157,14 @@ class ReadContext(AgentMiddleware):
             return await handler(request)
         from langchain_core.messages import AIMessage, SystemMessage
 
+        answer=ctx.routing.pop("table_answer",None)
+        if answer and not ctx.routing.get("period_expanded") and request.messages:
+            from app.agent import coverage
+            last=request.messages[-1]
+            if (getattr(last,"name","")=="group_records" and getattr(last,"status","success")=="success"
+                    and len(ctx.derived)==1 and not coverage.unresolved(ctx)):
+                ctx.routing["read_final"]=True
+                return AIMessage(content=answer)
         started = ctx.routing.setdefault("read_started", time.monotonic())
         elapsed = time.monotonic() - started
         calls = ctx.routing.get("read_model_calls", 0) + 1
@@ -231,7 +239,7 @@ missing context or a mismatched plan call expand_read_context to restore ordinar
 For call_tool include requested_metric copied from the question and evidence_role outside args.
 Use context for identifier discovery, subset for partial facts, overall for full evidence. Search schemas for dated
 detail records by identifier if a summary cannot filter the entity. Batch independent reads. Use current filters and dates. If a tool result is already present, use it without repeating the call.
-Verify source, units, scope, filters, timeframe, pagination and completeness. Never invent or alter figures,
+Verify source, units, scope, filters, timeframe, pagination and completeness. When a user references an earlier total, compare refresh times and filter echoes. Preserve the earlier snapshot if available. Show the new breakdown and difference separately when the snapshot cannot be reproduced. Do not force totals to agree. Never invent or alter figures,
 claim a subset as a total or treat errors as empty data. Use source summaries or aggregate_result for math.
 A shortened preview is never evidence of a complete table. Inspect or aggregate the full saved result by result_id
 before calculating anything from preview rows. If the source is incomplete, expand and verify or state the gap.
@@ -292,7 +300,12 @@ def reduced_request(request, scoped, ctx):
         ]
     else:
         content = replace(content)
-    messages = relevant(list(request.messages), (ctx.routing.get("semantic") or {}).get("text") or ctx.query)
+    from app.agent import fast_analysis
+    initial=list(request.messages)
+    if ctx.routing.get("fast_context"):
+        initial=fast_analysis.compact(ctx,initial)
+        scoped=fast_analysis.stage_tools(ctx,scoped)
+    messages = relevant(initial, (ctx.routing.get("semantic") or {}).get("text") or ctx.query)
     if ctx.routing.get("period_request") or ctx.routing.get("analysis"):
         messages = period_messages(messages, ctx)
     info = (ctx.routing.get("semantic") or {}).get("info", {})

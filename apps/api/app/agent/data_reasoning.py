@@ -50,6 +50,8 @@ def routine_period_stage(ctx, messages):
     if ctx is None or not messages:
         return False
     routing = getattr(ctx, "routing", {})
+    if routing.get("fast_context") and not routing.get("period_expanded") and not ctx.pending and not ctx.injections:
+        return True
     if not routing.get("period_request") or routing.get("period_expanded") or ctx.pending or ctx.injections:
         return False
     last = messages[-1]
