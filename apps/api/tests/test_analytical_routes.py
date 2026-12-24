@@ -186,3 +186,22 @@ async def test_scoped_prior_rebinds_dates_without_replaying_unknown_arguments(mo
     entry["args"] = json.dumps(args)
     entry["revision"] = "obsolete"
     assert not await fast_analysis.previous(ctx)
+
+
+def test_read_keeps_scoped_aggregation_without_clearing_trust_guard():
+    from app.agent import fast_analysis
+
+    ctx, plan, row = fixture()
+    plan.standalone_connector_read = True
+    deep.note_untrusted(ctx)
+    assert not fast_analysis.standalone(ctx)
+    ctx.routing["fast_context"] = "scoped before retrieval"
+    g = ap.Group(result_id="r1", dimensions=["district"], measures=["visits"], finish=True)
+    out = ap.compute(ctx, g)
+    assert "5 visits" in fast_analysis.present(ctx, g, out)
+    assert ctx.untrusted_seen
+    ctx.results.append({"analytics_read": False})
+    assert not fast_analysis.standalone(ctx)
+    ctx.results.pop()
+    ctx.injections.append("blocked")
+    assert not fast_analysis.present(ctx, g, out)

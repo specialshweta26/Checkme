@@ -17,7 +17,16 @@ def standalone(ctx):
         and not ctx.pending
         and not ctx.injections
         and not ctx.confirmations
-        and not ctx.untrusted_seen
+        # Connector responses stay untrusted for approval and injection checks.
+        # An already scoped read can still use compact context and local arithmetic.
+        and (
+            not ctx.untrusted_seen
+            or (
+                ctx.routing.get("fast_context")
+                and ctx.results
+                and all(r.get("analytics_read") for r in ctx.results)
+            )
+        )
         and not ctx.task_state
         and not ctx.teammate_depth
         and not ctx.group
