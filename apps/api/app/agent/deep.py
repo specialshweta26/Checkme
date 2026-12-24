@@ -2976,6 +2976,10 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
             from app.agent.periods import period_fields
             payload = {"result_id": rid, "source_data": payload, **period_fields(tool_name, args, result),
                        "analysis": "Use analyze_periods for daily rows or summarize_periods for full-range totals on this result_id. Use ORIGINAL paths (omit source_data)."}
+        if isinstance(payload,dict) and ctx.routing.get("analysis") and cacheable:
+            from app.agent.analytical_routes import scope_notes
+            if notes:=scope_notes(result):
+                payload=dict(payload,column_coverage=notes)
         if issue:
             notice={"scope_warning":issue,"use_as_total":False,
                     "coverage_next":"Search for a full-scope summary using the original request, date and entity filters. Verify it before reporting. Do not treat this subset as the total."}
@@ -3149,6 +3153,8 @@ class CallToolInput(BaseModel):
 
 
 class ScopedCallInput(CallToolInput):
+    local_dimensions: list[str] | None = Field(default=None,max_length=6,description="Optional worker grouping fields from the result schema. Never sent to provider.")
+    local_measures: list[str] | None = Field(default=None,max_length=6,description="Optional additive fields to sum on all stored rows with this read.")
     requested_metric: str | None = Field(default=None, max_length=100, description="For analytics, quote the exact measure phrase from the user. Map equivalent concepts by meaning using the schema, even if tool names differ. Reuse the phrase across sources.")
     evidence_role: Literal["overall","subset","context"] | None = Field(default=None, description="Does this read cover the requested scope, only one slice, or supporting context? Decide from the tool description, filters and grain.")
 
@@ -3711,7 +3717,8 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         return dumps_full(out)
 
     async def call_tool(connector_slug: str, tool_name: str, args: dict[str, Any] | None = None,
-                        requested_metric: str | None = None, evidence_role: str | None = None) -> str:
+                        requested_metric: str | None = None, evidence_role: str | None = None,
+                        local_dimensions: list[str] | None = None, local_measures: list[str] | None = None) -> str:
         """Run a tool on one of this user's connectors now. Do not use this to send or fetch if the user named a future time — call schedule_task instead. Catalog/search/resolve/list tools are not answers. Results come back whole; only one too big for the model shows the first rows of each list, and inspect_result reads the rest."""
         from app.agent.period_memory import interval_redirect
         redirect = interval_redirect(ctx,connector_slug,tool_name,args)
@@ -3731,6 +3738,21 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
                 if retry:
                     # Re-enter the normal authorization, read budget and validation path.
                     result=await call_user_tool(ctx,connector_slug,rec["tool_name"],retry,**scope)
+        if isinstance(result,dict) and result.get("result_id") and ctx.routing.get("analysis") and local_measures:
+            from app.agent import analysis_plan, analytical_routes
+            rid=result["result_id"]
+            rec=next((r for r in ctx.results if r.get("result_id")==rid),None)
+            if rec and rec.get("connector_slug")==connector_slug and not rec.get("coverage_issue"):
+                g=analysis_plan.Group(result_id=rid,dimensions=local_dimensions or [],measures=local_measures)
+                try:
+                    summary=analysis_plan.compute(ctx,g,group_limit=30)
+                except (ValueError,TypeError,KeyError,IndexError,ArithmeticError):
+                    result=dict(result,calculation_note="Check column names and scope. Use stored result_id without fetching again.")
+                else:
+                    ctx.derived.append(dict(source_tool="group_records",args=g.model_dump(),data=summary))
+                    ctx.used_tools.append("group_records")
+                    analytical_routes.remember(ctx,rec,g.dimensions,g.measures,None)
+                    result=dict(result_id=rid,worker_summary=summary,column_coverage=analytical_routes.scope_notes(rec["data"]),scope="Matched rows only. Confirm entity, units and source scope.")
         return dumps_full(recovery(ctx,result))
 
     async def schedule_task(prompt: str, agent_name: str = "") -> str:
@@ -3758,6 +3780,8 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         if row.get("coverage_issue") and isinstance(out,dict):
             out.update(scope_warning=row["coverage_issue"],use_as_total=False)
         if isinstance(out, dict) and not out.get("error"):
+            from app.agent import analytical_routes
+            analytical_routes.remember(ctx,row,group_by,sums,where)
             # Totals over every row, worked out by Lumio: the reply may quote them (the figure check accepts them).
             ctx.derived.append({"source_tool": "aggregate_result", "args": {"result_id": row.get("result_id"), "where": where,
                                 "group_by": group_by, "sums": sums}, "data": out})  # fmt: skip
@@ -6139,7 +6163,12 @@ async def _run_deep_agent(
             today = read_binding.local_day(ctx)
             intent = await analysis_plan.infer(ctx, read_text, today)
             if intent:
+                from app.agent import analytical_routes
+                analytical_routes.restore(ctx,intent)
                 ctx.routing["analysis"] = intent
+                ctx.turn_context += f"""
+Use these resolved dates for this request ({intent.start} through {intent.end} inclusive when specified). Recompute relative dates each turn, including today unless explicitly excluded. Ignore stale history dates. Try the first plausible spaced form from variants for compound names. Choose a single exact-range grouped read when possible. Prefer a source returning the requested dimensions and additive quantities even when another metric requires a different source. Never drop a verified metric just because another is unavailable. Disclose missing measures, channel or row restrictions. Do not infer monetary value from units. If columns are known, pass local_dimensions and local_measures outside args to compute on the worker in the same call.
+"""
                 ctx.turn_context += """
 Discover datasets inside a connector via its dataset catalog when summary tools cannot filter the requested entity. Identify dated fact tables and dimension tables by schema and grain. Prefer a bounded fact read with date and entity filters. Use profile relationship candidates to validate joins against full rows. Mark exploratory catalogs and identifier lookups as context. Interpret grouping and spelling from the original request. A date range is a filter unless separate time buckets are requested. Use the most direct authorized read with the required entity and date grain. For a named entity and a specific month or date window, prefer a date-filterable dataset over rankings. Read the dataset catalog first if no direct exact filter is documented. Use aggregate_result over stored rows instead of file writes. If a lookup yields identifiers, search for detailed facts accepting those identifiers and both date bounds before trying any broader summary. Check whether filters are actually supported. Prefer dated transaction lines when summaries lack entity filters. Batch independent read calls together using current schemas. Reuse full stored results. If two relevant datasets exist, use reconcile_datasets once to compare equivalent measures and groups, check definitions, units, dates, channels, exclusions and coverage. Never sum overlapping sources or infer mismatches from previews. Prefer exact requested scope, disclose material discrepancies and unresolved limitations. Stop when evidence suffices; do not fetch redundant sources.
 """
@@ -6331,7 +6360,8 @@ Discover datasets inside a connector via its dataset catalog when summary tools 
         except Exception:  # noqa: BLE001 - the reply stands unchecked rather than not at all
             log.warning("fact check skipped", exc_info=True)
     if finished and not ctx.pending and not ctx.question and coverage.unresolved(ctx):
-        text=coverage.subtotal(ctx) or coverage.warning(coverage.unresolved(ctx))
+        from app.agent import analytical_routes
+        text=analytical_routes.partial(ctx) or coverage.subtotal(ctx) or coverage.warning(coverage.unresolved(ctx))
         ctx.incomplete={"root_cause":text,"tried":[],"next_step":"Verify the full period and scope with an authorized summary or complete dataset."}
     if (ctx.fact_report or {}).get("rewritten") or (ctx.fact_report or {}).get("unverified"):
         suggestions = {}

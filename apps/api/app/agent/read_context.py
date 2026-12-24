@@ -386,6 +386,8 @@ def compact_analytics(messages):
                 or any(item.get(k) for k in ("error", "errors", "isError", "blocked", "needs_approval"))
             ):
                 continue
+            if item.get("worker_summary"):
+                continue
             small = {
                 k: v
                 for k, v in item.items()
@@ -395,6 +397,7 @@ def compact_analytics(messages):
                     "scope_warning",
                     "use_as_total",
                     "coverage_next",
+                    "column_coverage",
                     "partial",
                     "args_ignored",
                     "recovery",
@@ -403,6 +406,11 @@ def compact_analytics(messages):
             small["note"] = (
                 "Earlier read omitted. Inspect or aggregate the full stored result by ID. Never infer completeness."
             )
+        elif m.name == "get_tool_schema" and isinstance(item,dict) and not item.get("error") and item.get("tool_name") and i<len(messages)-5:
+            schema=item.get("parameters") or {}
+            if not isinstance(schema,dict) or not isinstance(schema.get("properties"),dict):
+                continue
+            small={"tool_name":item["tool_name"],"fields":list(schema["properties"])[:40],"note":"Older schema abbreviated. Recheck live schema before reuse."}
         elif m.name == "search_tools" and isinstance(item, list):
             small = [
                 {k: r[k] for k in ("tool_name", "connector_slug") if k in r} for r in item[:16] if isinstance(r, dict)

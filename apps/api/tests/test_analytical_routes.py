@@ -1,0 +1,112 @@
+import json
+from datetime import date
+from types import SimpleNamespace as NS
+
+import pytest
+from app.agent import analytical_routes as ar, analysis_plan as ap, deep, coverage, periods
+
+
+def fixture():
+    ctx = deep.RunContext(
+        db=None,
+        user=NS(id="id"),
+        connectors={"src": NS(provider="custom")},
+        query="Hilltop visits by district last 5 days",
+    )
+    plan = ap.Intent(
+        operation="group",
+        entity="Hilltop",
+        start=date(2026, 5, 1),
+        end=date(2026, 5, 5),
+        dimensions=["district"],
+        metrics=["visits"],
+    )
+    ctx.routing.update(analysis=plan, semantic={"plans": {}})
+    args = {"q": "Hill Top", "from": "2026-05-01", "to": "2026-05-05"}
+    row = dict(
+        analytics_read=True,
+        connector_slug="src",
+        tool_name="get_records",
+        args=args,
+        result_id="r1",
+        data={**args, "rows": [{"district": "a", "visits": 2}, {"district": "b", "visits": 3}]},
+    )
+    ctx.results = [row]
+    return ctx, plan, row
+
+
+def test_rank_grain_and_recovery():
+    ctx, p, r = fixture()
+    rows = {
+        ("src", k): dict(tool_name=k, description=d, read_only=True)
+        for k, d in [
+            ("get_months", "Visits by district, whole months only"),
+            ("get_records", "Exact date range district visits"),
+            ("get_other", "Daily visits"),
+        ]
+    }
+    scores = dict.fromkeys(rows, 0)
+    ar.rank(ctx, rows, scores, p)
+    assert max(scores, key=scores.get) == ("src", "get_records")
+    assert ar.recover(ctx, r) == [("src", "get_other")]
+    ctx.connectors.clear()
+    assert not ar.recover(ctx, r)
+
+
+def test_resolve_spacing_only_after_verified_read():
+    c, p, r = fixture()
+    ar.remember(c, r, ["district"], ["visits"], None)
+    s = c.routing["semantic"]
+    assert "Hill" not in str(s) and "2026" not in str(s)
+    s["plans"] = {"prior": {"spacing": s["spacing"]}}
+    ar.restore(c, p)
+    assert p.variants == ["hill top"]
+    p.entity = "Another"
+    p.variants = []
+    ar.restore(c, p)
+    assert p.variants == []
+
+
+@pytest.mark.parametrize("issue", ["date", "incomplete", "bad_column"])
+def test_no_invalid_shape(issue):
+    c, p, r = fixture()
+    if issue == "date":
+        r["data"]["from"] = "2026-04-30"
+    if issue == "incomplete":
+        r["data"]["hasMore"] = True
+    if issue == "bad_column":
+        r["data"]["rows"][0]["visits"] = None
+    ar.remember(c, r, ["district"], ["visits"], None)
+    assert "group_shape" not in c.routing["semantic"]
+
+
+def test_date_and_column_evidence():
+    c, p, r = fixture()
+    assert ar.check_dates(p, r["args"], {"monthGrain": True})
+    assert ar.check_dates(p, {**r["args"], "to": "2026-05-04"}, r["data"])
+    assert not ar.check_dates(p, r["args"], r["data"])
+    assert ar.scope_notes({"totalColumns": 5, "columns": ["a", "b"]})
+    assert periods.calendar_window("last 5 days", date(2026, 5, 5))[:2] == (p.start, p.end)
+
+
+@pytest.mark.asyncio
+async def test_worker_inline(monkeypatch):
+    c, p, r = fixture()
+
+    async def invoke(ctx, slug, tool, args, **kwargs):
+        assert args == r["args"] and not kwargs
+        return {"result_id": "r1"}
+
+    monkeypatch.setattr(deep, "call_user_tool", invoke)
+    call = next(t for t in deep.harness_tools(c) if t.name == "call_tool")
+    result = json.loads(
+        await call.coroutine("src", "get_records", r["args"], local_dimensions=["district"], local_measures=["visits"])
+    )
+    assert result["worker_summary"]["totals"] == {"visits": "5"}
+    c.routing["coverage"] = {
+        "visits": {"evidence": {"r1"}, "issues": set()},
+        "other": {"issues": {"missing"}, "evidence": set()},
+    }
+    assert "visits 5" in ar.partial(c)
+    c.routing["plan"] = {"conflict": "conflict"}
+    assert not ar.partial(c)

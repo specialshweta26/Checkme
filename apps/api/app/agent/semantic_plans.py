@@ -248,7 +248,7 @@ async def finish(ctx, finished):
                 key,
                 field,
                 json.dumps(
-                    dict(at=time.time(), steps=seen, vec=vec, slots=slots, period=recipe, group_shape=group_shape)
+                    dict(at=time.time(), steps=seen, vec=vec, slots=slots, period=recipe, group_shape=group_shape, spacing=state.get("spacing") if group_shape else None)
                 ),
             )
             await r.expire(key, state["ttl"])

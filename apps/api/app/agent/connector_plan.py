@@ -211,6 +211,9 @@ async def shortlist(ctx, query, rows, *, broad=False, readonly=False, offset=0):
         concept=terms(" ".join([intent.discovery,*intent.dimensions]))
         for k,v in pool.items():
             scores[k]=score(v,q,tokens)+3*len(concept & terms(k[1]))+len(concept & terms(str(v.get("description",""))))
+    if intent:
+        from app.agent import analytical_routes
+        analytical_routes.rank(ctx,pool,scores,intent)
     from app.connectors.mcp_policy import aggregate_options
     controls = {k: aggregate_options(row.get("parameters") or
                 ((getattr(ctx,"gateway_args",{}).get(k) or {}).get("schema"))) for k,row in pool.items()}
@@ -230,7 +233,7 @@ async def shortlist(ctx, query, rows, *, broad=False, readonly=False, offset=0):
                 cached = await get_redis().get(cache_key)
             if cached:
                 choice = next((k for k in order if digest(k) == cached.decode() and safe(pool[k])), None)
-                if choice and coverage.rank(goal,choice[1]) >= 0:
+                if choice and coverage.rank(goal,choice[1]) >= 0 and (not intent or scores[choice]>=scores[order[0]]):
                     order.remove(choice)
                     order.insert(0, choice)
                     hit = True
@@ -246,6 +249,8 @@ async def shortlist(ctx, query, rows, *, broad=False, readonly=False, offset=0):
             if i >= 2:
                 item.pop("parameters", None)
             item["description"] = str(item.get("description", ""))[:220]
+        if ctx.routing.get("capabilities",{}).get(k,{}).get("date_mismatch"):
+            item["scope_note"]="Monthly granularity cannot isolate these dates. Prefer an exact range."
         if controls[k]:
             item["source_aggregation"] = controls[k]
         output.append(item)

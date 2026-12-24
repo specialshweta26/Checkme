@@ -121,6 +121,7 @@ def recovery(ctx, result):
     issue = (row or {}).get("coverage_issue")
     empty = isinstance(data, dict) and any(v == [] for v in data.values()) and not tables.find_rows(data)
     if issue or empty or result.get("error") or result.get("args_ignored"):
+        from app.agent import analytical_routes
         ctx.routing["analysis_retries"] = ctx.routing.get("analysis_retries", 0) + 1
         if ctx.routing["analysis_retries"] <= 4:
             return dict(
@@ -128,6 +129,7 @@ def recovery(ctx, result):
                 recovery={
                     "reason": issue or "inspect empty or failed read",
                     "variants": plan.variants,
+                    "authorized_alternatives": analytical_routes.recover(ctx,row) if row and row.get("connector_slug") else [],
                     "next": "If a ranked or summary report cannot establish the total, discover the dataset catalog now. Find dated facts and a product or entity master dynamically. Read the dated facts with the name and requested bounds, validate the returned scope and aggregate stored rows. Do not write a file for this. Check pagination and try an alternative spelling on empty results. Do not repeat identical reads or infer zero.",
                 },
             )
@@ -248,6 +250,7 @@ def compute(ctx, g, *, group_limit=100):
     if any(isinstance(sent.get(k), int) and 0 < sent[k] <= len(rows) for k in caps):
         raise ValueError("Possible row cap reached; paginate or increase limit")
     return {
+        "groups_shown":min(len(groups),group_limit),
         "source_rows": len(rows),
         "matched": count,
         "group_count": len(groups),
@@ -262,7 +265,7 @@ def compute(ctx, g, *, group_limit=100):
             {"values": key, "sums": dict(zip(g.measures, map(str, vals)))}
             for key, vals in sorted(groups.items(), key=lambda p: -p[1][0])[:group_limit]
         ],
-        "note": "Totals cover matched rows only. Confirm full source coverage and filters. At most 100 groups displayed.",
+        "note": f"Totals cover matched rows only. Confirm full source coverage and filters. At most {group_limit} groups displayed.",
     }
 
 

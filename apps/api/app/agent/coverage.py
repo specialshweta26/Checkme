@@ -286,6 +286,9 @@ def check(ctx, action, tool, args, data, rid, requested_metric=None, evidence_ro
     reason = problem(
         query, action, sent, data, deep._now(getattr(ctx.user, "timezone", "")).date(), grouped=grouped or exhaustive
     )
+    if not reason and evidence_role!="context" and ctx.routing.get("analysis"):
+        from app.agent.analytical_routes import check_dates
+        reason=check_dates(ctx.routing["analysis"],sent,data)
     if evidence_role == "context" and ctx.routing.get("analysis"):
         # Discovery tables may resolve identifiers. They cannot supply a total
         # or create a separate requested measure for each exploratory tool.
