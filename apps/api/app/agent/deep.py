@@ -6152,7 +6152,15 @@ async def _run_deep_agent(
     suggest = chat_ui and interactive and not confirmations and not untrusted_input
     if suggest:
         prompt += followups.RULE
-    if not matched_skills and not ctx.task_state and not images and not recent_files and not confirmations:
+    # Prior output paths should not disable a new, independent connector read.
+    independent = None
+    if (recent_files and interactive and not images and not confirmations and not untrusted_input and not group
+            and not mentions and not _coding_agent(workspace_agent) and not ctx.pending and ctx.connectors):
+        from app.agent import analysis_plan, read_binding
+        candidate = await analysis_plan.infer(ctx,connector_plan.request(ctx,query) or "",read_binding.local_day(ctx))
+        if candidate and candidate.standalone_connector_read:
+            independent = candidate
+    if not matched_skills and not ctx.task_state and not images and (not recent_files or independent) and not confirmations:
         if not teammate_depth and not fresh_read:
             plan_hint = await semantic_plans.recall(ctx, query)
         from app.agent import periods, read_binding
@@ -6161,7 +6169,7 @@ async def _run_deep_agent(
             from app.agent import analysis_plan
             read_text = connector_plan.request(ctx, query) or ""
             today = read_binding.local_day(ctx)
-            intent = await analysis_plan.infer(ctx, read_text, today)
+            intent = independent or await analysis_plan.infer(ctx, read_text, today)
             if intent:
                 from app.agent import analytical_routes
                 analytical_routes.restore(ctx,intent)
