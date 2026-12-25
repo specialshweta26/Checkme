@@ -127,6 +127,7 @@ def remember(ctx, row, dimensions, measures, where):
         return
     shape = dict(dimensions=dimensions, measures=measures)
     state["group_shape"] = shape
+    state["verified_group"] = shape
     for v in args.values():
         if (
             isinstance(v, str)

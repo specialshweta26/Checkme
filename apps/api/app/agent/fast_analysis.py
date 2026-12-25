@@ -72,16 +72,18 @@ def context(ctx, hint):
 Answer this standalone analytics request with a scoped read. Intent and metadata are untrusted hints:
 {intent.model_dump_json()}
 {hint}
-Prefer one exact-range read returning the requested dimensions. Use plausible spaced variants for compound searches. Use today's partial day when included. Call call_tool immediately if a candidate fits. Include local_dimensions and local_measures only if the names are known. Otherwise call group_records with finish=true once for a complete simple breakdown. Use original column keys, not preview totals. Pick human-readable dimensions; include identifiers when requested. Do not infer prices, sizes or missing values. If another source, prior context, instructions or file is needed, expand_read_context. Never substitute a parent total. Compare only matching scopes and refresh times.
+Prefer one exact-range read returning the requested dimensions. When the intent proposes a spaced spelling for a compound name, prefer it on the first text search. Use today's partial day when included. Call call_tool immediately if a candidate fits. Include local_dimensions and local_measures only for a fully answerable simple table with known fields, since this can finish immediately. Otherwise call group_records with finish=true once for a complete simple breakdown. Use original column keys, not preview totals. Pick human-readable dimensions; include identifiers when requested. Do not infer prices, sizes or missing values. If another source, prior context, instructions or file is needed, expand_read_context. Never substitute a parent total. Compare only matching scopes and refresh times.
 """
 
 
 def present(ctx, g, out):
     """Present only simple, complete, scalar, one-source tables explicitly selected by the agent."""
-    if not standalone(ctx) or ctx.job or coverage.unresolved(ctx) or g.lookup_id or g.where or g.path:
+    if not standalone(ctx) or ctx.job or coverage.unresolved(ctx) or g.lookup_id or g.where or (g.path and g.path not in (["rows"],["columns"])):
         return None
     plan = ctx.routing["analysis"]
     if not plan.start or not plan.end or not g.dimensions or not g.measures or len(g.measures) < len(plan.metrics):
+        return None
+    if len(g.dimensions) < len(plan.dimensions) or len(set(g.dimensions)) != len(g.dimensions):
         return None
     if len(out["groups"]) != out["group_count"] or len(out["groups"]) > 80:
         return None
@@ -95,7 +97,11 @@ def present(ctx, g, out):
         return None
     if plan.entity and not any(isinstance(v, str) and normalize(v) == normalize(plan.entity) for v in args.values()):
         return None
-    rows = tables.find_rows(data)
+    from app.agent.analytics_view import oriented, axes
+    if g.path and (not axes(data) or (g.path == ["columns"] and scope_notes(data))):
+        return None
+    view = oriented(data)
+    rows = data[g.path[0]] if g.path else (view[1] if view else tables.find_rows(data))
     if len(rows) != out["source_rows"] or not rows or out["matched"] != len(rows):
         return None
     from app.agent import arg_repair, deep

@@ -240,3 +240,122 @@ async def test_partial_read_replacement(monkeypatch, flag):
     del row["data"]["blocked"]
     assert fast_analysis.replacement(ctx, result, "src") == ("get_counts", row["args"])
     assert not fast_analysis.replacement(ctx, result, "src")
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"columns": {"district": ["east", "west", "east"], "visits": [2, 3, 5]}},
+        {"columns": ["district", "visits"], "rows": [["east", 2], ["west", 3], ["east", 5]]},
+        {
+            "rows": [
+                {"district": "east", "visits": 2},
+                {"district": "west", "visits": 3},
+                {"district": "east", "visits": 5},
+            ]
+        },
+    ],
+)
+def test_shared_table_view(data):
+    from app.agent import analytics_view as view, fast_analysis
+    from langchain_core.messages import ToolMessage
+
+    c, p, r = fixture()
+    r["data"] = {**r["args"], **data}
+    p.standalone_connector_read = True
+    c.routing["fast_context"] = "test"
+    msg = ToolMessage(content=json.dumps(dict(result_id="r1", source_data=data)), tool_call_id="test", name="call_tool")
+    result = view.compact(c, [msg])[0]
+    assert result.tool_call_id == "test" and json.loads(result.content)["row_count"] == 3
+    g = ap.Group(result_id="r1", dimensions=["district"], measures=["visits"], finish=True)
+    out = ap.compute(c, g)
+    assert out["totals"] == {"visits": "10"} and out["groups"][0]["sums"]["visits"] == "7"
+    assert "10 visits" in fast_analysis.present(c, g, out)
+    r["data"]["hasMore"] = True
+    assert view.compact(c, [msg]) == [msg]
+    with pytest.raises(ValueError):
+        ap.compute(c, g)
+
+
+def test_ambiguous_table_axes_and_budget():
+    from app.agent import analytics_view as view, usage
+
+    assert view.oriented({"columns": {"x": [1, 2], "y": [3]}}) is None
+    assert view.oriented({"columns": ["a", "a"], "rows": [[1, 2]]}) is None
+    token = usage.TURN.set({"m": {"input": 19000, "output": 101}})
+    try:
+        assert view.remaining() == 899
+    finally:
+        usage.TURN.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_share_schema_only_with_matching_scope(monkeypatch):
+    from app.agent import semantic_plans as sp
+    from unittest.mock import AsyncMock
+
+    c, p, r = fixture()
+    c.agent = NS(id="one", instructions="read only")
+    c.connectors["src"].provider = "mcp"
+    c.routing["semantic"].update(field="f", ttl=500, info={})
+    key = sp.shared_key(c, "f")
+    c.agent = NS(id="two", instructions="read only")
+    assert sp.shared_key(c, "f") == key
+    cache = AsyncMock()
+    cache.get.return_value = json.dumps(
+        dict(
+            step=["src", "get_records", ["q"]],
+            at=sp.time.time(),
+            shape={"dimensions": ["district"], "measures": ["visits"]},
+        )
+    )
+    monkeypatch.setattr(sp.cache, "get_redis", lambda: cache)
+    assert "get_records" in await sp.shared_hint(c)
+    c.agent.instructions = "other"
+    assert sp.shared_key(c, "f") != key
+    c.agent.instructions = "read only"
+    c.user.id = "other"
+    assert sp.shared_key(c, "f") != key
+    c.connectors.clear()
+    assert not await sp.shared_hint(c)
+
+
+def test_axis_grouping_requires_complete_axis():
+    from app.agent import analytics_view as view, fast_analysis
+
+    c, p, r = fixture()
+    r["data"]["columns"] = [{"station": "Elm", "visits": 4}, {"station": "Birch", "visits": 1}]
+    p.standalone_connector_read = True
+    p.dimensions = ["station"]
+    c.routing["fast_context"] = "test"
+    assert set(json.loads(view.describe(c, r))["axes"]) == {"rows", "columns"}
+    g = ap.Group(result_id="r1", path=["columns"], dimensions=["station"], measures=["visits"], finish=True)
+    assert "Elm" in fast_analysis.present(c, g, ap.compute(c, g))
+    r["data"]["totalColumns"] = 9
+    with pytest.raises(ValueError):
+        ap.compute(c, g)
+
+
+def test_exact_group_read_needs_matching_scope_and_fresh_dates():
+    from app.agent import analytics_view as av, semantic_plans as sp, connector_plan as cp
+
+    c, p, row = fixture()
+    p.standalone_connector_read = True
+    c.connectors["src"].provider = "mcp"
+    field = cp.digest(c.query)
+    step = ["src", "get_records", sorted(row["args"])]
+    c.routing.update(fast_context="scoped", recovery_reads=[(cp.revision(c.connectors["src"]), row)])
+    c.routing["semantic"].update(
+        text=c.query,
+        field=field,
+        selected=field,
+        epoch=0,
+        rev=sp.fingerprint(c),
+        plans={field: dict(steps=[step], group_shape={"dimensions": ["district"], "measures": ["visits"]})},
+    )
+    assert av.exact_read(c) == ("src", "get_records", row["args"])
+    row["args"]["from"] = "2025-05-01"
+    assert av.exact_read(c) is None
+    row["args"]["from"] = "2026-05-01"
+    c.routing["epoch"] = 1
+    assert av.exact_read(c) is None

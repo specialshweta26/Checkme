@@ -173,7 +173,15 @@ def source(ctx, rid, path):
         and (data.get("args_ignored") or data.get("sampled") or data.get("is_sample"))
     ):
         raise ValueError("Incomplete, sampled or ignored filters")
-    rows = periods.rows_for(data, path)
+    from app.agent.analytics_view import oriented
+    view = oriented(data) if not path else None
+    rows = view[1] if view else periods.rows_for(data, path)
+    if view and (coverage.incomplete({**data, "rows": rows}) or data.get("next")):
+        raise ValueError("Incomplete labelled table")
+    if path == ["columns"]:
+        from app.agent.analytical_routes import scope_notes
+        if scope_notes(data):
+            raise ValueError("Incomplete column axis")
     return rec, rows
 
 
@@ -305,7 +313,7 @@ def tool(ctx):
                     re.fullmatch(r"[\w .-]{1,80}", v)
                     for v in [*g.dimensions, *g.measures, g.date_field or "x", g.key or "x", g.lookup_key or "x"]
                 ):
-                    state["group_shape"] = shape
+                    state["group_shape"] = {k:v for k,v in shape.items() if v is not None}
             return out
         except (ValueError, TypeError, KeyError, IndexError, InvalidOperation) as exc:
             return {

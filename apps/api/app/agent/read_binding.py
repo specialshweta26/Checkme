@@ -96,7 +96,8 @@ async def run(ctx):
         state = ctx.routing["semantic"]
         if not read_context.eligible(ctx) or prefer_local() or ctx.job and getattr(ctx.job, "checkpoint", None):
             return []
-        bound = resolve(state, local_day(ctx))
+        from app.agent.analytics_view import exact_read
+        bound = exact_read(ctx) if getattr(ctx.routing.get("analysis"), "operation", "") == "group" else resolve(state, local_day(ctx))
         if not bound:
             return []
         slug, name, args = bound

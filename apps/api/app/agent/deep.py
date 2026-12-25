@@ -3766,6 +3766,9 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
                     ctx.derived.append(dict(source_tool="group_records",args=g.model_dump(),data=summary))
                     ctx.used_tools.append("group_records")
                     analytical_routes.remember(ctx,rec,g.dimensions,g.measures,None)
+                    if ctx.routing.get("fast_context") and (ctx.routing.get("semantic") or {}).get("verified_group"):
+                        from app.agent import fast_analysis
+                        ctx.routing["table_answer"] = fast_analysis.present(ctx,g,summary)
                     result=dict(result_id=rid,worker_summary=summary,column_coverage=analytical_routes.scope_notes(rec["data"]),scope="Matched rows only. Confirm entity, units and source scope.")
         return dumps_full(recovery(ctx,result))
 
@@ -6179,14 +6182,18 @@ async def _run_deep_agent(
             independent = candidate
     if not matched_skills and not ctx.task_state and not images and (not recent_files or independent) and not confirmations:
         if not teammate_depth and not fresh_read:
+            _lookup_start = _time.monotonic()
             plan_hint = await semantic_plans.recall(ctx, query)
+            timer.mark("plan_lookup", _lookup_start)
         from app.agent import periods, read_binding
         if (not teammate_depth and not untrusted_input and not group and not mentions and not _coding_agent(workspace_agent)
                 and not ctx.pending and not ctx.confirmations and ctx.connectors):
             from app.agent import analysis_plan
             read_text = connector_plan.request(ctx, query) or ""
             today = read_binding.local_day(ctx)
+            _intent_start = _time.monotonic()
             intent = independent or await analysis_plan.infer(ctx, read_text, today)
+            timer.mark("intent", _intent_start)
             if intent:
                 from app.agent import analytical_routes
                 analytical_routes.restore(ctx,intent)
@@ -6213,10 +6220,16 @@ Discover datasets inside a connector via its dataset catalog when summary tools 
         _catalog_start = _time.monotonic()
         from app.agent import fast_analysis
         prior_hint=await fast_analysis.previous(ctx) if interactive else ""
-        scoped_hint=prior_hint or plan_hint or await multiplan.prepare(ctx)
+        shared = await semantic_plans.shared_hint(ctx) if interactive and fast_analysis.standalone(ctx) else ""
+        timer.mark("read_history", _catalog_start)
+        _discover_start = _time.monotonic()
+        scoped_hint=prior_hint or plan_hint or shared or await multiplan.prepare(ctx)
+        if shared and prior_hint:
+            scoped_hint += "\n" + shared
+        timer.mark("discovery", _discover_start)
         ctx.turn_context += scoped_hint
         if (interactive and fast_analysis.standalone(ctx) and ctx.routing.get("read_rules")
-                and (prior_hint or plan_hint or ctx.routing.get("read_discovery"))):
+                and (prior_hint or plan_hint or shared or ctx.routing.get("read_discovery"))):
             ctx.routing["fast_context"]=fast_analysis.context(ctx,scoped_hint)
         timer.mark("read_planning", _catalog_start)
     from app.goals import tools as goal_tools
@@ -6278,14 +6291,16 @@ Discover datasets inside a connector via its dataset catalog when summary tools 
     if (ctx.routing.get("read_discovery") and not approved and not extra and not untrusted_input and not coding
             and next_input is payload and (not durable or how == "new")):
         payload["messages"].extend(ctx.routing.pop("read_discovery"))
-    if (plan_hint and getattr(ctx.routing.get("analysis"),"operation","series")=="series" and not approved and not extra and not untrusted_input and not coding
+    if (plan_hint and getattr(ctx.routing.get("analysis"),"operation","series") in {"series","group"} and not approved and not extra and not untrusted_input and not coding
             and next_input is payload and (not durable or how == "new")):
         from app.agent import read_binding
+        _bound_start = _time.monotonic()
         if ctx.routing.get("period_request"):
             from app.agent import period_memory
             payload["messages"].extend(await period_memory.run(ctx))
         else:
             payload["messages"].extend(await read_binding.run(ctx))
+        timer.mark("bound_read", _bound_start)
     for attempt in range(3):
         try:
             result = await graph.ainvoke(
@@ -6397,6 +6412,8 @@ Discover datasets inside a connector via its dataset catalog when summary tools 
     if (ctx.fact_report or {}).get("rewritten") or (ctx.fact_report or {}).get("unverified"):
         suggestions = {}
     timer.mark("fact_check", _c)
+    timer.stages["worker_views"] = ctx.routing.get("view_ms", 0)
+    timer.stages["model_roundtrips"] = ctx.routing.get("model_roundtrip_ms", 0)
     timer.mark("agent", _t)
     timer.log()
     digest: list = []

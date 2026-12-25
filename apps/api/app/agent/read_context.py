@@ -161,7 +161,7 @@ class ReadContext(AgentMiddleware):
         if answer and not ctx.routing.get("period_expanded") and request.messages:
             from app.agent import coverage
             last=request.messages[-1]
-            if (getattr(last,"name","")=="group_records" and getattr(last,"status","success")=="success"
+            if (getattr(last,"name","") in ("group_records","call_tool") and getattr(last,"status","success")=="success"
                     and len(ctx.derived)==1 and not coverage.unresolved(ctx)):
                 ctx.routing["read_final"]=True
                 return AIMessage(content=answer)
@@ -183,6 +183,16 @@ class ReadContext(AgentMiddleware):
             ),
             None,
         )
+        from app.agent.analytics_view import remaining
+        if (available and ctx.routing.pop("view_ready", None) == available.get("result_id")
+                and not ctx.derived and not ctx.routing.get("period_expanded") and not coverage.unresolved(ctx)):
+            # Concentrate the next call on local grouping. Expansion restores every authorized fallback.
+            wanted = {"group_records", "inspect_result", EXPAND, "ask_user", "report_incomplete"}
+            if remaining() > 10000 and calls < 2:
+                wanted.add("aggregate_result")
+            local = [t for t in request.tools if tool_scope._tool_name(t) in wanted]
+            if {"group_records", EXPAND} <= {tool_scope._tool_name(t) for t in local}:
+                request = request.override(tools=local)
         due = calls >= 8 or elapsed >= 80
         local_step = (
             due
@@ -218,6 +228,7 @@ class ReadContext(AgentMiddleware):
                 EXPAND,
             }
             request = request.override(tools=[t for t in request.tools if tool_scope._tool_name(t) in local])
+        roundtrip = time.monotonic()
         try:
             async with asyncio.timeout(35):
                 return await handler(request.override(messages=messages))
@@ -226,6 +237,8 @@ class ReadContext(AgentMiddleware):
             return AIMessage(
                 content="The analysis model timed out before confirming the result. No verified total is available."
             )
+        finally:
+            ctx.routing["model_roundtrip_ms"] = ctx.routing.get("model_roundtrip_ms",0) + round((time.monotonic()-roundtrip)*1000)
 
 
 def compact_rules(identity, injection, style):
@@ -307,6 +320,14 @@ def reduced_request(request, scoped, ctx):
         scoped=fast_analysis.stage_tools(ctx,scoped)
     messages = relevant(initial, (ctx.routing.get("semantic") or {}).get("text") or ctx.query)
     if ctx.routing.get("period_request") or ctx.routing.get("analysis"):
+        from app.agent import analytics_view
+        if ctx.routing.get("fast_context"):
+            messages = analytics_view.compact(ctx, messages)
+        if ctx.routing.get("view_ready") and len(messages) >= 3:
+            # The model has selected an action. Remove stale schemas from the model copy only.
+            for i, m in enumerate(messages[:-2]):
+                if getattr(m,"type","")=="tool" and getattr(m,"name","")=="search_tools" and getattr(m,"tool_call_id",None)==ctx.routing.get("prepared_search_id"):
+                    messages[i]=m.model_copy(update={"content":"Catalog already consulted. Expand to revisit."})
         messages = period_messages(messages, ctx)
     info = (ctx.routing.get("semantic") or {}).get("info", {})
     info["compact"] = content != system.content

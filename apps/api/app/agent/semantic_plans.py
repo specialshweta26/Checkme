@@ -14,7 +14,7 @@ from app.workflows import scope
 LIMIT = 32
 
 
-def fingerprint(ctx):
+def fingerprint(ctx, *, shared=False):
     inventory = sorted(
         (s, cp.revision(c), getattr(c, "alias", None), getattr(c, "description", None))
         for s, c in ctx.connectors.items()
@@ -25,7 +25,7 @@ def fingerprint(ctx):
     return cp.digest(
         [
             inventory,
-            getattr(ctx.agent, "id", None),
+            None if shared else getattr(ctx.agent, "id", None),
             getattr(ctx.agent, "instructions", None),
             ctx.toolkit_assignments,
             scope.current(),
@@ -33,6 +33,30 @@ def fingerprint(ctx):
             get_settings().openai_embedding_model,
         ]
     )
+
+
+def shared_key(ctx, field):
+    # Only grouping metadata for identical questions and equivalent instruction/permission scopes.
+    return f"readshape:v1:{ctx.user.id}:{fingerprint(ctx, shared=True)}:{field}"
+
+
+async def shared_hint(ctx):
+    state = ctx.routing.get("semantic")
+    intent = ctx.routing.get("analysis")
+    if not state or state.get("selected") or getattr(intent, "operation", None) != "group":
+        return ""
+    try:
+        async with asyncio.timeout(0.2):
+            raw = await cache.get_redis().get(shared_key(ctx, state["field"]))
+        if not isinstance(raw, (str, bytes)):
+            return ""
+        item = json.loads(raw)
+        if not allowed(ctx, item["step"]) or item["at"] < time.time() - state["ttl"]:
+            return ""
+        state["info"]["shared_shape"] = True
+        return "Prior validated schema only. Recheck scope and bind current dates and filters. " + json.dumps(item)
+    except Exception:
+        return ""
 
 
 async def vector(text):
@@ -253,6 +277,11 @@ async def finish(ctx, finished):
             )
             await r.expire(key, state["ttl"])
         info["saved"] = True
+        if (group_shape and len(seen)==1 and state.get("verified_group") == group_shape
+                and not coverage.unresolved(ctx) and not ctx.routing.get("period_expanded")):
+            async with asyncio.timeout(0.2):
+                await r.set(shared_key(ctx, field), json.dumps(dict(at=time.time(), step=seen[0], shape=group_shape)),
+                            ex=min(86400, state["ttl"]))
         if recipe and not info.get("period_reused"):
             info["period_status"] = "calculation saved"
     except Exception:
