@@ -284,6 +284,17 @@ export default function ChatPage() {
   const [stopping, setStopping] = useState<string[]>([]);
   const [stalled, setStalled] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState("");
+  const [reconnecting, setReconnecting] = useState(false);
+  useEffect(() => {
+    const retry = () => setReconnecting(true);
+    const ready = () => setReconnecting(false);
+    window.addEventListener("checkme-auth-retry", retry);
+    window.addEventListener("checkme-auth-ready", ready);
+    return () => {
+      window.removeEventListener("checkme-auth-retry", retry);
+      window.removeEventListener("checkme-auth-ready", ready);
+    };
+  }, []);
   const end = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -1006,6 +1017,7 @@ export default function ChatPage() {
           <div className="thread">
             {/* Mail that needs the user, on Chief only; not part of the conversation the model reads. */}
             {!activeGroup && (activeAgent?.kind || "custom") === "default" ? <ChiefAlerts /> : null}
+            {reconnecting && <p role="status">Reconnecting to Checkme…</p>}
             {notice ? <p className="notice">{notice}</p> : null}
             {messages.length === 0 && !busyHere && !activeGroup ? <GetStarted me={me} onPick={(p) => setText(p)} /> : null}
             {messages.length === 0 && !busyHere && showFocusCard && activeAgent ? (
@@ -1190,7 +1202,8 @@ export default function ChatPage() {
                   {sourceLabel(m.meta) ? <div className="source-chip">{sourceLabel(m.meta)}</div> : null}
                   {usageLabel(m.meta?.usage) ? (
                     <div className="turn-usage" title={usageTitle(m.meta?.usage)}>
-                      {usageLabel(m.meta?.usage)}
+                      {m.meta?.usage?.partial && "Partial usage · "}{usageLabel(m.meta?.usage)}
+                      {m.meta?.performance?.db_wait_ms != null && <span title="Database checkout includes connection setup. Times may overlap."> · {m.meta.performance.db_wait_ms} ms DB checkout · {(m.meta.performance.model_ms/1000).toFixed(1)}s model</span>}
                       {m.meta?.performance && <span title="Connector time sums completed calls, which may overlap.">
                         {" · "}{(m.meta.performance.elapsed/1000).toFixed(1)}s elapsed · {m.meta.performance.model_calls} model calls · {m.meta.performance.calls} connector calls ({(m.meta.performance.connector/1000).toFixed(1)}s total, {m.meta.performance.cached} cached)
                       </span>}

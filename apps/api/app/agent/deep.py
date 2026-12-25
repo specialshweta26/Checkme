@@ -2828,6 +2828,9 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
             known_read = (ctx.gateway_args.get((connector_slug,action)) or {}).get("read_only")
             share = share or bool(known_read or getattr(hit, "read_only", False))
         async def fetch_read():
+            if cacheable:
+                from app.db_pressure import release_read
+                await release_read(ctx.db)
             if ctx.call_impl is not None:
                 return await ctx.call_impl(connector_slug,tool_name,args)
             return await connector_plan.invoke_read(
@@ -5045,6 +5048,9 @@ def build_agent(ctx: RunContext, prompt: str):
 
         kwargs["tools"] = [*kwargs["tools"], read_context.expand_tool(ctx)]
         middleware = [*middleware, read_context.ReadContext(ctx)]
+    if getattr(ctx, "db", None) is not None:
+        from app.agent.turn_context import ReleaseReadMiddleware
+        middleware = [*middleware, ReleaseReadMiddleware(ctx.db)]
     if middleware:
         kwargs["middleware"] = middleware
     return create_deep_agent(**kwargs)

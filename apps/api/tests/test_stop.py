@@ -171,6 +171,7 @@ async def test_cancel_endpoint_stops_turn_and_keeps_partial_output(env):
     assert result["stopped"] is True and result["can_continue"] is True
     msg = _assistant(env)[-1]
     assert msg.meta["in_progress"] is False and msg.meta["stopped"] is True and msg.meta["can_continue"] is True
+    assert msg.meta["usage"]["partial"] and "db_wait_ms" in msg.meta["timing"]
     assert msg.meta["pending_confirms"] == []
     assert "Partial answer so far" in msg.content and "Stopped" in msg.content
     assert any("Vercel CLI" in s for s in msg.meta["steps"])
@@ -775,3 +776,16 @@ async def test_unstick_ends_the_live_feed_so_open_clients_stop_waiting(env):
     assert await chat_routes._unstick(env.db, env.user, uuid.uuid4()) == 1
     feed = [v for k, v in env.redis.lists.items() if pid in k]
     assert feed and b'"kind": "done"' in feed[0][-1] if isinstance(feed[0][-1], bytes) else '"done"' in str(feed[0][-1])
+
+
+@pytest.mark.asyncio
+async def test_interrupted_turn_preserves_usage(env):
+    task = await _start(env, "Run a long read")
+    (run,) = await _wait_run(env)
+    await asyncio.sleep(0.05)
+    run.task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    meta = _assistant(env)[-1].meta
+    assert meta["usage"]["partial"] and meta["timing"]["interrupted"]
+    assert not meta["in_progress"]

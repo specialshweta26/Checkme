@@ -569,17 +569,21 @@ let meInflight: Promise<Me | null> | null = null;
 // Only a 401 means signed out. A server restart (a deploy) or a network blip answers 502/503 or nothing for a few
 // seconds: retry instead of sending the user to the sign-in page.
 async function fetchMe(): Promise<Me | null> {
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (let attempt = 0; ; attempt++) {
     try {
       const res = await fetch("/api/me", { credentials: "include", signal: AbortSignal.timeout(8000) });
       if (res.status === 401 || res.status === 403) return null;
-      if (res.ok) return res.json();
+      if (res.ok) {
+        const user = await res.json();
+        window.dispatchEvent(new Event("checkme-auth-ready"));
+        return user;
+      }
     } catch {
       // network error or timeout: try again
     }
-    await new Promise((resolve) => setTimeout(resolve, 2000 + attempt * 1000));
+    window.dispatchEvent(new Event("checkme-auth-retry"));
+    await new Promise((resolve) => setTimeout(resolve, Math.min(15000, 2000 + attempt * 1000)));
   }
-  return null;
 }
 
 export async function getMe(): Promise<Me | null> {

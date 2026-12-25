@@ -495,7 +495,11 @@ async def chat(
     await run_cancel.clear_session_stop(user.id, sess.id)
     turn_started = datetime.now(timezone.utc)
 
+    from app.db_pressure import wait
+    pool_stats = {"db_wait_ms": 0, "db_checkouts": 0, "db_timeouts": 0}
+
     async def finish_turn() -> dict:
+        pool_token = wait.set(pool_stats)
         token = run_cancel.current.set(run)
         watcher = asyncio.create_task(run_cancel.watch(run))
         try:
@@ -508,6 +512,7 @@ async def chat(
                 task.uncancel()
             return await _store_stopped(db, user, sess, working_message, progress, run, turn_started, public_uploads)
         finally:
+            wait.reset(pool_token)
             watcher.cancel()
             run_cancel.unregister(request_id, run)
             run_cancel.current.reset(token)
@@ -519,10 +524,20 @@ async def chat(
 
         from app.agent.meter import METER
 
+        from app import costs
+
+        spend = {}
         tally, usage_token = turn_usage.start()
+
+        def snapshot():
+            usage = turn_usage.summary(tally, {**costs.RATES, **turn_usage.prices()})
+            usage["processing"] = {
+                k: spend[k] for k in ("llm", "decisions", "requests", "tokens", "seconds", "e2b", "missing", "tool_plan") if k in spend
+            }
+            return usage
+
         meter_token = METER.set((user.id, "chat"))  # the per-user daily meter (app/agent/meter.py)
         try:
-            from app import costs
             async with costs.track() as spend:
                 costs.begin(user.id, "chat", (sess.id, text))
                 costs.mark(request_id=request_id, path="chat")
@@ -543,31 +558,52 @@ async def chat(
                     images=uploaded_images(user.id, uploads),
                     recent_files=list(working.get("recent_files") or []),
                 )
-        except Exception as exc:  # noqa: BLE001
-            turn_usage.end(usage_token)
-            METER.reset(meter_token)
+        except (Exception, asyncio.CancelledError) as exc:
+            run.extra["partial_usage"] = {**snapshot(), "partial": True}
+            run.extra["pool_stats"] = dict(pool_stats)
+            log.warning("interrupted turn request=%s db=%s tokens_in=%s tokens_out=%s", request_id, pool_stats,
+                        run.extra["partial_usage"]["input"], run.extra["partial_usage"]["output"])
             if run.cancelled or isinstance(exc, run_cancel.TurnCancelled):
                 raise run_cancel.TurnCancelled("stopped") from exc
+            if isinstance(exc, asyncio.CancelledError):
+                try:
+                    with anyio.move_on_after(5, shield=True):
+                        await db.rollback()
+                        await db.refresh(working_message)
+                        if (working_message.meta or {}).get("in_progress"):
+                            working_message.content = "The request was interrupted. You can retry it."
+                            working_message.meta = {
+                                **working_message.meta, "in_progress": False, "failed": True,
+                                "usage": run.extra["partial_usage"],
+                                "timing": _timing_so_far(run, interrupted=True, **pool_stats),
+                            }
+                            await db.commit()
+                except Exception:
+                    log.warning("Unable to persist interrupted request %s", request_id, exc_info=True)
+                raise
             log.exception("chat agent failed")
+            if isinstance(db, AsyncSession):
+                await db.rollback()
+                await db.refresh(working_message)
             working_message.content = "I couldn't finish that request. You can retry or continue in this chat."
             working_message.meta = {**(working_message.meta or {}), "in_progress": False, "failed": True,
-                                    "timing": _timing_so_far(run, failed=True)}
+                                    "usage": run.extra["partial_usage"],
+                                    "timing": _timing_so_far(run, failed=True, **pool_stats)}
             try:
                 await db.commit()
             finally:
                 if progress is not None:
                     await progress.finish()
             raise HTTPException(502, str(exc)[:400]) from exc
-        turn_usage.end(usage_token)
-        METER.reset(meter_token)
+        finally:
+            turn_usage.end(usage_token)
+            METER.reset(meter_token)
         if isinstance(result, dict):
             from app.agent.followups import ensure_table_report
 
             ensure_table_report(result)
-            result["usage"] = turn_usage.summary(tally, {**costs.RATES, **turn_usage.prices()})
-            result["usage"]["processing"] = {
-                k: spend[k] for k in ("llm","decisions","requests","tokens","seconds","e2b","missing","tool_plan") if k in spend
-            }
+            result["usage"] = snapshot()
+            result["timing"] = {**(result.get("timing") or {}), **pool_stats}
             try:
                 from app.goals import thread as thread_goal
 
@@ -1149,7 +1185,8 @@ async def _store_stopped(db, user, sess, working_message, progress, run, since, 
                 "stopped_reason": run.reason or "stopped",
                 "steps": steps,
                 "pending_confirms": [],
-                "timing": _timing_so_far(run, stopped=run.reason or "stopped"),
+                "usage": run.extra.get("partial_usage") or (working_message.meta or {}).get("usage"),
+                "timing": _timing_so_far(run, stopped=run.reason or "stopped", **run.extra.get("pool_stats", {})),
             }
             sess.updated_at = datetime.now(timezone.utc)
             await jobs.stop_chat_jobs(db, user_id, session_id, since=since)

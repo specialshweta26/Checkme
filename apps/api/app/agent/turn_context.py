@@ -43,6 +43,17 @@ def with_turn_context(messages: list, context: str) -> list:
     return [note, *out]
 
 
+class ReleaseReadMiddleware(AgentMiddleware):
+    def __init__(self, db):
+        super().__init__()
+        self.db = db
+
+    async def awrap_model_call(self, request, handler):
+        from app.db_pressure import release_read
+        await release_read(self.db)
+        return await handler(request)
+
+
 class TurnContextMiddleware(AgentMiddleware):
     """Adds the per-turn context to each model request (not to the saved state)."""
 

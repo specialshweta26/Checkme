@@ -11,7 +11,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db import SessionLocal, get_db
+from app.db import SessionLocal, get_db, engine
+from app.config import get_settings
 from app.deps import current_user
 from app.inbox import service
 from app.models import User
@@ -56,6 +57,36 @@ async def mark_inbox_seen(user: User = Depends(current_user), db: AsyncSession =
         raise HTTPException(502, str(exc)[:300]) from exc
 
 
+_slots = asyncio.Semaphore(max(1, min(4, get_settings().db_pool_size // 4)))
+_polls = {}
+
+
+async def _poll(user_id):
+    async with _slots:
+        if engine.pool.checkedout() >= max(1, engine.pool.size() - 1):
+            return False
+        async with SessionLocal() as db:
+            current = await db.get(User, user_id)
+            if current is None or current.suspended_at:
+                return None
+            return await service.badge(db, current)
+
+
+async def _shared_badge(user_id):
+    task = _polls.get(user_id)
+    if task is None:
+        task = asyncio.create_task(_poll(user_id))
+        _polls[user_id] = task
+
+        def done(finished):
+            _polls.pop(user_id, None)
+            if not finished.cancelled():
+                finished.exception()
+
+        task.add_done_callback(done)
+    return await asyncio.shield(task)
+
+
 @router.get("/events")
 async def inbox_events(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     user_id = user.id
@@ -66,13 +97,18 @@ async def inbox_events(user: User = Depends(current_user), db: AsyncSession = De
 
     async def gen():
         last = None
+        delay = 2
         while True:
             try:
-                async with SessionLocal() as db:
-                    current = await db.get(User, user_id)
-                    if current is None:
-                        break
-                    badge = await service.badge(db, current)
+                badge = await _shared_badge(user_id)
+                if badge is None:
+                    break
+                if badge is False:
+                    delay = min(30, delay * 2)
+                    yield ": busy\n\n"
+                    await asyncio.sleep(delay)
+                    continue
+                delay = 2
                 payload = {
                     "count": badge.get("count") or 0,
                     "pending": badge.get("pending") or 0,
@@ -94,8 +130,9 @@ async def inbox_events(user: User = Depends(current_user), db: AsyncSession = De
                 break
             except Exception:  # noqa: BLE001
                 log.exception("inbox stream failed")
-                yield "event: error\ndata: {}\n\n"
-            await asyncio.sleep(2)
+                delay = min(30, delay * 2)
+                yield ": retrying\n\n"
+            await asyncio.sleep(delay)
 
     return StreamingResponse(
         gen(),

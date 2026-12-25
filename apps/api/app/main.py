@@ -5,6 +5,8 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.account.appearance import router as appearance_router
@@ -234,6 +236,14 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Lumio", lifespan=lifespan)
+
+
+@app.exception_handler(PoolTimeout)
+async def pool_busy(request, exc):
+    return JSONResponse({"detail": "Database busy. Please retry shortly."}, status_code=503,
+                        headers={"Retry-After": "3", "Cache-Control": "no-store"})
+
+
 s = get_settings()
 app.add_middleware(
     CORSMiddleware,

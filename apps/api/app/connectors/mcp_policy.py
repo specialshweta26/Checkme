@@ -192,11 +192,13 @@ def public_timing(meta):
     if not isinstance(timing, dict) or not timing.get("reply_ms"):
         return {}
     calls = [c for c in timing.get("calls") or [] if isinstance(c, dict)]
-    if not calls:
+    if not calls and "db_wait_ms" not in timing:
         return {}
     return {
         "performance": {
             "elapsed": timing["reply_ms"],
+            **({"db_wait_ms": round(timing["db_wait_ms"]), "model_ms": timing.get("llm_ms", 0)}
+               if "db_wait_ms" in timing else {}),
             "model_calls": timing.get("llm_calls", 0),
             "connector": sum(c.get("ms") or 0 for c in calls),
             "cached": sum(bool(c.get("cached")) for c in calls),

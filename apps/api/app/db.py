@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.orm import DeclarativeBase
 
 from app.config import get_settings
+from app.db_pressure import MeteredPool, TurnSession
 
 log = logging.getLogger("assistant")
 
@@ -18,8 +19,8 @@ class Base(DeclarativeBase):
     pass
 
 
-engine = create_async_engine(get_settings().async_database_url, pool_size=get_settings().db_pool_size, max_overflow=get_settings().db_max_overflow, pool_pre_ping=True)
-SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
+engine = create_async_engine(get_settings().async_database_url, pool_size=get_settings().db_pool_size, max_overflow=get_settings().db_max_overflow, pool_pre_ping=True, poolclass=MeteredPool, pool_timeout=8)
+SessionLocal = async_sessionmaker(engine, expire_on_commit=False, sync_session_class=TurnSession)
 
 
 async def get_db() -> AsyncIterator[AsyncSession]:
