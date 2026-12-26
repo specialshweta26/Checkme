@@ -225,7 +225,7 @@ async def shortlist(ctx, query, rows, *, broad=False, readonly=False, offset=0):
         if not permitted(ctx, slug, name):
             continue
         if not name:
-            if not readonly and not (provider(ctx, slug) == "composio" and ctx.toolkit_assignments):
+            if not readonly and (row.get("still_searching") or not (provider(ctx, slug) == "composio" and ctx.toolkit_assignments)):
                 guides.append(row)
             continue
         if readonly and not safe(row):
