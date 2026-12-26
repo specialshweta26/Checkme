@@ -201,8 +201,8 @@ def unverified(text: str, results: list[dict]) -> list[str]:
 
 
 def _column_sums(text: str) -> list[float]:
-    """Totals of the columns in the reply's own tables: "together these three lost X" adds up rows the reply shows, each
-    of which is checked on its own."""
+    """Totals of the columns in the reply's own tables, and of its lists of one figure each ("- Finance approval: 11"):
+    "together these three lost X" adds up rows the reply shows, each of which is checked on its own."""
     sums: list[float] = []
     columns: dict[int, list[float]] = {}
 
@@ -213,10 +213,15 @@ def _column_sums(text: str) -> list[float]:
         columns.clear()
 
     for line in [*(text or "").splitlines(), ""]:
-        if not line.strip().startswith("|"):
+        item = re.match(r"\s*(?:[-*•]|\d+[.)])\s+.*[:—–]\s*(.+)$", line)
+        if item:
+            cells = {-1: item.group(1)}
+        elif line.strip().startswith("|"):
+            cells = dict(enumerate(line.strip().strip("|").split("|")))
+        else:
             close()
             continue
-        for i, cell in enumerate(line.strip().strip("|").split("|")):
+        for i, cell in cells.items():
             m = re.fullmatch(r"([-+−–]?)[^\d+−–-]{0,4}([-+−–]?)(\d[\d,]*(?:\.\d+)?)", re.sub(r"[*_\s]", "", cell))
             if m:
                 value = float(m.group(3).replace(",", ""))

@@ -43,3 +43,12 @@ def test_a_sum_of_rows_the_reply_shows_is_not_called_unverified():
              "| B | ₹27,198.22 | ₹0.00 | **−₹27,198.22** |\n| C | ₹26,307.70 | ₹0.00 | **−₹26,307.70** |\n\n")
     assert fact_check.unverified(table + "Together they lost ₹89,092.88.", data) == []
     assert fact_check.unverified(table + "Together they lost ₹95,400.10.", data) == ["₹95,400.10"]
+
+
+def test_the_total_of_a_short_list_in_the_reply_is_supported():
+    from app.agent.fact_check import unverified
+
+    data = [{"data": {"stages": [{"n": 285}, {"n": 111}, {"n": 206}], "other": [5000, 7000]}}]
+    text = "**602 requests** are waiting:\n\n- First review: **285**\n- Finance: **111**\n- Second review: **206**\n"
+    assert unverified(text, data) == []
+    assert unverified(text.replace("602", "640"), data) == ["640"]

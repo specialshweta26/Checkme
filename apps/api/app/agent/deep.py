@@ -1232,6 +1232,41 @@ async def _connected_marketplace_apps(ctx: RunContext) -> list[dict]:
     return out
 
 
+async def _with_other_reads(ctx: RunContext, slug: str, tool_name: str, result: Any) -> Any:
+    """A read its source refused, with the source's other reads beside the refusal. Told only "unknown entity: x", the model
+    guessed more names and then asked the user, while the same source listed its entities and had a read that needed
+    none."""
+    from app.agent import known_actions, multiplan
+    from app.agent.connector_plan import permitted
+
+    conn = ctx.connectors.get(slug)
+    if not (isinstance(result, dict) and result.get("error") and not result.get("not_run") and not result.get("reconnect")
+            and conn is not None and _is_user_mcp(conn) and multiplan.read_name(tool_name)):  # fmt: skip
+        return result
+    group = tool_name.split("__")[0] + "__" if "__" in tool_name else ""
+    asked = ctx.routing.setdefault("other_reads", {})
+    if (slug, group) not in asked:  # one search per part of a source: its lists of valid values, options and overviews
+        asked[(slug, group)] = True
+        try:
+            words = re.sub(r"[^a-z0-9]+", " ", group.lower()).strip()
+            await _expand_gateway_catalog(ctx, conn, f"{words} list of valid values, options, overview".strip())
+        except Exception:  # noqa: BLE001 - what is known already is still shown
+            log.info("search for other reads failed", exc_info=True)
+    seen = {n: "" for n in ctx.gateway_args.get(("__seen__", slug)) or ()}
+    seen |= {str(i["public_name"]): str(i["description"]) for i in await known_actions.candidates(ctx, conn)}
+    rows = []
+    for name, text in seen.items():
+        if name != tool_name and name.startswith(group) and multiplan.read_name(name) and permitted(ctx, slug, name):
+            text = " ".join((text or str(ctx.gateway_args.get(("__desc__", slug, name)) or "")).split())[:140]
+            rows.append(name + (f": {text}" if text else ""))
+    if not rows:
+        return result
+    return {**result, "other_reads": rows[:50], "next": (
+        "The source refused this call. If it refused a value, get the valid ones from one of its other reads below (a list, "
+        "options or overview), or use one that answers the question without that value. Don't ask the user for it "
+        "before trying these.")}  # fmt: skip
+
+
 SEARCH_GRACE_S = 3.0
 _SEARCHING: set = set()
 
@@ -3889,6 +3924,7 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
                         from app.agent import fast_analysis
                         ctx.routing["table_answer"] = fast_analysis.present(ctx,g,summary)
                     result=dict(result_id=rid,worker_summary=summary,column_coverage=analytical_routes.scope_notes(rec["data"]),scope="Matched rows only. Confirm entity, units and source scope.")
+        result = await _with_other_reads(ctx, connector_slug, tool_name, result)
         return dumps_full(recovery(ctx,result))
 
     async def schedule_task(prompt: str, agent_name: str = "") -> str:
