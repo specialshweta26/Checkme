@@ -95,3 +95,17 @@ async def test_a_kept_entry_never_grants_permission(world, monkeypatch):
     await known_actions.save(ctx, conn, [{"public_name": "clinic__run_export", "description": "x", "read_only": True, "arguments": ["day"]}])
     ctx, conn = turn()
     assert await known_actions.describe(ctx, conn, "clinic__run_export") is None and ("gw", "clinic__run_export") not in ctx.gateway_args
+
+
+async def test_a_refused_value_comes_back_with_the_sources_other_reads(world, monkeypatch):
+    turn, calls = world
+    ctx, conn = turn()
+    refused = {"error": "HTTP 400: unknown ward: north"}
+    out = await deep._with_other_reads(ctx, "gw", "clinic__get_visits", refused)
+    assert any(r.startswith("clinic__get_beds: beds per ward") for r in out["other_reads"]) and "clinic__get_visits" not in str(out["other_reads"])
+    assert out["error"] == refused["error"] and "Don't ask the user" in out["next"] and len(calls) == 1
+    await deep._with_other_reads(ctx, "gw", "clinic__get_visits", refused)
+    assert len(calls) == 1  # looked up once
+    for other in ({"rows": [1]}, {"error": "needs approval", "not_run": True}, {"error": "x", "reconnect": "gw"}):
+        assert await deep._with_other_reads(ctx, "gw", "clinic__get_visits", other) is other
+    assert await deep._with_other_reads(ctx, "gw", "clinic__delete_visit", refused) is refused  # a write is never helped along
