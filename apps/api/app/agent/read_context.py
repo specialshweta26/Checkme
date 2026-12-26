@@ -16,7 +16,15 @@ EXPAND = "expand_read_context"
 MAX_CALLS = 40  # only against a loop: steps are quick, and stopping at 14 ended reads one step before the answer
 MAX_SECONDS = 150
 PERIOD_SECONDS = 240  # a question by week or month may read more, but still ends with what it has
-ANSWER = (
+# Seen live: "which stores were better" in a new chat was answered for one partner's stores and an older end date, both
+# from an earlier chat.
+SCOPE = (
+    "What to cover comes from this conversation only. A filter (a name, place, group, channel, product) or a date limit "
+    "that appears just in an earlier chat, a memory or an action's last arguments is never added to a question that "
+    "does not mention it: with none named, cover everything the source has, up to the date it has now. A standing "
+    "preference the user stated as a rule still holds; say so in the reply when it narrows the answer. "
+)
+ANSWER = SCOPE + (
     "Lead with the figures and rows the sources returned, listed by what was asked. Mention a real gap (missing days, "
     "missing pages, a measure not available) once, in one short sentence after them. Never reply only that something "
     "cannot be verified while a read returned relevant rows, and don't list checks the user didn't ask about. Once a "
