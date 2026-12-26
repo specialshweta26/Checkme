@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 # tools"). The HTTP read and the tool call both wait up to MCP_TOOL_TIMEOUT_S; connecting stays quick.
 CONNECT_TIMEOUT_S = 30.0
 MAX_TEXT = 60000
+MAX_CUT_JSON = 600_000  # a table the source broke off: kept, so the rows that did arrive can be read
 
 MANAGED = ContextVar("mcp_managed", default=False)
 ProgressFn = Callable[[float, "float | None", "str | None"], Awaitable[None]]
@@ -277,9 +278,10 @@ def result_payload(result: Any) -> Any:
             parsed = None
         if parsed is not None:
             return parsed
-        out: dict[str, Any] = {"text": joined[:MAX_TEXT]}
-        if len(joined) > MAX_TEXT:
-            out["truncated"] = len(joined) - MAX_TEXT
+        keep = MAX_CUT_JSON if joined.lstrip().startswith(("{", "[")) else MAX_TEXT
+        out: dict[str, Any] = {"text": joined[:keep]}
+        if len(joined) > keep:
+            out["truncated"] = len(joined) - keep
         if extras:
             out["attachments"] = extras
         return out

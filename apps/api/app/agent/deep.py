@@ -384,6 +384,16 @@ def fit_payload(value: Any, limit: int = CONNECTOR_RESULT_CHARS) -> Any:
     return compact_payload(value, limit)
 
 
+def _preview_label(payload: Any, issue: str) -> Any:
+    """Lumio's own shortening is named as that. Marked "partial", a complete answer of 291 rows was reported to the user
+    as missing data."""
+    if not isinstance(payload, dict) or payload.get("partial") is not True or not payload.get("left_out_items"):
+        return payload
+    rest = {k: v for k, v in payload.items() if k != "partial"}
+    return {"preview": "First rows only, to keep this message short." + ("" if issue else " The source's answer arrived complete "
+            "and every row is stored: nothing is missing."), **rest}  # fmt: skip
+
+
 def dumps(value: Any, limit: int = MAX_TOOL_CHARS) -> str:
     return json.dumps(compact_payload(value, limit), default=str)
 
@@ -1986,6 +1996,8 @@ def _big_table_sample(ctx: RunContext, slug: str, tool_name: str, args: dict, re
     total = next((result.get(k) for k in ("totalRows", "total_rows", "total", "totalCount", "total_count")
                   if isinstance(result.get(k), int) and not isinstance(result.get(k), bool)), None)  # fmt: skip
     limit = int(getattr(get_settings(), "big_table_rows", 20000) or 0)
+    if limit and (ctx.routing.get("analysis") or ctx.routing.get("period_request")):
+        limit = min(limit, 10000)  # a data question: its rows are added up inside Lumio, not copied to the computer
     if not total or not limit or total <= limit:
         return None
     from app.agent import table_store
@@ -2142,15 +2154,17 @@ async def _uncut_first_page(ctx: RunContext, conn, tool_name: str, args: dict, r
     schema = getattr(hit, "schema", None)
     known = (schema or {}).get("properties") if inner_key is None and isinstance(schema, dict) else None
     asked = base.get("limit")
-    if not (isinstance(asked, int) and asked > FIRST_PAGE_ROWS) and not (asked is None and isinstance(known, dict) and "limit" in known):
-        return result
+    # Its own schema takes a limit, or the answer itself reports one ("limit": 5000, "hasMore": true before the rows).
+    takes = (isinstance(known, dict) and "limit" in known) or re.search(r'"limit"\s*:\s*\d', result["text"][:2000])
+    if not (isinstance(asked, int) and asked > FIRST_PAGE_ROWS) and not (asked is None and takes):
+        return tables.salvage(result) or result
     try:
         page = await invoke_named(ctx.db, ctx.user, conn, tool_name,
                                   arg_repair.wrap(args, inner_key, {**base, "limit": FIRST_PAGE_ROWS}, as_text), ctx.attachments)
     except Exception:  # noqa: BLE001 - the answer that did arrive is kept
         log.info("smaller first page failed", exc_info=True)
-        return result
-    return page if tables.find_rows(page) else result
+        return tables.salvage(result) or result
+    return page if tables.find_rows(page) and not tables.cut_text(page) else tables.salvage(result) or result
 
 
 async def _read_all_pages(ctx: RunContext, conn, tool_name: str, args: dict, result: Any) -> Any:
@@ -3005,9 +3019,11 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
         if ctx.routing.get("analysis") and not ctx.routing.get("period_request") and cacheable and not on_computer and tool_name not in BROWSER_PAGE_TOOLS:
             from app.agent.analytics_view import whole as shown_whole
             whole = shown_whole(payload, result)
+            payload = _preview_label(payload, issue)
             payload={"result_id":rid,"source_data":payload,"analysis":"Every row is shown here. If it covers the question, answer now from these rows. Call group_records or aggregate_result only for sums over many rows. Omit source_data in paths." if whole else "Inspect original columns. Only the inline preview is shortened. Unless a scope warning is present, call aggregate_result or group_records NOW on the original result_id before answering. The worker reads all stored rows even when the preview omits rows. Check actual source coverage. Omit source_data in paths."}
         if ctx.routing.get("period_request") and cacheable and not on_computer:
             from app.agent.periods import period_fields
+            payload = _preview_label(payload, issue)
             payload = {"result_id": rid, "source_data": payload, **period_fields(tool_name, args, result),
                        "analysis": "Use analyze_periods for daily rows or summarize_periods for full-range totals on this result_id. Use ORIGINAL paths (omit source_data)."}
         if isinstance(payload,dict) and ctx.routing.get("analysis") and cacheable:

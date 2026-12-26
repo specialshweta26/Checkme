@@ -186,9 +186,10 @@ def unverified(text: str, results: list[dict]) -> list[str]:
         else:
             pending.append((written, value, half))
     still: list[str] = []
+    added = _column_sums(text)
     for written, value, half in pending:
-        derived = False
-        for a, b in itertools.permutations(verified[:40], 2):
+        derived = any(_close(value, half, t) for t in added)
+        for a, b in () if derived else itertools.permutations(verified[:40], 2):
             if any(_close(value, half, t) for t in (a + b, abs(a - b), a / b if b else -1)):
                 derived = True
                 break
@@ -197,6 +198,30 @@ def unverified(text: str, results: list[dict]) -> list[str]:
         elif written not in still:
             still.append(written)
     return still
+
+
+def _column_sums(text: str) -> list[float]:
+    """Totals of the columns in the reply's own tables: "together these three lost X" adds up rows the reply shows, each
+    of which is checked on its own."""
+    sums: list[float] = []
+    columns: dict[int, list[float]] = {}
+
+    def close() -> None:
+        for values in columns.values():
+            for end in range(2, len(values) + 1):
+                sums.append(abs(sum(values[:end])))
+        columns.clear()
+
+    for line in [*(text or "").splitlines(), ""]:
+        if not line.strip().startswith("|"):
+            close()
+            continue
+        for i, cell in enumerate(line.strip().strip("|").split("|")):
+            m = re.fullmatch(r"([-+−–]?)[^\d+−–-]{0,4}([-+−–]?)(\d[\d,]*(?:\.\d+)?)", re.sub(r"[*_\s]", "", cell))
+            if m:
+                value = float(m.group(3).replace(",", ""))
+                columns.setdefault(i, []).append(-value if (m.group(1) or m.group(2)) in ("-", "−", "–") else value)
+    return sums
 
 
 def has_data(results: list[dict]) -> bool:

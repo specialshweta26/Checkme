@@ -400,7 +400,7 @@ def period_messages(messages, ctx):
             from app.agent.deep import _cap_lists
 
             source = data["source_data"]
-            if not isinstance(source, dict) or any(k in source for k in ("error", "errors", "partial", "too_large")):
+            if not isinstance(source, dict) or any(k in source for k in ("error", "errors", "partial", "left_out_items", "too_large")):
                 continue
             preview, dropped = _cap_lists(source, 3)
             if dropped and fits(preview, 3500):

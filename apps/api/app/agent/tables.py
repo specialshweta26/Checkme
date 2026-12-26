@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import logging
 from collections import defaultdict
 from typing import Any, Awaitable, Callable
@@ -72,6 +73,47 @@ def valid_page(first, page, key, at=None):
 def cut_text(page: Any) -> bool:
     """An answer that is the beginning of a JSON table, broken off: the source ends its answers at a fixed length."""
     return isinstance(page, dict) and isinstance(page.get("text"), str) and page["text"].lstrip().startswith(("{", "["))
+
+
+def salvage(page: Any) -> dict | None:
+    """The complete rows at the start of a table the source broke off, with the fields before them; None when there are
+    none. Used when the source has no way to ask for less."""
+    if not cut_text(page):
+        return None
+    text, read = page["text"], json.JSONDecoder().raw_decode
+    space = re.compile(r"[\s,]*")
+    out: dict = {}
+    at = space.match(text).end()
+    named = text[at] == "{"
+    at += 1
+    try:
+        while True:
+            key = "rows"
+            if named:
+                key, at = read(text, space.match(text, at).end())
+                at = re.compile(r"\s*:\s*").match(text, at).end()
+            if named and text[at] != "[":
+                out[key], at = read(text, at)
+                continue
+            rows: list = []
+            at += 1 if named else 0
+            try:
+                while text[(at := space.match(text, at).end())] != "]":
+                    row, at = read(text, at)
+                    rows.append(row)
+            except (ValueError, IndexError):
+                if not rows or not isinstance(rows[0], (dict, list)):
+                    return None
+                return {**out, key: rows, "truncated": True, "complete_rows": len(rows),
+                        "note": f"The source ended its answer at its size limit, inside {key}: its first {len(rows)} rows are complete "
+                                f"and in the source's own order; later rows are missing. Lists before {key} are whole. For the "
+                                "rest, or a total, ask again with a filter or a shorter period."}  # fmt: skip
+            out[key] = rows
+            at += 1
+            if not named:
+                return None
+    except (ValueError, IndexError, AttributeError, TypeError):
+        return None
 
 
 def smaller(first: Any, key: str | None, page: Any, asked: int) -> int | None:
