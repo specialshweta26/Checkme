@@ -261,7 +261,7 @@ async def compute(ctx, code: str, result_ids: list[str], where: dict | None = No
         out = {"error": "The script did not finish (time or memory)."}
     if "stdout" not in out:
         return {"error": str(out.get("error") or "The script failed."),
-                "next": "Fix the script, or use aggregate_result. Only if it needs packages or files: table_to_computer, then run_code."}
+                "next": "Fix the script (rows and tables[result_id] are plain lists of rows), or use aggregate_result. Only if it needs packages or files: table_to_computer, then run_code."}
     result = {"stdout": out["stdout"], "rows_used": {k: len(v) for k, v in found.items()}}
     if cut:
         result["scope_warning"] = f"{', '.join(cut)}: the table is larger than Lumio reads at once, so these figures cover only part of it."
@@ -275,8 +275,8 @@ def tool(ctx):
     async def compute_table(code: str, result_ids: list[str], where: dict | None = None, columns: list[str] | None = None) -> str:
         """Run a short Python script over stored results inside Lumio (no computer to start). Use it when the answer needs
         its own calculation: a ranking, a share, week by week, two tables joined, or a table the source could not filter.
-        A result shown as a sample is read whole first. The script sees rows (the first result's rows) and
-        tables[result_id]; print the figures the answer needs. where keeps matching rows ({column: value, [values] or
+        A result shown as a sample is read whole first. The script sees rows (a plain list: the first
+        result's rows) and tables[result_id] (the same kind of list, not the whole answer); print the figures the answer needs. where keeps matching rows ({column: value, [values] or
         {"gte": x, "lte": y}}), columns keeps only those columns. Counter, defaultdict, date, datetime and timedelta are
         ready to use (date.fromisoformat for dates), with the usual built-ins; no imports, files or network."""
         ctx.used_tools.append("compute_table")

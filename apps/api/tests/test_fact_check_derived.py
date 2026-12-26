@@ -34,3 +34,12 @@ async def test_with_too_much_data_the_figures_are_marked_not_removed():
 
     text, report = await fact_check.verify_reply("SIS net sales were ₹9,99,99,999.", raw, complete=complete)
     assert not called and "9,99,99,999" in text and "Check these figures" in text and report["too_much_data"]
+
+
+def test_a_sum_of_rows_the_reply_shows_is_not_called_unverified():
+    data = [{"source_tool": "t", "data": {"rows": [{"p": "A", "nov": 40671.20, "dec": 5084.24}, {"p": "B", "nov": 27198.22, "dec": 0},
+                                                      {"p": "C", "nov": 26307.70, "dec": 0}]}}]  # fmt: skip
+    table = ("| Item | Nov | Dec | Change |\n|---|---:|---:|---:|\n| A | ₹40,671.20 | ₹5,084.24 | **−₹35,586.96** |\n"
+             "| B | ₹27,198.22 | ₹0.00 | **−₹27,198.22** |\n| C | ₹26,307.70 | ₹0.00 | **−₹26,307.70** |\n\n")
+    assert fact_check.unverified(table + "Together they lost ₹89,092.88.", data) == []
+    assert fact_check.unverified(table + "Together they lost ₹95,400.10.", data) == ["₹95,400.10"]

@@ -335,3 +335,51 @@ async def test_a_table_goes_to_the_computer_only_when_something_there_is_needed(
     assert out["big_table"] and not files
     out = json.loads(await tool.coroutine(connector_slug="gw", tool_name="srv__get_sku_daily", args={"from_date": uuid.uuid4().hex}, needs="a chart"))
     assert out["saved_to_computer"] and files
+
+
+def _cut(value, size):
+    from app.connectors.mcp_client import result_payload
+
+    return result_payload({"content": [{"type": "text", "text": json.dumps(value, indent=1)[:size] + "... cut"}]})
+
+
+async def test_a_paged_table_cut_without_a_limit_being_sent_is_asked_for_in_smaller_pages(monkeypatch):
+    ctx, calls, files = _setup(monkeypatch, total=6000, computer=False)
+    ctx.routing["analysis"] = SimpleNamespace(operation="group", start=None, end=None)
+
+    async def invoke(db, user, conn, tool_name, args, attachments=None):
+        calls.append(dict(args))
+        inner = args["arguments"]
+        return _cut(_page(int(inner.get("offset", 0)), int(inner.get("limit", 5000)), 6000), 150_000) if inner.get("limit", 5000) > 500 else _page(
+            int(inner.get("offset", 0)), int(inner["limit"]), 6000)
+
+    monkeypatch.setattr(deep, "invoke_named", invoke)
+    first = _cut(_page(0, 5000, 6000), 150_000)
+    out = await deep._uncut_first_page(ctx, ctx.connectors["gw"], "gateway__execute", {"tool_name": "x", "arguments": {"day": "1"}}, first, None)
+    assert out["totalRows"] == 6000 and len(out["data"]) == 50 and calls[-1]["arguments"] == {"day": "1", "limit": 50}
+
+
+async def test_a_cut_list_that_cannot_be_paged_keeps_the_rows_that_arrived(monkeypatch):
+    from app.agent import coverage, tables
+
+    wards = {"ok": True, "wards": [{"name": f"W{i}", "visits": 900 - i} for i in range(300)], "count": 300, "by_city": []}
+    ctx, calls, files = _setup(monkeypatch, total=0, computer=False)
+    out = await deep._uncut_first_page(ctx, ctx.connectors["gw"], "x", {}, _cut(wards, 6000), None)
+    assert not calls and out["wards"][0] == {"name": "W0", "visits": 900} and 50 < out["complete_rows"] == len(out["wards"]) < 300
+    assert coverage.incomplete(out) and "later rows are missing" in out["note"]
+    assert tables.salvage(_cut([{"a": i} for i in range(100)], 300))["rows"][0] == {"a": 0}
+    assert tables.salvage({"text": "Service unavailable"}) is None and tables.salvage({"text": '{"error": "nope'}) is None
+
+
+async def test_a_shortened_preview_of_a_complete_answer_is_not_called_partial(monkeypatch):
+    from app.agent import analysis_plan
+
+    ctx, calls, files = _setup(monkeypatch, total=0, computer=False)
+    ctx.routing["analysis"] = analysis_plan.Intent(operation="group")
+
+    async def invoke(db, user, conn, tool_name, args, attachments=None):
+        return {"ok": True, "wards": [{"name": f"Ward {i}", "note": "x" * 90, "visits": 900 - i} for i in range(300)], "count": 300}
+
+    monkeypatch.setattr(deep, "invoke_named", invoke)
+    shown = (await deep.call_user_tool(ctx, "gw", "srv__get_sku_daily", {"from_date": uuid.uuid4().hex}))["source_data"]
+    assert "partial" not in shown and "nothing is missing" in shown["preview"] and shown["left_out_items"]
