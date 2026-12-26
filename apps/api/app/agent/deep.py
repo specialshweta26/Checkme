@@ -2970,7 +2970,9 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
             if ctx.call_timings and ctx.call_timings[-1].get("tool") == tool_name:
                 ctx.call_timings[-1]["cut_for_model"] = True
         if ctx.routing.get("analysis") and not ctx.routing.get("period_request") and cacheable and not on_computer and tool_name not in BROWSER_PAGE_TOOLS:
-            payload={"result_id":rid,"source_data":payload,"analysis":"Inspect original columns. Only the inline preview is shortened. Unless a scope warning is present, call aggregate_result or group_records NOW on the original result_id before answering. The worker reads all stored rows even when the preview omits rows. Check actual source coverage. Omit source_data in paths."}
+            from app.agent.analytics_view import whole as shown_whole
+            whole = shown_whole(payload, result)
+            payload={"result_id":rid,"source_data":payload,"analysis":"Every row is shown here. If it covers the question, answer now from these rows. Call group_records or aggregate_result only for sums over many rows. Omit source_data in paths." if whole else "Inspect original columns. Only the inline preview is shortened. Unless a scope warning is present, call aggregate_result or group_records NOW on the original result_id before answering. The worker reads all stored rows even when the preview omits rows. Check actual source coverage. Omit source_data in paths."}
         if ctx.routing.get("period_request") and cacheable and not on_computer:
             from app.agent.periods import period_fields
             payload = {"result_id": rid, "source_data": payload, **period_fields(tool_name, args, result),

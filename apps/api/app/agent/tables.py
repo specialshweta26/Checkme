@@ -387,6 +387,9 @@ async def all_pages(first: Any, args: dict, call: Callable[[dict], Awaitable[Any
 # --- adding up a stored table ---------------------------------------------------------------------------------------
 
 
+HEADERS = {"cols", "columns", "headers"}
+
+
 def find_rows(data: Any) -> list:
     """The biggest list of rows in a result."""
     best: list = []
@@ -401,8 +404,11 @@ def find_rows(data: Any) -> list:
             for x in v[:5]:
                 walk(x, depth + 1)
         elif isinstance(v, dict):
-            for x in v.values():
-                walk(x, depth + 1)
+            # A table with its own column headers beside it: a wide, short one has more headers than rows.
+            labelled = isinstance(v.get("rows"), list) and v["rows"] and isinstance(v["rows"][0], (list, dict))
+            for k, x in v.items():
+                if not (labelled and str(k).casefold() in HEADERS):
+                    walk(x, depth + 1)
 
     walk(data)
     return best

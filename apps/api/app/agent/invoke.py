@@ -196,23 +196,24 @@ async def invoke_named(db, user, conn, tool_name: str, args: dict, attachments: 
 
 
 async def bump_usage(db, user_id, connector_id, tool: str, ok: bool) -> None:
+    """Count one call, in a transaction of its own that ends at once. Counted inside the turn's transaction, the row
+    stayed locked until that reply was finished, and the user's other chats on the same connector waited for it."""
+    from sqlalchemy.dialects.postgresql import insert
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     try:
-        row = (
-            await db.execute(
-                select(ToolUsage).where(
-                    ToolUsage.user_id == user_id,
-                    ToolUsage.connector_id == connector_id,
-                    ToolUsage.tool_name == tool,
-                )
-            )
-        ).scalar_one_or_none()
-        if row is None:
-            row = ToolUsage(user_id=user_id, connector_id=connector_id, tool_name=tool, success=0, failure=0)
-            db.add(row)
-        if ok:
-            row.success = (row.success or 0) + 1
-        else:
-            row.failure = (row.failure or 0) + 1
-        await db.flush()
+        bind = getattr(getattr(db, "wrapped", db), "bind", None)
+        if bind is None:
+            return
+        stmt = insert(ToolUsage).values(
+            user_id=user_id, connector_id=connector_id, tool_name=tool, success=int(ok), failure=int(not ok)
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[ToolUsage.user_id, ToolUsage.connector_id, ToolUsage.tool_name],
+            set_={"success": ToolUsage.success + int(ok), "failure": ToolUsage.failure + int(not ok)},
+        )
+        async with AsyncSession(bind) as own:
+            await own.execute(stmt)
+            await own.commit()
     except Exception:  # noqa: BLE001
         log.warning("usage counter failed", exc_info=True)
