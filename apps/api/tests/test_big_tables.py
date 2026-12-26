@@ -80,13 +80,22 @@ async def test_a_narrowed_call_reads_every_page_into_a_file_on_the_computer(monk
     assert len(json.dumps(out)) < 5000  # the model gets the path and a sample, not the rows
 
 
-async def test_the_same_call_again_reads_the_whole_table(monkeypatch):
+async def test_asking_for_a_big_table_again_points_at_the_one_already_here(monkeypatch):
+    from app.agent import table_store
+
     ctx, calls, files = _setup(monkeypatch, total=2600)
-    args = {"from_date": "2026-11-01"}
-    first = await deep.call_user_tool(ctx, "gw", "srv__get_sku_daily", dict(args))
-    assert first["big_table"]
-    again = await deep.call_user_tool(ctx, "gw", "srv__get_sku_daily", dict(args))
-    assert again["rows"] == 2600 and again["saved_to_computer"]
+    own = uuid.uuid4().hex
+    for args in ({}, {"offset": 500, "limit": 100}, {"channel": "Online"}):
+        out = await deep.call_user_tool(ctx, "gw", "srv__get_sku_daily", {"from_date": own, **args})
+        assert out["big_table"]
+    page, ignored = ctx.results[1]["data"], ctx.results[2]["data"]
+    assert page["same_table_as"] == ignored["same_table_as"] == "r1"
+    assert "already have as r1" in page["next"] and "source ignores them" in ignored["next"]
+    assert len(calls) == 3 and not files  # no page-by-page reading, no computer
+    later = await table_store.whole(ctx, ctx.results[1])  # a sample that began at row 500 is still read from row 0
+    assert len(later) == 2600 and not later.truncated
+    read = len(calls)
+    assert await table_store.whole(ctx, ctx.results[0]) is later and len(calls) == read  # one table, one read
 
 
 async def test_without_a_computer_the_table_comes_back_as_before(monkeypatch):
