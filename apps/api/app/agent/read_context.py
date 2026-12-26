@@ -23,7 +23,11 @@ ANSWER = (
     "nobody asked for, and never run code just to convert a date or time. "
     "When a tool rejects a value and lists the valid ones, call it again with the one that means the same. When a read "
     "comes back empty, try another tool that covers the same thing before saying there is nothing. Read a connected "
-    "source now instead of repeating figures from an earlier chat. Write figures for a person: rounded, with separators."
+    "source now instead of repeating figures from an earlier chat. Asked which one is top, best or worst: rows often "
+    "split one item into variants, so add them up by the item's name first (aggregate_result group_by, or "
+    "compute_table), then name the leader with its figure and the runner-up. When two reads cover slightly different "
+    "records, name the leader from the more complete one and say which records it counts; never answer that no leader "
+    "can be named while a read ranks them. Write figures for a person: rounded, with separators."
 )
 READ_TOOLS = frozenset(
     {

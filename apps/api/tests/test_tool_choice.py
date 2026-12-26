@@ -37,3 +37,9 @@ def test_no_business_word_lists_choose_or_judge_an_answer():
     words = re.compile(r"(?<![a-z])(revenue|inventory|gmv|merchandis\w*|sku|mrp|sell.through)(?![a-z])", re.I)
     for module in (analysis_plan, analytical_routes, catalog_sync, coverage, multiplan, profiling):
         assert not words.search(inspect.getsource(module)), module.__name__
+
+
+def test_a_leader_is_named_from_rows_split_into_variants():
+    from app.agent.read_context import ANSWER
+
+    assert "add them up by the item's name first" in ANSWER and "never answer that no leader" in ANSWER
