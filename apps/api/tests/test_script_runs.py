@@ -169,8 +169,8 @@ async def test_two_tables_read_at_once_both_come_back_whole_and_point_to_one_scr
     ctx, tool, calls, files = _setup(monkeypatch, totals, {"srv__sales_daily": 0.0, "srv__sales_by_product": 0.03})
     args = {"brand": "BrandA", "from_date": "2026-10-01", "to_date": "2026-10-31"}
     daily, product = await asyncio.gather(
-        tool.coroutine(connector_slug="gw", tool_name="srv__sales_daily", args=dict(args)),
-        tool.coroutine(connector_slug="gw", tool_name="srv__sales_by_product", args=dict(args)),
+        tool.coroutine(connector_slug="gw", tool_name="srv__sales_daily", args=dict(args), needs="a chart"),
+        tool.coroutine(connector_slug="gw", tool_name="srv__sales_by_product", args=dict(args), needs="a chart"),
     )
     daily, product = json.loads(daily), json.loads(product)
     assert not daily.get("big_table") and not product.get("big_table")
@@ -186,7 +186,7 @@ async def test_a_full_read_after_a_sample_starts_from_the_page_it_already_has(mo
     args = {"from_date": "2026-10-01", "to_date": "2026-10-31"}
     sample = await deep.call_user_tool(ctx, "gw", "srv__sales_by_product", dict(args))
     assert sample["big_table"]
-    whole = json.loads(await tool.coroutine(connector_slug="gw", tool_name="srv__sales_by_product", args=dict(args)))
+    whole = json.loads(await tool.coroutine(connector_slug="gw", tool_name="srv__sales_by_product", args=dict(args), needs="a chart"))
     assert whole["rows"] == 2600
     assert [o for _, o in calls].count(0) == 1  # the first page was asked for once, not twice
     assert ctx.call_timings[-1].get("first_page_reused")

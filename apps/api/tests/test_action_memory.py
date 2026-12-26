@@ -50,10 +50,10 @@ def test_the_closest_questions_rank_first_and_only_connected_ones_show():
 def test_preload_lets_call_tool_check_the_action_without_searching():
     ctx = _ctx()
     ctx.gateway_args = {}
-    am.preload(ctx, [{"slug": SLUG, "action": ACTION, "params": {"fields": ["brand_id"], "read_only": True}}])
+    am.preload(ctx, [{"slug": SLUG, "action": ACTION, "params": {"fields": ["brand_id"], "read_only": True, "listed": True}}])
     assert ctx.gateway_args[(SLUG, ACTION)]["fields"] == ["brand_id"]
     assert ACTION in ctx.gateway_args[("__seen__", SLUG)]
-    text = am.block([{"slug": SLUG, "action": ACTION, "questions": ["net sales yesterday"], "params": {"fields": ["brand_id"]}, "args": '{"brand_id": "one8"}'}])
+    text = am.block([{"slug": SLUG, "action": ACTION, "questions": ["net sales yesterday"], "params": {"fields": ["brand_id"], "listed": True}, "args": '{"brand_id": "one8"}'}])
     assert ACTION in text and "brand_id" in text and "call_tool" in text
 
 

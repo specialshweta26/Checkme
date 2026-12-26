@@ -150,3 +150,26 @@ async def test_wrapped_resolver_metadata():
     schema = {"type": "object", "properties": {"since": {}, "until": {}}}
     wrapped = {"structuredContent": {"tool": {"name": "get_energy", "schema": schema}}}
     assert deep._schema_from_resolve("gw", "get_energy", wrapped)["parameters"] == schema
+
+
+async def test_the_filters_one_question_used_are_not_kept_as_all_the_tool_takes(store):
+    """Asked once by one filter, the tool was then refused every other filter it takes."""
+    c = context()
+    rows = [dict(connector_slug="gw", tool_name="get_visits", description="Accepts the common filters (from, to, ward, ...)", read_only=True)]
+    await lookup(c, AsyncMock(return_value=rows))
+    c.results.append({"analytics_read": True, "connector_slug": "gw", "tool_name": "get_visits", "args": {"doctor": "A"},
+                      "period_revision": ci.cp.revision(c.connectors["gw"]), "data": {}})  # fmt: skip
+    await ci.finish(c)
+    later = context()
+    assert (await lookup(later, AsyncMock()))[0]["arguments"] == []
+    known = later.gateway_args[("gw", "get_visits")]
+    assert deep.check_gateway_args(known, "get_visits", {"ward": "B"}) is None
+
+
+async def test_parameter_names_remembered_before_are_not_enforced():
+    from app.agent import action_memory
+
+    c = context()
+    old = {"slug": "gw", "action": "get_visits", "questions": ["visits"], "params": {"fields": ["doctor"]}}
+    action_memory.preload(c, [old])
+    assert ("gw", "get_visits") not in c.gateway_args and "parameters:" not in action_memory.block([old])

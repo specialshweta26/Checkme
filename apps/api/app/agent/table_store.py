@@ -11,6 +11,7 @@ the rest was files on a computer. Here every page is read once, kept compressed 
 from __future__ import annotations
 
 import ast
+import collections
 import json
 import logging
 import subprocess
@@ -46,6 +47,10 @@ class PagedRows:
         self.count += len(rows)
         self.blocks.append(zlib.compress(json.dumps(rows, default=str, separators=(",", ":")).encode(), 1))
 
+    @property
+    def size(self) -> int:
+        return sum(map(len, self.blocks))
+
     def __len__(self) -> int:
         return self.count
 
@@ -55,6 +60,38 @@ class PagedRows:
     def __iter__(self):
         for block in self.blocks:
             yield from json.loads(zlib.decompress(block))
+
+
+# Whole tables kept a few minutes for the same person, so a follow-up question doesn't read every page again.
+KEEP_S, KEEP_TABLE, KEEP_ALL = 900, 8 << 20, 32 << 20
+_kept: collections.OrderedDict[str, tuple[float, PagedRows]] = collections.OrderedDict()
+
+
+def _keep_key(ctx, conn, rec: dict) -> str | None:
+    """One person's table on one connection, by what was asked for. None when it must be read fresh."""
+    from app.agent.connector_plan import digest, revision
+
+    user = getattr(ctx.user, "id", None)
+    if not user or ctx.call_impl is not None or ctx.routing.get("fresh_read") or not getattr(conn, "id", None):
+        return None
+    return digest([user, conn.id, revision(conn), scope(rec["tool_name"], rec["args"]), rec["data"].get("total_rows")])
+
+
+def _recall(key: str | None) -> PagedRows | None:
+    for old in [k for k, (until, _) in _kept.items() if until < time.monotonic()]:
+        del _kept[old]
+    return _kept[key][1] if key in _kept else None
+
+
+def _remember(ctx, key: str | None, rec: dict, store: PagedRows) -> None:
+    from app.agent import read_cache
+
+    seconds = min(KEEP_S, read_cache.ttl_for(rec["args"], getattr(ctx.user, "timezone", None)))
+    if not key or store.truncated or seconds <= 0 or store.size > KEEP_TABLE:
+        return
+    _kept[key] = (time.monotonic() + seconds, store)
+    while sum(s.size for _, s in _kept.values()) > KEEP_ALL:
+        _kept.popitem(last=False)
 
 
 def stored(ctx, rid) -> PagedRows | None:
@@ -110,13 +147,17 @@ async def whole(ctx, rec: dict | None) -> PagedRows | None:
             if twin:
                 ctx.tables[rid] = ctx.tables[twin]
         if rid in ctx.tables:
-            if not ctx.tables[rid].truncated:
-                rec.pop("coverage_issue", None)
-            return ctx.tables[rid]
+            return _complete(ctx, rec, ctx.tables[rid])
         await refresh(ctx)
         conn = ctx.connectors.get(rec.get("connector_slug"))
         if conn is None or (rec.get("period_revision") and revision(conn) != rec["period_revision"]):
             raise ValueError("The connector changed since this read; read it again.")
+        key = _keep_key(ctx, conn, rec)
+        kept = _recall(key)
+        if kept is not None:
+            log.info("whole table rows=%d kept from an earlier answer", len(kept))
+            ctx.tables[rid] = kept
+            return _complete(ctx, rec, kept)
         tool, args = rec["tool_name"], rec["args"]
         inner_key, base, as_text = arg_repair.inner(tool, args)
 
@@ -141,9 +182,18 @@ async def whole(ctx, rec: dict | None) -> PagedRows | None:
             raise ValueError("The table's pages could not be read; try again.")
         store.truncated = bool(isinstance(merged, dict) and merged.get("truncated"))
         ctx.tables[rid] = store
-        if not store.truncated:
-            rec.pop("coverage_issue", None)  # it was only a sample; now every row is here
-        return store
+        _remember(ctx, key, rec, store)
+        return _complete(ctx, rec, store)
+
+
+def _complete(ctx, rec: dict, store: PagedRows) -> PagedRows:
+    """It was only a sample; now every row is here, so it is no longer noted as partial."""
+    from app.agent import coverage
+
+    if not store.truncated:
+        rec.pop("coverage_issue", None)
+        coverage.settle(ctx, rec["tool_name"], rec["args"])
+    return store
 
 
 def _strip_imports(code: str) -> str:
@@ -228,7 +278,7 @@ def tool(ctx):
         A result shown as a sample is read whole first. The script sees rows (the first result's rows) and
         tables[result_id]; print the figures the answer needs. where keeps matching rows ({column: value, [values] or
         {"gte": x, "lte": y}}), columns keeps only those columns. Counter, defaultdict, date, datetime and timedelta are
-        ready to use (date.fromisoformat for dates); no imports, files or network."""
+        ready to use (date.fromisoformat for dates), with the usual built-ins; no imports, files or network."""
         ctx.used_tools.append("compute_table")
         return json.dumps(await compute(ctx, code, result_ids, where, columns), default=str)
 

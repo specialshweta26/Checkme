@@ -40,7 +40,7 @@ def prepare(code, allowed):
             return None
         code = ast.unparse(tree)
         tree = sandbox.check(code)
-        names = set(sandbox.SAFE_BUILTINS) | {"print", "responses"}
+        names = set(sandbox.SAFE_BUILTINS) | {"print", "responses", "type"}
         names.update(n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store))
         if any(isinstance(n, ast.Name) and n.id not in names for n in ast.walk(tree)):
             return None

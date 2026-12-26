@@ -123,6 +123,7 @@ async def remember(ctx, query: str) -> None:
             known = (getattr(ctx, "gateway_args", None) or {}).get((slug, action))
             if isinstance(known, dict):
                 params = {k: known.get(k) for k in ("fields", "required", "read_only") if known.get(k) is not None}
+                params["listed"] = True  # by the source itself; older entries may hold names guessed from a call
                 schema = json.dumps(known.get("schema") or {}, default=str)
                 if len(schema) <= 6000:
                     params["schema"] = known.get("schema") or {}
@@ -206,7 +207,7 @@ def preload(ctx, rows: list[dict]) -> None:
         slug, action, params = e.get("slug"), e.get("action"), e.get("params")
         if not slug or not action:
             continue
-        if isinstance(params, dict) and params:
+        if isinstance(params, dict) and params.get("listed"):
             ctx.gateway_args.setdefault((slug, action), {"fields": list(params.get("fields") or []),
                                                          "required": list(params.get("required") or []),
                                                          "read_only": False,  # historical hints never confer permission
@@ -226,6 +227,7 @@ def block(rows: list[dict]) -> str:
     ]
     for e in rows:
         params = e.get("params") or {}
+        params = params if params.get("listed") else {}
         fields = ", ".join(str(f) for f in (params.get("fields") or [])[:12])
         asked = (e.get("questions") or [""])[0]
         line = f"- {e['slug']}: {e['action']} — answered “{asked[:140]}”"
