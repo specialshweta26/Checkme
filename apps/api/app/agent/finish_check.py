@@ -41,6 +41,9 @@ def should_check(ctx: Any, text: str, multi_step: bool = True) -> bool:
     one-shot answer (a data lookup, a web question) has nothing left half done."""
     if not text or ctx.teammate_depth or ctx.pending or ctx.question or not multi_step:
         return False
+    routing = getattr(ctx, "routing", None) or {}
+    if (routing.get("analysis") or routing.get("period_request")) and any(r.get("analytics_read") for r in ctx.results):
+        return False  # a question answered from its sources: a second round only re-read them, for minutes
     return len(ctx.used_tools) >= MIN_TOOL_CALLS
 
 

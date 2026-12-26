@@ -13,7 +13,7 @@ from app.agent import semantic_plans, tool_scope
 
 EXPAND = "expand_read_context"
 # A backstop for a read that keeps circling, not a target: finding a source, its schema and one retry takes about eight.
-MAX_CALLS = 14
+MAX_CALLS = 40  # only against a loop: steps are quick, and stopping at 14 ended reads one step before the answer
 MAX_SECONDS = 150
 PERIOD_SECONDS = 240  # a question by week or month may read more, but still ends with what it has
 ANSWER = (
@@ -241,7 +241,8 @@ class ReadContext(AgentMiddleware):
             local = [t for t in request.tools if tool_scope._tool_name(t) in wanted]
             if {"group_records", EXPAND} <= {tool_scope._tool_name(t) for t in local}:
                 request = request.override(tools=local)
-        due = calls >= MAX_CALLS or elapsed >= MAX_SECONDS
+        # Time ends a read, not a number of steps, and one that has found nothing usable yet gets longer.
+        due = calls >= MAX_CALLS or elapsed >= (MAX_SECONDS if available or ctx.derived else PERIOD_SECONDS)
         local_step = (
             due
             and available
@@ -256,19 +257,6 @@ class ReadContext(AgentMiddleware):
         elif due:
             ctx.routing["read_final"] = True
             request = answer_now(request)
-        elif calls >= MAX_CALLS - 2 and available and not ctx.routing.get("period_expanded"):
-            local = {
-                "aggregate_result",
-                "group_records",
-                "compute_table",
-                "inspect_result",
-                "reconcile_datasets",
-                "analyze_periods",
-                "report_incomplete",
-                "ask_user",
-                EXPAND,
-            }
-            request = request.override(tools=[t for t in request.tools if tool_scope._tool_name(t) in local])
         roundtrip = time.monotonic()
         try:
             # The model client has its own time limit and retries. A slow reply is worth more than none.

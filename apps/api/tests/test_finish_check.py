@@ -112,3 +112,10 @@ async def test_stopping_to_ask_the_user_ends_the_check(monkeypatch):
 
     out = await _run(monkeypatch, [["send the second"]], AskingGraph(["Which one?"]), ctx)
     assert out == "Which one?"
+
+
+def test_an_answered_data_question_is_not_sent_back_to_work():
+    read = [{"result_id": "r1", "analytics_read": True, "data": {}}]
+    assert not finish_check.should_check(_ctx(routing={"analysis": object()}, results=read), "Alpha leads with 559 visits.")
+    assert finish_check.should_check(_ctx(routing={"analysis": object()}, results=[]), "I will look.")  # nothing was read
+    assert finish_check.should_check(_ctx(routing={}, results=read), "Report drafted.")  # work that uses data is checked

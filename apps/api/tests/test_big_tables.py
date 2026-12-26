@@ -286,3 +286,22 @@ async def test_an_error_page_is_not_mistaken_for_a_cut_one():
 
     out = await tables.all_pages(first, {}, call)
     assert out["truncated"] and len(calls) == 2  # asked once more, then said plainly that it is not the whole table
+
+
+async def test_a_first_page_that_arrives_broken_off_is_read_in_a_smaller_one(monkeypatch):
+    from app.agent import table_store
+    from app.connectors.mcp_client import result_payload
+
+    ctx, calls, files = _setup(monkeypatch, total=6000, computer=False)
+
+    async def invoke(db, user, conn, tool_name, args, attachments=None):
+        calls.append(dict(args))
+        text = json.dumps(_page(int(args.get("offset", 0)), int(args.get("limit", 500)), 6000), indent=1)
+        text = text if len(text) <= 60_000 else text[:60_000] + "... cut"
+        return result_payload({"content": [{"type": "text", "text": text}]})
+
+    monkeypatch.setattr(deep, "invoke_named", invoke)
+    out = await deep.call_user_tool(ctx, "gw", "srv__get_sku_daily", {"from_date": uuid.uuid4().hex, "limit": 5000})
+    assert out["big_table"] and len(out["sample_rows"]) == 8 and [c["limit"] for c in calls] == [5000, 50]
+    store = await table_store.whole(ctx, ctx.results[-1])
+    assert len(store) == 6000 and not store.truncated
