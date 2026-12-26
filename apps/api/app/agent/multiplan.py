@@ -11,15 +11,20 @@ from app.agent import approval
 from app.routing.retrieve import is_catalog_tool, is_execute_tool
 
 STATUS = ContextVar("comparison_status", default=None)
-ANALYTICS = re.compile(
-    r"\b(sales?|revenue|orders|inventory|stock|turnover|units|availability|GMV|KPI|analytics|metrics|dashboard|shipments|margin|returns)\b",
-    re.I,
-)
 MAIL = re.compile(r"\b(emails?|mail|inbox|meetings?|calendar|appointments?)\b", re.I)
 WRITE = re.compile(
     r"\b(send|write|post|create|change|delete|book|update|reply|forward|cancel|publish|upload|schedule|move|edit|share|notify|purchase|pay|refund|remove)\b",
     re.I,
 )
+
+
+def capability(intent):
+    """The model's own description of the data it needs, without the names the user typed."""
+    if not intent:
+        return ""
+    found = lambda text: re.findall(r"[^\W\d_]+", str(text or "").casefold())  # noqa: E731
+    names = {w for text in (intent.entity, *intent.variants) for w in found(text)}
+    return " ".join([w for w in found(intent.discovery) if w not in names and len(w) > 1][:12])
 
 
 def status(reason):
@@ -113,7 +118,7 @@ async def compare(ctx, q, pool, order, scores, *, broad=False, hit=False, readon
     if reason:
         trace(ctx, reason)
         return None
-    if not (ANALYTICS.search(q) or MAIL.search(q)) and abs(scores[options[0]] - scores[options[1]]) > 4:
+    if not MAIL.search(q) and abs(scores[options[0]] - scores[options[1]]) > 4:
         trace(ctx, "clear local match")
         return None
     # Represent each source/family before filling remaining slots from the overall ranking.
@@ -123,12 +128,8 @@ async def compare(ctx, q, pool, order, scores, *, broad=False, hit=False, readon
     candidates = list(dict.fromkeys([*heads.values(), *options]))[:8]
     sources = {s: i for i, s in enumerate(dict.fromkeys(k[0] for k in candidates))}
     labels = {f"t{i}": f"source {sources[k[0]]} {provider(ctx, k[0])} {k[1]}" for i, k in enumerate(candidates)}
-    words = terms(q) & (
-        set().union(*(terms(v) for v in labels.values()))
-        | set(
-            "inventory stock sales revenue email mail calendar event meeting order today yesterday daily available metric return dashboard unit".split()
-        )
-    )
+    # Only words the tools' own names use are shared: never a customer's name or value.
+    words = terms(q) & set().union(*(terms(v) for v in labels.values()))
     if not words:
         trace(ctx, "no shareable capability terms")
         return None
@@ -179,17 +180,17 @@ async def prepare(ctx):
     q = cp.request(ctx, ctx.query or "")
 
     from app.agent import fast_analysis
-    if (fast_analysis.standalone(ctx) and q and len(q)<=500 and not WRITE.search(q)
+    wanted = capability(ctx.routing.get("analysis"))
+    if (fast_analysis.standalone(ctx) and q and len(q)<=500
             and isinstance(getattr(ctx.db,"wrapped",ctx.db),AsyncSession)
             and any(deep._is_user_mcp(c) for c in ctx.connectors.values())):
-        # Only broad capability vocabulary goes to gateway search.
-        keys=sorted(set(ANALYTICS.findall(q.lower())))
-        if keys:
+        # Only the capability goes to gateway search, never the user's names or values.
+        if wanted:
             ctx.routing["prepared_analytics"]=True
             try:
                 async with asyncio.timeout(5):
                     suffix=" grouped detail exact date range" if ctx.routing["analysis"].operation=="group" else " summary date range"
-                    hint=await discover_reads(ctx," ".join(keys[:8])+suffix)
+                    hint=await discover_reads(ctx,wanted+suffix)
                 if hint:
                     return hint
             except Exception:
@@ -197,7 +198,7 @@ async def prepare(ctx):
             ctx.routing.pop("prepared_analytics",None)
     if getattr(ctx.routing.get("analysis"), "operation", None)=="group":
         return "\nUse search_tools for the detailed grain specified by the intent before selecting tools. Use multiple sources if needed."
-    if not q or len(q) > 500 or WRITE.search(q) or not (ANALYTICS.search(q) or MAIL.search(q) or ctx.routing.get("period_request")):
+    if not q or len(q) > 500 or WRITE.search(q) or not (wanted or MAIL.search(q) or ctx.routing.get("period_request")):
         return ""
     if not isinstance(getattr(ctx.db, "wrapped", ctx.db), AsyncSession):
         return ""
@@ -209,30 +210,29 @@ async def prepare(ctx):
     if not conns:
         return ""
     try:
-        # Use capability words, excluding customer names, account identifiers and free text.
-        keys = set(ANALYTICS.findall(q.lower()) + MAIL.findall(q.lower()))
+        # Use the capability, excluding customer names, account identifiers and free text.
+        keys = " ".join([wanted, *sorted(set(MAIL.findall(q.lower())))]).strip()
         if (
-            (ctx.routing.get("period_request") or ANALYTICS.search(q))
+            (ctx.routing.get("period_request") or wanted)
             and not ctx.untrusted_seen
             and not ctx.injections
             and not ctx.routing.get("semantic", {}).get("selected")
             and any(deep._is_user_mcp(c) for c in conns)
         ):
-            capability = " ".join(sorted(keys))
-            if ctx.routing.get("period_request"):
-                capability = (capability + " summary date range").strip()
-            hint = await discover_reads(ctx, capability)
+            hint = await discover_reads(
+                ctx, (keys + " summary date range").strip() if ctx.routing.get("period_request") else keys
+            )
             if hint:
                 return hint
         if not keys:
             return ""
-        hits = await deep.search_tools(ctx.db, conns, " ".join(sorted(keys)), 60)
+        hits = await deep.search_tools(ctx.db, conns, keys, 60)
         rows = []
         for position,h in enumerate(hits):
             if not read_name(h.tool_name) or h.destructive or not cp.permitted(ctx, h.slug, h.tool_name):
                 continue
             # Keep semantic results even without matching words. The index also ranks by embedding.
-            if position>=6 and not cp.terms(h.tool_name+" "+str(h.description)) & cp.terms(" ".join(keys)):
+            if position>=6 and not cp.terms(h.tool_name+" "+str(h.description)) & cp.terms(keys):
                 continue
             rows.append(
                 dict(
@@ -345,6 +345,7 @@ async def discover_reads(ctx, capability):
     import time
 
     start = time.monotonic()
+    ctx.routing["capability_text"] = capability
     # Start with connected data gateways for time-series reads. Keep the full
     # catalog for other sources, explicit marketplace needs and missing coverage.
     rows = []
@@ -435,6 +436,8 @@ async def discover_reads(ctx, capability):
                     item["required"] = params.get("required", [])
         if fits([*shown, item], 9500):
             shown.append(item)
+    if shown:
+        shown[-1].update({k: v for row in selected for k, v in row.items() if k in ("also_available", "also_available_note")})
     if not shown or ctx.pending or ctx.injections:
         return ""
     guarded = injection.guard(shown, "connector catalog", ctx)

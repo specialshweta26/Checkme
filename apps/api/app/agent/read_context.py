@@ -20,7 +20,10 @@ ANSWER = (
     "missing pages, a measure not available) once, in one short sentence after them. Never reply only that something "
     "cannot be verified while a read returned relevant rows, and don't list checks the user didn't ask about. Once a "
     "read covers the question, reply: no further reads, schema lookups or code to double-check it or to add detail "
-    "nobody asked for, and never run code just to convert a date or time."
+    "nobody asked for, and never run code just to convert a date or time. "
+    "When a tool rejects a value and lists the valid ones, call it again with the one that means the same. When a read "
+    "comes back empty, try another tool that covers the same thing before saying there is nothing. Read a connected "
+    "source now instead of repeating figures from an earlier chat."
 )
 READ_TOOLS = frozenset(
     {
@@ -30,6 +33,7 @@ READ_TOOLS = frozenset(
         "inspect_result",
         "aggregate_result",
         "group_records",
+        "compute_table",
         "reconcile_datasets",
         "aggregate_connector_reads",
         "ask_user",
@@ -186,8 +190,10 @@ class ReadContext(AgentMiddleware):
                 r
                 for r in reversed(ctx.results)
                 if r.get("analytics_read")
-                and not r.get("coverage_issue")
-                and not coverage.incomplete(r["data"])
+                and (
+                    (isinstance(r["data"], dict) and r["data"].get("big_table"))  # its totals read every row
+                    or (not r.get("coverage_issue") and not coverage.incomplete(r["data"]))
+                )
                 and tables.find_rows(r["data"])
             ),
             None,
@@ -196,7 +202,7 @@ class ReadContext(AgentMiddleware):
         if (available and ctx.routing.pop("view_ready", None) == available.get("result_id")
                 and not ctx.derived and not ctx.routing.get("period_expanded") and not coverage.unresolved(ctx)):
             # Concentrate the next call on local grouping. Expansion restores every authorized fallback.
-            wanted = {"group_records", "inspect_result", EXPAND, "ask_user", "report_incomplete"}
+            wanted = {"group_records", "compute_table", "inspect_result", EXPAND, "ask_user", "report_incomplete"}
             if ctx.routing.get("matched_axis"):
                 wanted.discard("inspect_result")
             if remaining() > 10000 and calls < 2 and not ctx.routing.get("matrix_view"):
@@ -214,7 +220,7 @@ class ReadContext(AgentMiddleware):
         )
         if local_step:
             ctx.routing["last_aggregation"] = True
-            tools = [t for t in request.tools if tool_scope._tool_name(t) in {"group_records", "aggregate_result"}]
+            tools = [t for t in request.tools if tool_scope._tool_name(t) in {"group_records", "aggregate_result", "compute_table"}]
             request = request.override(tools=tools)
         elif due:
             ctx.routing["read_final"] = True
@@ -231,6 +237,7 @@ class ReadContext(AgentMiddleware):
             local = {
                 "aggregate_result",
                 "group_records",
+                "compute_table",
                 "inspect_result",
                 "reconcile_datasets",
                 "analyze_periods",

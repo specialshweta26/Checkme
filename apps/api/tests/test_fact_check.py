@@ -76,10 +76,11 @@ async def test_replies_without_data_are_left_alone():
     assert (await fact_check.verify_reply(GOOD, RESULTS, never))[0] == GOOD  # all verified: no rewrite call
 
 
-def test_snapshot_columns_are_not_totalled_and_totals_say_who_added_them():
+def test_totals_say_who_added_them_and_leave_their_meaning_to_the_model():
     rows = [{"sku": f"S{i}", "units": i, "stock": 100 + i, "on_hand": 5, "net_sales": 10 * i} for i in range(5)]
     table = deep.tabulate({"rows": rows})["rows"]
-    assert table["column_totals"] == {"units": 10, "net_sales": 100}
+    assert table["column_totals"] == {"units": 10, "stock": 510, "on_hand": 25, "net_sales": 100}
+    assert "snapshots" in table["column_totals_note"]
     assert "Lumio" in table["column_totals_note"]
 
 

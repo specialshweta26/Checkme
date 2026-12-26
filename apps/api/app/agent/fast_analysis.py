@@ -56,6 +56,7 @@ def stage_tools(ctx, tools):
         names.update(
             (
                 "group_records",
+                "compute_table",
                 "aggregate_result",
                 "inspect_result",
                 "reconcile_datasets",

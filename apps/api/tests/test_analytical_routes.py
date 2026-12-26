@@ -162,7 +162,9 @@ async def test_prepared_group_read(monkeypatch):
     discover = AsyncMock(return_value="catalog")
     monkeypatch.setattr(multiplan, "discover_reads", discover)
     c.query = "Hilltop orders by district last 5 days"
+    p.entity, p.discovery = "Hilltop", "Hilltop visits grouped by district"
     assert await multiplan.prepare(c) == "catalog"
+    assert discover.await_args.args[1].startswith("visits grouped by district")  # the model's words, not a list's
     assert "Hilltop" not in discover.await_args.args[1]
     await c.db.close()
 

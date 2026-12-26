@@ -4,6 +4,7 @@ goes to a file on the computer for a script, never row by row through the model.
 from __future__ import annotations
 
 import json
+import uuid
 from types import SimpleNamespace
 
 from app.agent import computer_harness, deep
@@ -169,3 +170,66 @@ async def test_wide_numeric_inventory_keeps_totals_without_a_computer(monkeypatc
     assert not files and "saved_to_computer" not in out
     assert sum(row["units"] for row in ctx.results[-1]["data"]["rows"]) == sum(range(60))
     assert "column_totals" in json.dumps(out)
+
+
+# --- totals and scripts over a table shown as a sample, without a computer (the Cocoblu question) -------------------
+
+
+async def _sampled(monkeypatch, total=2600):
+    ctx, calls, files = _setup(monkeypatch, total=total, computer=False)
+    args = {"from_date": "2026-11-01", "brand": uuid.uuid4().hex}  # its own read: the read cache outlives a test
+    out = await deep.call_user_tool(ctx, "gw", "srv__get_sku_daily", args)
+    assert out["big_table"] and "aggregate_result" in out["next"] and "compute_table" in out["next"]
+    return ctx, calls, ctx.results[-1]["result_id"]
+
+
+async def test_totals_of_a_sampled_table_read_every_row_once(monkeypatch):
+    from app.agent import table_store, tables
+
+    ctx, calls, rid = await _sampled(monkeypatch)
+    rec = ctx.results[-1]
+    store = await table_store.whole(ctx, rec)
+    assert len(store) == 2600 and len(store.sample) == 8 and not store.truncated
+    out = tables.aggregate(rec["data"], {"1": "online"}, ["3"], ["4", "5"], 3, rows=store)
+    assert out["rows_in_table"] == 2600 and out["rows_matched"] == 1300 and out["totals"]["4"] == 1300
+    assert len(out["groups"]) == 3 and out["groups_total"] == 25
+    read = len(calls)
+    assert await table_store.whole(ctx, rec) is store and len(calls) == read  # asked again: no second read
+    assert "coverage_issue" not in rec
+
+
+async def test_a_table_that_could_not_be_read_whole_says_so(monkeypatch):
+    from app.agent import table_store
+
+    monkeypatch.setattr(get_settings(), "table_max_rows", 2100)
+    ctx, _, _ = await _sampled(monkeypatch)
+    assert (await table_store.whole(ctx, ctx.results[-1])).truncated
+
+
+async def test_a_script_gets_only_the_rows_asked_about(monkeypatch):
+    from app.agent import table_store
+    from app.jobs import builtin
+
+    ctx, _, rid = await _sampled(monkeypatch)
+    sent = {}
+
+    async def invoke(spec, payload):
+        sent.update(json.loads(payload), spec=spec)
+        return {"stdout": "top SKU-1 52\n"}
+
+    monkeypatch.setattr(builtin, "invoke", invoke)
+    code = "from collections import Counter\nc = Counter()\nfor r in rows: c[r[3]] += r[4]\nprint('top', *c.most_common(1)[0])"
+    out = await table_store.compute(ctx, code, [rid], {"1": "Online"})
+    assert out["stdout"] == "top SKU-1 52\n" and out["rows_used"] == {rid: 1300}
+    assert "import" not in sent["code"] and sent["spec"]["operation"] == "isolated_python"
+    assert ctx.derived[-1]["data"]["lines"] == ["top SKU-1 52"]  # the reply may quote what it printed
+
+
+async def test_scripts_cannot_import_or_guess(monkeypatch):
+    from app.agent import table_store
+
+    ctx, _, rid = await _sampled(monkeypatch)
+    assert "error" in await table_store.compute(ctx, "import os\nprint(os.environ)", [rid])
+    assert "error" in await table_store.compute(ctx, "print(rows)", ["r99"])
+    none = await table_store.compute(ctx, "print(rows)", [rid], {"1": "Nowhere"})
+    assert "does not prove zero" in none["next"] and none["sample_rows"]

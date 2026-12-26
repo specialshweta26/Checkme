@@ -120,6 +120,9 @@ class RunContext:
     route_query: str = ""
     call_impl: Any = None
     results: list[dict] = field(default_factory=list)
+    # Whole tables read for this turn, by result_id (app/agent/table_store.py).
+    tables: dict = field(default_factory=dict)
+    tables_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Figures Lumio worked out from stored results (aggregate_result): checked like the data itself (agent/fact_check.py).
     derived: list[dict] = field(default_factory=list)
     gateway_surface: dict[str, dict] = field(default_factory=dict)
@@ -231,8 +234,7 @@ def compact_payload(value: Any, limit: int = MAX_TOOL_CHARS) -> Any:
 
 _NOT_SUMMED = re.compile(
     r"(^|_)(id|ids|date|day|hour|week|month|year|rank|index|idx|position|page|score|pct|percent|percentage|rate|ratio|share|"
-    r"aov|avg|average|mean|median|cvr|ctr|roas|cpc|cpm|cac|ltv|delta|change|growth|lat|lng|latitude|longitude|"
-    r"stock|inventory|on_hand|onhand|balance|cover|available|soh|price|mrp|cost|rating|level|capacity|limit|target)(_|$)",
+    r"avg|average|mean|median|delta|change|growth|lat|lng|latitude|longitude|rating|level|capacity|limit)(_|$)",
     re.I,
 )
 
@@ -294,7 +296,8 @@ def tabulate(value: Any, depth: int = 0) -> Any:
             totals[col] = round(total, 2) if isinstance(total, float) else total
     if totals:
         table["column_totals"] = totals  # over every row, also when rows are left out below
-        table["column_totals_note"] = "Added up by Lumio over every row, not reported by the source."
+        table["column_totals_note"] = ("Added up by Lumio over every row, not reported by the source. Judge from what a column means whether "
+                                       "its sum makes sense: not for averages, prices or repeated snapshots.")
     return table
 
 
@@ -1273,14 +1276,6 @@ async def search_user_tools(ctx: RunContext, query: str, connector_slug: str | N
             "deep dive",
             "download",
             "report",
-            "dashboard",
-            "analytics",
-            "analysis",
-            "kpi",
-            "sales",
-            "inventory",
-            "metric",
-            "table",
         )
     ):
         for c in computer_conns:
@@ -1315,8 +1310,6 @@ async def search_user_tools(ctx: RunContext, query: str, connector_slug: str | N
             "click",
             "sign in",
             "log in",
-            "availability",
-            "price",
             "search the web",
             "look up",
             "look for",
@@ -2016,9 +2009,10 @@ def _big_table_sample(ctx: RunContext, slug: str, tool_name: str, args: dict, re
         "next": (f"This table has {total} rows; only a sample is shown, nothing was read beyond it. Work out the columns from "
                  "sample_rows and the tool's description. If the user's request names something the tool can filter on "
                  "(a brand, channel, store, category, dates...), call it again with those filters so only those rows come "
-                 "back. If it can't be narrowed (no such parameter, or the tool ignores it), call table_to_computer with the "
-                 "same arguments: the whole table is read into files on the computer, and you filter and compute the answer "
-                 "with a Python script (run_code). Never stop at 'can't verify' while that is possible."),
+                 "back. If it can't be narrowed (no such parameter, or sample_rows show the filter was ignored), use this "
+                 "result_id: aggregate_result reads every row and filters (where), groups and totals it; compute_table runs "
+                 "your own Python over the filtered rows (rankings, weeks, shares). Only for packages, charts or files use "
+                 "table_to_computer and run_code. Never stop at 'can't verify' while one of these is possible."),
     }  # fmt: skip
 
 
@@ -2094,9 +2088,8 @@ async def _table_to_computer(ctx: RunContext, slug: str, tool_name: str, rid: st
             return None
     # Wide numeric results can be aggregated from ctx.results without a sandbox.
     if not forced and not many_rows and too_big and len(rows) <= 3000:
-        from app.agent import multiplan
         from app.agent.jsonsize import fits
-        if (multiplan.ANALYTICS.search(ctx.query or "") and fits(result, 1_500_000)
+        if (fits(result, 1_500_000)
                 and any(isinstance(row, dict) and any(type(v) in (float,int) for v in row.values()) for row in rows[:8])):
             return None
     safe = re.sub(r"[^a-zA-Z0-9_-]+", "_", tool_name)[-60:]
@@ -2446,6 +2439,11 @@ SLOW_TOOL_EVERY_S = 30
 
 def _is_user_mcp(conn) -> bool:
     return getattr(conn, "kind", "") != "builtin" and bool(getattr(conn, "server_url", "") or "")
+
+
+def _data_sources(ctx: RunContext) -> bool:
+    """A connected source that may hold the user's data: anything but the mailboxes and the computer."""
+    return any(getattr(c, "provider", None) not in {"gmail", "outlook", "daytona", "trusted_local"} for c in (ctx.connectors or {}).values())
 
 
 def _action_of(tool_name: str, args: dict) -> str:
@@ -3792,7 +3790,15 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         if row is None:
             return dumps({"error": "No stored result with that id. call_tool first."})
         ctx.used_tools.append("aggregate_result")
-        out = tables.aggregate(row.get("data"), where, group_by, sums, top)
+        from app.agent import table_store
+
+        try:
+            store = await table_store.whole(ctx, row)  # a table shown as a sample is read whole first
+        except ValueError as exc:
+            return dumps({"error": str(exc)})
+        out = tables.aggregate(row.get("data"), where, group_by, sums, top, rows=store)
+        if store is not None and store.truncated:
+            out["scope_warning"] = "The table is larger than Lumio reads at once: these totals cover only part of it."
         if row.get("coverage_issue") and isinstance(out,dict):
             out.update(scope_warning=row["coverage_issue"],use_as_total=False)
         if isinstance(out, dict) and not out.get("error"):
@@ -4113,8 +4119,8 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         for fn in (workflow_templates, workflow_list, workflow_runs, workflow_run, workflow_create, workflow_update)
     )
     from app.agent import periods
-    from app.agent import analysis_plan
-    tools.extend([periods.tool(ctx), periods.summary_tool(ctx),analysis_plan.tool(ctx),analysis_plan.reconciliation_tool(ctx)])
+    from app.agent import analysis_plan, table_store
+    tools.extend([periods.tool(ctx), periods.summary_tool(ctx),analysis_plan.tool(ctx),analysis_plan.reconciliation_tool(ctx), table_store.tool(ctx)])
     tools.extend(extra_harness_tools(ctx))
     from app.jobs import builtin
     tools.extend(builtin.tools(ctx))
@@ -5944,6 +5950,23 @@ async def _run_deep_agent(
             return direct
     from app.agent import scout as _scout
 
+    # The model judges whether this is a question about connected data. It runs beside the setup below, so asking it
+    # for every message (no list of words decides) costs the reply little or nothing.
+    intent_task, intent_text = None, ""
+    if (not simple_turn and not teammate_depth and not untrusted_input and not group and not mentions and not confirmations
+            and not _coding_agent(workspace_agent) and _data_sources(ctx)):
+        from app.agent import analysis_plan as _plan, read_binding as _binding
+
+        intent_text = connector_plan.request(ctx, query) or ""
+        intent_task = asyncio.create_task(_plan.infer(ctx, intent_text, _binding.local_day(ctx)))
+
+    async def data_intent(text: str, today):
+        if intent_task is not None and text == intent_text:
+            return await intent_task
+        from app.agent import analysis_plan as plan_again
+
+        return await plan_again.infer(ctx, text, today) if _data_sources(ctx) and not simple_turn else None
+
     scout_task = None
     if _scout.wanted(history, teammate_depth=teammate_depth, job=job, quick=simple_turn or plan.kind == fast_path.QUICK_WEB):
         # A new chat's first turn: gather account context while the rest of the turn loads (docs/LLD.md "First-turn scout").
@@ -6149,7 +6172,10 @@ async def _run_deep_agent(
     )
     if not matched_skills and not ctx.task_state:
         # A saved skill's own steps win over the fast-path hint.
-        prompt += fast_path.prompt_hint(plan, detailed=style == "detailed")
+        hint = fast_path.prompt_hint(plan, detailed=style == "detailed")
+        if hint and plan.kind == fast_path.QUICK_WEB and _data_sources(ctx):
+            hint += " If the question is about the user's own business or data, read their connected sources instead of the web."
+        prompt += hint
     from app.agent import file_memory
 
     prompt += file_memory.prompt_block(recent_files)
@@ -6175,8 +6201,8 @@ async def _run_deep_agent(
     independent = None
     if (recent_files and interactive and not images and not confirmations and not untrusted_input and not group
             and not mentions and not _coding_agent(workspace_agent) and not ctx.pending and ctx.connectors):
-        from app.agent import analysis_plan, read_binding
-        candidate = await analysis_plan.infer(ctx,connector_plan.request(ctx,query) or "",read_binding.local_day(ctx))
+        from app.agent import read_binding
+        candidate = await data_intent(connector_plan.request(ctx,query) or "",read_binding.local_day(ctx))
         if candidate and candidate.standalone_connector_read:
             independent = candidate
     if not matched_skills and not ctx.task_state and not images and (not recent_files or independent) and not confirmations:
@@ -6191,7 +6217,7 @@ async def _run_deep_agent(
             read_text = connector_plan.request(ctx, query) or ""
             today = read_binding.local_day(ctx)
             _intent_start = _time.monotonic()
-            intent = independent or await analysis_plan.infer(ctx, read_text, today)
+            intent = independent or await data_intent(read_text, today)
             timer.mark("intent", _intent_start)
             if intent:
                 from app.agent import analytical_routes

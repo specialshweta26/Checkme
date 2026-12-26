@@ -482,6 +482,16 @@ An event can take the shortcut only for its saved action with an unchanged condi
 or no condition. Desktop preferences take precedence for jobs. Unsupported tasks retain existing computer
 routing including E2B where configured. Failed reads are reported without replaying the request on a computer.
 
+### Whole tables and scripts inside Lumio
+
+A paged table over `BIG_TABLE_ROWS` reaches the model as a sample. `aggregate_result` and `group_records` read its
+other pages themselves, once per turn, and total every row (`app/agent/table_store.py`; pages stay compressed in
+memory). `compute_table` runs the agent's own Python over those rows in the restricted worker process: no network,
+files or imports, 10 s of CPU and 256 MB. The cloud computer is only for packages, charts and files.
+
+Tool choice and question type are the model's: no list of business words picks a tool, hides one, or judges an answer.
+Search shows its best matches and the names of every other known read (`also_available`).
+
 ### Connector discovery and execution
 
 Agent turns in chat, workflows, scheduled jobs and events share the scoped connector catalog.

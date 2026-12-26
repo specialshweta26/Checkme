@@ -143,18 +143,34 @@ def rank(entries: list[dict], query: str, slugs: set[str]) -> list[dict]:
     asked = words(query)
     if not asked:
         return []
-    from app.agent import coverage
     scored = []
     for e in entries:
         if e.get("slug") not in slugs:
             continue
         theirs = set().union(*(words(q) for q in e.get("questions") or [""])) | words(str(e.get("action", "")).replace("_", " "))
         shared = len(asked & theirs)
-        adjustment=coverage.rank(query,str(e.get("action","")))
-        if shared and adjustment>=0:
-            scored.append((shared+adjustment, int(e.get("uses") or 0), int(e.get("last") or 0), e))
+        if shared:
+            scored.append((shared, int(e.get("uses") or 0), int(e.get("last") or 0), e))
     scored.sort(key=lambda t: t[:3], reverse=True)
     return [t[3] for t in scored[:SHOWN]]
+
+
+async def known(ctx) -> list[tuple[str, str]]:
+    """Every remembered (connector, action) of this user that is still connected and allowed, whatever it answered."""
+    user_id = getattr(getattr(ctx, "user", None), "id", None)
+    if _days() <= 0 or user_id is None:
+        return []
+    from app.agent.connector_plan import permitted, revision
+
+    try:
+        from app.cache import get_redis
+
+        entries = [json.loads(v) for v in (await get_redis().hgetall(_key(user_id))).values()]
+        conns = getattr(ctx, "connectors", None) or {}
+        return [(e["slug"], e["action"]) for e in entries if e.get("slug") in conns
+                and e.get("revision") == revision(conns[e["slug"]]) and permitted(ctx, e["slug"], e["action"])]
+    except Exception:  # noqa: BLE001 - a hint only
+        return []
 
 
 async def recall(ctx, query: str) -> list[dict]:

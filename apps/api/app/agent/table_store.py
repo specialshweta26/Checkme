@@ -1,0 +1,188 @@
+"""Whole tables for this turn, worked on inside Lumio (docs/LLD.md "Big tables").
+
+A table over BIG_TABLE_ROWS reaches the model as a sample. Its totals used to fail on that sample, and the only way to
+the rest was files on a computer. Here every page is read once, kept compressed in memory for the turn, and then:
+
+- ``aggregate_result`` and ``group_records`` add up every row, filtered by what the user asked;
+- ``compute_table`` runs the agent's own short script over the rows in Lumio's sandbox (app/jobs/script_child.py: a
+  separate process without network, files or imports), so rankings, weeks and shares need no computer to start.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import logging
+import subprocess
+import zlib
+from typing import Any
+
+from app.agent import tables
+
+log = logging.getLogger(__name__)
+
+MAX_INPUT = 8_000_000  # bytes of JSON one script gets
+PROVIDED = {"collections": {"Counter", "defaultdict"}, "datetime": {"date", "datetime", "timedelta"}}
+
+
+class PagedRows:
+    """A table's rows, one compressed block per page. ``tables.all_pages`` fills it like a list; iterating yields every
+    row while only one page is unpacked at a time."""
+
+    SAMPLE = 8
+
+    def __init__(self) -> None:
+        self.blocks: list[bytes] = []
+        self.sample: list = []
+        self.count = 0
+        self.truncated = False
+
+    def extend(self, rows: Any) -> None:
+        rows = list(rows or [])
+        if not rows:
+            return
+        self.sample.extend(rows[: max(0, self.SAMPLE - len(self.sample))])
+        self.count += len(rows)
+        self.blocks.append(zlib.compress(json.dumps(rows, default=str, separators=(",", ":")).encode(), 1))
+
+    def __len__(self) -> int:
+        return self.count
+
+    def __getitem__(self, index: Any) -> Any:
+        return self.sample[index]
+
+    def __iter__(self):
+        for block in self.blocks:
+            yield from json.loads(zlib.decompress(block))
+
+
+def stored(ctx, rid) -> PagedRows | None:
+    return (getattr(ctx, "tables", None) or {}).get(rid)
+
+
+async def whole(ctx, rec: dict | None) -> PagedRows | None:
+    """Every row of a table that came back as a sample; None when the result already holds its rows. Later pages are the
+    same read with the same arguments the user's permissions already allowed this turn."""
+    from app.agent import arg_repair, deep
+    from app.agent.approval import canonical_args
+    from app.agent.connector_plan import refresh, revision
+
+    data = (rec or {}).get("data")
+    if not isinstance(data, dict) or not data.get("big_table"):
+        return None
+    async with ctx.tables_lock:
+        rid = rec["result_id"]
+        if rid in ctx.tables:
+            return ctx.tables[rid]
+        await refresh(ctx)
+        conn = ctx.connectors.get(rec.get("connector_slug"))
+        if conn is None or (rec.get("period_revision") and revision(conn) != rec["period_revision"]):
+            raise ValueError("The connector changed since this read; read it again.")
+        tool, args = rec["tool_name"], rec["args"]
+        inner_key, base, as_text = arg_repair.inner(tool, args)
+
+        async def call(page_args: dict) -> Any:
+            return await deep.invoke_named(ctx.db, ctx.user, conn, tool, arg_repair.wrap(args, inner_key, page_args, as_text), ctx.attachments)
+
+        if ctx.progress is not None:
+            await ctx.progress.emit(f"Reading all {data.get('total_rows')} rows", kind="tool", tool=tool)
+        first = ctx.gateway_args.get(("__first__", rec["connector_slug"], tool, canonical_args(args)))
+        first = first if first is not None else await call(base)
+        store = PagedRows()
+        merged = await tables.all_pages(first, base, call, store)
+        if not len(store):
+            raise ValueError("The table's pages could not be read; try again.")
+        store.truncated = bool(isinstance(merged, dict) and merged.get("truncated"))
+        ctx.tables[rid] = store
+        if not store.truncated:
+            rec.pop("coverage_issue", None)  # it was only a sample; now every row is here
+        return store
+
+
+def _strip_imports(code: str) -> str:
+    """Names the sandbox already provides may be imported out of habit; every other import is refused by the check."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code  # the check gives the plain reason
+    body = [n for n in tree.body if not (isinstance(n, ast.ImportFrom) and {a.name for a in n.names} <= PROVIDED.get(n.module or "", set())
+                                         and not any(a.asname for a in n.names))]  # fmt: skip
+    if len(body) == len(tree.body):
+        return code
+    tree.body = body
+    return ast.unparse(tree)
+
+
+def _rows(ctx, rec: dict, where: dict, columns: list) -> Any:
+    source = stored(ctx, rec["result_id"])
+    for row in source if source is not None else tables.find_rows(rec.get("data")):
+        if all(tables._matches(tables._cell(row, c), w) for c, w in where.items()):
+            yield {c: tables._cell(row, c) for c in columns} if columns and isinstance(row, dict) else row
+
+
+async def compute(ctx, code: str, result_ids: list[str], where: dict | None = None, columns: list | None = None) -> dict:
+    from app.agent import injection
+    from app.jobs import builtin
+    from app.workflows import sandbox
+
+    code = _strip_imports(code or "")
+    try:
+        sandbox.check(code)
+    except sandbox.CodeError as exc:
+        return {"error": str(exc), "next": "Fix the script. For packages, charts or files use run_code on the computer."}
+    found: dict[str, list] = {}
+    size, cut = 0, []
+    for rid in list(dict.fromkeys(result_ids or []))[:4]:
+        rec = next((r for r in ctx.results if r.get("result_id") == rid), None)
+        if rec is None:
+            return {"error": f"No stored result {rid}. call_tool first."}
+        try:
+            store = await whole(ctx, rec)
+        except ValueError as exc:
+            return {"error": str(exc)}
+        if store is not None and store.truncated:
+            cut.append(rid)
+        rows = []
+        for row in _rows(ctx, rec, where or {}, columns or []):
+            size += len(json.dumps(row, default=str)) + 1
+            if size > MAX_INPUT:
+                return {"error": f"Too many rows for one script (over {MAX_INPUT // 1_000_000} MB).",
+                        "next": "Pass where to keep only the rows asked about, and columns with just the ones the script uses."}
+            rows.append(row)
+        if not rows:
+            seen = store.sample[:3] if store is not None else tables.find_rows(rec.get("data"))[:3]
+            return {"error": f"No rows of {rid} match.", "sample_rows": seen, "next": "Check the filter's column and spelling. This does not prove zero."}
+        found[rid] = rows
+    if not found:
+        return {"error": "Name at least one result_id."}
+    payload = json.dumps(dict(code=code, responses=[], tables=found, builtins=sandbox.SAFE_BUILTINS), default=str).encode()
+    try:
+        async with builtin.SLOT:
+            out = await builtin.invoke({"operation": "isolated_python"}, payload)
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+        log.info("table script did not finish", exc_info=True)
+        out = {"error": "The script did not finish (time or memory)."}
+    if "stdout" not in out:
+        return {"error": str(out.get("error") or "The script failed."),
+                "next": "Fix the script, or use aggregate_result. Only if it needs packages or files: table_to_computer, then run_code."}
+    result = {"stdout": out["stdout"], "rows_used": {k: len(v) for k, v in found.items()}}
+    if cut:
+        result["scope_warning"] = f"{', '.join(cut)}: the table is larger than Lumio reads at once, so these figures cover only part of it."
+    ctx.derived.append({"source_tool": "compute_table", "args": {"result_ids": list(found), "where": where}, "data": {"lines": out["stdout"].splitlines()}})
+    return injection.guard(result, "table calculation", ctx)
+
+
+def tool(ctx):
+    from langchain_core.tools import StructuredTool
+
+    async def compute_table(code: str, result_ids: list[str], where: dict | None = None, columns: list[str] | None = None) -> str:
+        """Run a short Python script over stored results inside Lumio (no computer to start). Use it when the answer needs
+        its own calculation: a ranking, a share, week by week, two tables joined, or a table the source could not filter.
+        A result shown as a sample is read whole first. The script sees rows (the first result's rows) and
+        tables[result_id]; print the figures the answer needs. where keeps matching rows ({column: value, [values] or
+        {"gte": x, "lte": y}}), columns keeps only those columns. Counter, defaultdict, date, datetime and timedelta are
+        ready to use (date.fromisoformat for dates); no imports, files or network."""
+        ctx.used_tools.append("compute_table")
+        return json.dumps(await compute(ctx, code, result_ids, where, columns), default=str)
+
+    return StructuredTool.from_function(coroutine=compute_table, name="compute_table", description=compute_table.__doc__)
