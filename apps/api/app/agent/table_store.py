@@ -14,6 +14,7 @@ import ast
 import json
 import logging
 import subprocess
+import time
 import zlib
 from typing import Any
 
@@ -64,8 +65,9 @@ async def whole(ctx, rec: dict | None) -> PagedRows | None:
     """Every row of a table that came back as a sample; None when the result already holds its rows. Later pages are the
     same read with the same arguments the user's permissions already allowed this turn."""
     from app.agent import arg_repair, deep
-    from app.agent.approval import canonical_args
+    from app.agent.approval import canonical_args, nested_actions
     from app.agent.connector_plan import refresh, revision
+    from app.connectors import mcp_policy
 
     data = (rec or {}).get("data")
     if not isinstance(data, dict) or not data.get("big_table"):
@@ -89,7 +91,12 @@ async def whole(ctx, rec: dict | None) -> PagedRows | None:
         first = ctx.gateway_args.get(("__first__", rec["connector_slug"], tool, canonical_args(args)))
         first = first if first is not None else await call(base)
         store = PagedRows()
-        merged = await tables.all_pages(first, base, call, store)
+        began = time.monotonic()
+        with mcp_policy.reading(nested_actions(tool, args)[0]):  # the same limits as any other read of this source
+            merged = await tables.all_pages(first, base, call, store)
+        if "read_started" in ctx.routing:  # time spent on the rows is not the model going round in circles
+            ctx.routing["read_started"] += time.monotonic() - began
+        log.info("whole table rows=%s of %s ms=%d", len(store), data.get("total_rows"), (time.monotonic() - began) * 1000)
         if not len(store):
             raise ValueError("The table's pages could not be read; try again.")
         store.truncated = bool(isinstance(merged, dict) and merged.get("truncated"))

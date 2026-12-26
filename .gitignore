@@ -17,3 +17,4 @@ apps/desktop/dist/
 .cursor-debug-daee2b.log
 .lgraph/
 apps/api/evals/last_run.json
+apps/api/build/

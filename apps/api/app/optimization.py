@@ -175,47 +175,6 @@ def field_verdict(condition, records):
     return {"condition": condition, "match": any(values)}
 
 
-def support_route(guide, options, request):
-    """Only shortcut the built-in draft-only support recipe on an unambiguous request."""
-    from app.workflows.templates import get_template
-
-    template = get_template("support_router")
-    if guide != template["merge"]["instruction"] or len(options) != len(template["steps"]):
-        return None
-    for opt, step in zip(options, template["steps"]):
-        if (opt["name"], opt["role"], opt["does"]) != (step["name"], step["role"], step["instruction"]):
-            return None
-    if not isinstance(request, str) or len(request) > 2500:
-        return None
-    if request.lstrip().startswith("{"):
-        try:
-            obj = json.loads(request)
-        except (ValueError, RecursionError):
-            return None
-        if not isinstance(obj, dict) or not set(obj) <= {"subject", "body", "from"}:
-            return None
-        request = " ".join(str(obj.get(k, "")) for k in ("subject", "body"))
-    request = re.sub(
-        r"\bno (?:tools|external actions|messages)(?: or (?:tools|external actions|messages))*\b",
-        "",
-        request,
-        flags=re.I,
-    )
-    if re.search(
-        r"\b(?:no|never|not|ignore|instead|except|route|forward|without|isn't|don't|can't|cannot)\b", request, re.I
-    ):
-        return None
-    signals = {
-        "Billing": r"\b(?:invoices?|refunds?|billed|charged|billing|duplicate charges?)\b",
-        "Technical": r"\b(?:errors?|bugs?|crash(?:es|ed)?|integrations?|login|failed|broken|technical|how to|timeout)\b",
-        "Sales": r"\b(?:sales|pricing|quotes?|demos?|purchase|buy|new team|trial)\b",
-    }
-    hits = [key for key, regex in signals.items() if re.search(regex, request, re.I)]
-    if len(hits) == 1:
-        return next(o["id"] for o in options if o["name"] == hits[0])
-    return None
-
-
 def local_route(evidence, options):
     if not isinstance(evidence, dict):
         return None
@@ -235,7 +194,7 @@ def local_route(evidence, options):
             hits = [o["id"] for o in options if o["name"].casefold() == value.strip().casefold()]
             if len(hits) == 1:
                 return hits[0]
-    return support_route(guide, options, data)
+    return None  # what a request is about is the model's call, not a word list's
 
 
 async def draft_support(db, user, agent, spec, step, prompt):

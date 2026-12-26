@@ -23,7 +23,7 @@ ANSWER = (
     "nobody asked for, and never run code just to convert a date or time. "
     "When a tool rejects a value and lists the valid ones, call it again with the one that means the same. When a read "
     "comes back empty, try another tool that covers the same thing before saying there is nothing. Read a connected "
-    "source now instead of repeating figures from an earlier chat."
+    "source now instead of repeating figures from an earlier chat. Write figures for a person: rounded, with separators."
 )
 READ_TOOLS = frozenset(
     {

@@ -411,7 +411,7 @@ export default function ConnectorsPage() {
                 <input type="text" placeholder="Short name, e.g. digital" value={alias} onChange={(e) => setAlias(e.target.value)} />
                 <textarea
                   className="field"
-                  placeholder="Describe what this connector is for. Example: daily sales, retail KPIs, finance reports."
+                  placeholder="Describe what this connector is for. Example: patient bookings, project status, finance reports."
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                 />
@@ -641,7 +641,7 @@ function ConnectorDetail({
           />
           <textarea
             className="field"
-            placeholder="What this MCP can do, brands, metrics, when to use it"
+            placeholder="What this MCP can do, what data it has, when to use it"
             value={draft.description}
             onChange={(e) => onDraft({ ...draft, description: e.target.value })}
           />

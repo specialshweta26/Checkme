@@ -7,6 +7,8 @@ import json
 import uuid
 from types import SimpleNamespace
 
+import pytest
+
 from app.agent import computer_harness, deep
 from app.config import get_settings
 
@@ -233,3 +235,45 @@ async def test_scripts_cannot_import_or_guess(monkeypatch):
     assert "error" in await table_store.compute(ctx, "print(rows)", ["r99"])
     none = await table_store.compute(ctx, "print(rows)", [rid], {"1": "Nowhere"})
     assert "does not prove zero" in none["next"] and none["sample_rows"]
+
+
+@pytest.mark.parametrize("asked", [5, 5000])
+@pytest.mark.parametrize("cap", [200_000, 40_000])
+async def test_a_source_that_cuts_long_answers_is_read_in_smaller_pages(asked, cap):
+    """Some sources end every answer at a fixed length: a 5,000-row page arrives as broken text, not as rows."""
+    from app.agent import table_store, tables
+    from app.connectors.mcp_client import result_payload
+
+    total, calls = 6000, []
+
+    def page(a):
+        rows = [{"item": f"I{i}", "name": "Ward visit " + "x" * (i % 90), "place": f"P{i % 7}", "qty": 1}
+                for i in range(a["offset"], min(total, a["offset"] + a["limit"]))]  # fmt: skip
+        text = json.dumps({"totalRows": total, "returnedRows": len(rows), "offset": a["offset"], "limit": a["limit"],
+                           "hasMore": a["offset"] + len(rows) < total, "data": rows}, indent=1)  # fmt: skip
+        text = text if len(text) <= cap else text[:cap] + "\n... cut: narrow the filters"
+        return result_payload({"content": [{"type": "text", "text": text}]})
+
+    async def call(a):
+        calls.append(a["limit"])
+        return page(a)
+
+    store = table_store.PagedRows()
+    out = await tables.all_pages(page({"offset": 0, "limit": min(asked, 50)}), {"limit": asked}, call, store)
+    assert not out.get("truncated") and len(store) == total
+    assert [r["item"] for r in store] == [f"I{i}" for i in range(total)]  # every row once, in order
+    assert len(calls) < 2 * total * 170 / cap + 12  # sized from what arrived, not found by trial and error
+
+
+async def test_an_error_page_is_not_mistaken_for_a_cut_one():
+    from app.agent import tables
+
+    first = {"data": [{"a": 1}] * 5, "limit": 5, "offset": 0, "totalRows": 50, "hasMore": True}
+    calls = []
+
+    async def call(a):
+        calls.append(a)
+        return {"text": "Sorry, not available"}
+
+    out = await tables.all_pages(first, {}, call)
+    assert out["truncated"] and len(calls) == 2  # asked once more, then said plainly that it is not the whole table

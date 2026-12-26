@@ -149,12 +149,8 @@ async def test_stock_route_and_fallback(monkeypatch):
     monkeypatch.setattr(optimization, "enabled", AsyncMock(return_value=True))
     monkeypatch.setattr(decisions, "evaluate", AsyncMock(return_value={}))
     fallback = AsyncMock(return_value={"step": "s2"})
-    result = await decisions.workflow_decision("u", "route", evidence, options, fallback)
-    assert result["step"] == "s1"
-    decisions.evaluate.assert_not_awaited()
-    fallback.assert_not_awaited()
-    for ambiguous in ("refund and technical error", "no refund", "general question"):
-        assert optimization.local_route({**evidence, "request": ambiguous}, options) is None
+    for text in (evidence["request"], "refund and technical error", "no refund", "general question"):
+        assert optimization.local_route({**evidence, "request": text}, options) is None  # no word list routes it
     assert (
         optimization.local_route(
             {"instructions": "Route by field issue.team", "request": '{"issue":{"team":"Sales"}}'}, options

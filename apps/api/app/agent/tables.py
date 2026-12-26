@@ -11,6 +11,7 @@ arrays. Another MCP client read every page and added the rows up with code; Lumi
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections import defaultdict
 from typing import Any, Awaitable, Callable
@@ -18,10 +19,11 @@ from typing import Any, Awaitable, Callable
 log = logging.getLogger(__name__)
 
 # Defaults; TABLE_MAX_PAGES, TABLE_MAX_ROWS, TABLE_PAGE_ROWS and TABLE_PAGE_CONCURRENCY override them.
-MAX_PAGES = 200
+MAX_PAGES = 400
 MAX_ROWS = 100_000
 PAGE_ROWS = 5000  # asked for on later pages; a tool that caps lower simply returns fewer
 PAGE_CONCURRENCY = 6
+PAGE_FALLBACK = 500  # tried when a tool refuses the bigger page, before its first page's own size
 _MORE = ("hasMore", "has_more", "more")
 _TOTAL = ("totalRows", "total_rows", "total", "totalCount", "total_count", "count")
 _LIST_KEYS = ("data", "rows", "items", "results", "records")
@@ -65,6 +67,20 @@ def valid_page(first, page, key, at=None):
     if page.get("returnedRows",len(page[key])) != len(page[key]):
         return False
     return all(page.get(k)==first[k] for k in ("columns","key","filters","window","search","from","to","snapshot_id") if k in first)
+
+
+def smaller(first: Any, key: str | None, page: Any, asked: int) -> int | None:
+    """The page size to ask for after a page came back cut off mid-text (``mcp_client.result_payload`` then has only its
+    text): some sources end every answer at a fixed length, so a big page is never whole. Sized from the first page's
+    rows to 85% of what did arrive; None when the page failed for another reason or can't be smaller."""
+    if not isinstance(page, dict) or not isinstance(page.get("text"), str) or not key or asked <= 1:
+        return None
+    got = len(page["text"]) + (page["truncated"] if type(page.get("truncated")) is int else 0)
+    rows = first.get(key) or []
+    if not rows or not page["text"].lstrip().startswith(("{", "[")):
+        return None  # a message, not a table that was cut
+    row = len(json.dumps(rows, default=str, ensure_ascii=False, indent=1)) / len(rows)
+    return max(1, min(int(got * 0.85 / row), asked // 2))
 
 
 async def cursor_pages(first,args,call,spool,token):
@@ -159,17 +175,23 @@ async def _windowed_pages(first: dict, args: dict, call, max_pages: int, max_row
     pages, more = 1, True
 
     async def fetch(offset: int) -> tuple[list | None, bool, int]:
-        try:
-            page = _flat(await call({**args, "offset": offset, "limit": window}))
-        except Exception:  # noqa: BLE001
-            log.info("window at offset %s failed", offset, exc_info=True)
-            return None, False, 0
+        size = window
+        for _ in range(4):
+            try:
+                page = _flat(await call({**args, "offset": offset, "limit": size}))
+            except Exception:  # noqa: BLE001
+                log.info("window at offset %s failed", offset, exc_info=True)
+                return None, False, 0
+            less = smaller(first, key, page, size)
+            if less is None:
+                break
+            size = less
         if not valid_page(first,page,key,offset) or not any(type(page.get(k)) is bool for k in _MORE):
             return None, False, 0
         if _num(page,("limit",)) is not None and page["limit"]<=0:
             return None,False,0
         got = list(page.get(key) or [])
-        return got, any(page.get(k) is True for k in _MORE), _num(page, ("limit",)) or window
+        return got, any(page.get(k) is True for k in _MORE), _num(page, ("limit",)) or size
 
     while more and pages < max_pages and len(rows) < max_rows:
         n = max(1, min(concurrency, max_pages - pages))
@@ -295,18 +317,29 @@ async def all_pages(first: Any, args: dict, call: Callable[[dict], Awaitable[Any
     async def fetch(at: int, size: int) -> tuple[list | None, bool]:
         """(rows or None when the call failed, whether the page says more follow)."""
         nonlocal limit
-        for attempt in (size, first_limit):
+        sizes = [size, *([PAGE_FALLBACK] if (first_limit or size) < PAGE_FALLBACK < size else []), first_limit]
+        cuts = 0
+        while sizes:
+            attempt = sizes.pop(0)
             if not attempt:
                 continue
             try:
                 page = _flat(await call({**args, "offset": at, "limit": attempt}))
             except Exception:  # noqa: BLE001 - a tool that refuses the bigger page gets its own size
-                if attempt != first_limit and first_limit:
-                    limit = first_limit
+                if sizes and sizes[0] and sizes[0] != attempt:
+                    limit = sizes[0]
                     continue
                 log.info("page at offset %s failed", at, exc_info=True)
                 return None, False
+            less = smaller(first, key, page, attempt) if cuts < 4 else None
+            if less:  # the source ends its answers at a fixed length: ask for as many rows as fit
+                cuts += 1
+                limit = min(limit, less)
+                sizes = [less]
+                continue
             if not valid_page(first,page,key,at):
+                log.info("page at offset %s (%s rows asked) was not a page of this table: %s", at, attempt,
+                         sorted(page)[:12] if isinstance(page, dict) else type(page).__name__)  # fmt: skip
                 return None,False
             got=page[key]
             if total is not None and _num(page,_TOTAL) not in (None,total):
@@ -336,6 +369,7 @@ async def all_pages(first: Any, args: dict, call: Callable[[dict], Awaitable[Any
             more = got is None or more
     failed = not step and more
     while more and step and room():
+        step = min(step, limit)  # a page that had to be asked for in fewer rows sets the pace of the next ones
         n = min(concurrency, max_pages - pages)
         if total is not None:
             n = min(n, -(-(min(total, start + max_rows) - offset) // step))
