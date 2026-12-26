@@ -191,6 +191,31 @@ async def test_the_same_fact_saved_by_concurrent_turns_is_stored_once(factory):
         assert rows[0].reinforced >= 2  # the other saves counted as confirmations
 
 
+async def test_a_clash_while_saving_a_fact_does_not_fail_the_turn(factory, monkeypatch):
+    from app.agent import memory
+    from app.models import MemoryPassage, User
+
+    user, (_chief, home, _dev) = await _user_with_agents(factory, "Home", "Dev")
+    async with factory() as db:
+        await memory.remember(db, user.id, "archival", "Prefers short answers", home.id)
+    look, looks = memory._active_twin, []
+
+    async def first_look_misses(*a, **k):  # the other turn saves between this one's check and its insert
+        looks.append(1)
+        return None if len(looks) == 1 else await look(*a, **k)
+
+    monkeypatch.setattr(memory, "_active_twin", first_look_misses)
+    async with factory() as db:
+        mine = await db.get(User, user.id)
+        row = await memory.remember(db, user.id, "archival", "Prefers short answers", home.id)
+        assert row is not None and row.reinforced == 2
+        assert mine.id == user.id and mine.email  # the turn's own objects are still usable
+        await db.commit()
+    async with factory() as db:
+        rows = (await db.execute(select(MemoryPassage).where(MemoryPassage.user_id == user.id, MemoryPassage.text == "Prefers short answers"))).scalars().all()
+        assert len(rows) == 1
+
+
 async def test_an_entity_is_created_once_under_concurrency(factory):
     from app.memory_engine import entities
     from app.models import MemoryEntity

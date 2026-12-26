@@ -94,6 +94,10 @@ LABEL_NOTE = (
 )
 
 
+PEEK_ROWS = 100
+PEEKED = ("source returned only part of the requested data", "source returned a sample")
+
+
 def check(ctx, action, tool, args, data, rid, requested_metric=None, evidence_role=None):
     """Note gaps the source itself reports for a data question. The model names the measure and the role of each read;
     without either (mail, a calendar, a page) a further page is ordinary and nothing is noted."""
@@ -113,6 +117,9 @@ def check(ctx, action, tool, args, data, rid, requested_metric=None, evidence_ro
     measure = measure or "request"
     sent = arg_repair.inner(tool, args)[1]
     reason = problem(data)
+    asked = sent.get("limit")
+    if reason in PEEKED and type(asked) is int and 0 < asked <= PEEK_ROWS:
+        return ""  # a few rows were all that was asked for: neither a gap in the source nor proof of a whole table
     if not reason and evidence_role != "context" and analysis:
         from app.agent.analytical_routes import check_dates
 

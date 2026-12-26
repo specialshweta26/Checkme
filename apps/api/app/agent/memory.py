@@ -981,12 +981,15 @@ async def remember(
         reinforced=1,
         valid_from=now,
     )
-    db.add(row)
     try:
+        # A clash undoes this insert only. Rolling the whole session back expired the turn's own objects (its user, its
+        # agent), and the next use of one failed the turn.
+        async with db.begin_nested():
+            db.add(row)
+            await db.flush()
         await db.commit()
     except IntegrityError:
         # Another turn saved the same fact a moment ago (unique per user): count it as a confirmation instead.
-        await db.rollback()
         twin = await _active_twin(db, user_id, owner.id, text, scope)
         if twin is not None:
             await _reinforce(db, twin, confidence)
