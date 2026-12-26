@@ -15,6 +15,7 @@ EXPAND = "expand_read_context"
 # A backstop for a read that keeps circling, not a target: finding a source, its schema and one retry takes about eight.
 MAX_CALLS = 14
 MAX_SECONDS = 150
+PERIOD_SECONDS = 240  # a question by week or month may read more, but still ends with what it has
 ANSWER = (
     "Lead with the figures and rows the sources returned, listed by what was asked. Mention a real gap (missing days, "
     "missing pages, a measure not available) once, in one short sentence after them. Never reply only that something "
@@ -29,6 +30,23 @@ ANSWER = (
     "records, name the leader from the more complete one and say which records it counts; never answer that no leader "
     "can be named while a read ranks them. Write figures for a person: rounded, with separators."
 )
+
+
+def answer_now(request):
+    """The last model call of a data question: no more tools, reply from what was read."""
+    from langchain_core.messages import SystemMessage
+
+    system = request.system_message
+    note = "Answer now from this turn's evidence. " + ANSWER + " Never estimate a total from preview rows or prior replies."
+    if system and isinstance(system.content, str):
+        system = system.model_copy(update={"content": system.content + "\n" + note})
+    elif system:
+        system = system.model_copy(update={"content": [*system.content, {"type": "text", "text": note}]})
+    else:
+        system = SystemMessage(content=note)
+    return request.override(tools=[], tool_choice=None, system_message=system)
+
+
 READ_TOOLS = frozenset(
     {
         "call_tool",
@@ -170,9 +188,18 @@ class ReadContext(AgentMiddleware):
     async def awrap_model_call(self, request, handler):
         request = self.scoped(request)
         ctx = self.ctx
-        if not ctx.routing.get("analysis") or ctx.pending or ctx.injections or getattr(ctx, "job", None):
+        if not (ctx.routing.get("analysis") or ctx.routing.get("period_request")):
             return await handler(request)
-        from langchain_core.messages import AIMessage, SystemMessage
+        if ctx.pending or ctx.injections or getattr(ctx, "job", None):
+            return await handler(request)
+        if not ctx.routing.get("analysis"):
+            if ctx.results:
+                started = ctx.routing.setdefault("read_started", time.monotonic())
+                if time.monotonic() - started >= PERIOD_SECONDS:
+                    ctx.routing["read_final"] = True
+                    return await handler(answer_now(request))
+            return await handler(request)
+        from langchain_core.messages import AIMessage
 
         answer=ctx.routing.pop("table_answer",None)
         if answer and not ctx.routing.get("period_expanded") and request.messages:
@@ -228,15 +255,7 @@ class ReadContext(AgentMiddleware):
             request = request.override(tools=tools)
         elif due:
             ctx.routing["read_final"] = True
-            system = request.system_message
-            note = "Answer now from this turn's evidence. " + ANSWER + " Never estimate a total from preview rows or prior replies."
-            if system and isinstance(system.content, str):
-                system = system.model_copy(update={"content": system.content + "\n" + note})
-            elif system:
-                system = system.model_copy(update={"content": [*system.content, {"type": "text", "text": note}]})
-            else:
-                system = SystemMessage(content=note)
-            request = request.override(tools=[], tool_choice=None, system_message=system)
+            request = answer_now(request)
         elif calls >= MAX_CALLS - 2 and available and not ctx.routing.get("period_expanded"):
             local = {
                 "aggregate_result",

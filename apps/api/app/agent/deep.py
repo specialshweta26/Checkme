@@ -1976,7 +1976,8 @@ async def _shorter_windows(ctx: RunContext, conn, tool_name: str, args: dict, re
 def _big_table_sample(ctx: RunContext, slug: str, tool_name: str, args: dict, result: Any, hit) -> dict | None:
     """The first page of a big paged table, as a sample, instead of reading every page at once (docs/LLD.md
     "Big tables"). The agent learns the columns from it and narrows the call with the tool's own filters (brand,
-    channel, dates...) so far fewer rows come back. Calling again with the same arguments reads the whole table."""
+    channel, dates...) so far fewer rows come back. Another page of the same table, or filters the source ignored,
+    gets the sample again and is pointed at the result it already has, whose rows the totals tools read whole once."""
     from app.agent import tables
     from app.agent.approval import canonical_args
 
@@ -1987,13 +1988,12 @@ def _big_table_sample(ctx: RunContext, slug: str, tool_name: str, args: dict, re
     limit = int(getattr(get_settings(), "big_table_rows", 20000) or 0)
     if not total or not limit or total <= limit:
         return None
-    key = ("__big__", slug, tool_name, canonical_args(args))
-    if ctx.gateway_args.get(key):
-        return None  # asked again with the same arguments: it can't be narrowed, so read it all
-    ctx.gateway_args[key] = True
+    from app.agent import table_store
+
+    before = table_store.seen(ctx, slug, tool_name, args, total)
     # Kept for the whole read that usually follows (table_to_computer, or the same call again): it starts from this
     # page instead of asking the source for it a second time.
-    ctx.gateway_args[("__first__",) + key[1:]] = result
+    ctx.gateway_args[("__first__", slug, tool_name, canonical_args(args))] = result
     rows_key = tables._rows_key(result) or "data"
     params = brief_schema(getattr(hit, "schema", None)) if hit is not None else None
     if params is None:
@@ -2006,7 +2006,13 @@ def _big_table_sample(ctx: RunContext, slug: str, tool_name: str, args: dict, re
         "big_table": True, "total_rows": total, "sample_rows": (result.get(rows_key) or [])[:8], "rows_key": rows_key,
         **({"parameters": params} if params else {}),
         **{k: v for k, v in result.items() if k not in {rows_key} and not isinstance(v, (list, dict))},
-        "next": (f"This table has {total} rows; only a sample is shown, nothing was read beyond it. Work out the columns from "
+        **({"same_table_as": before[0]} if before else {}),
+        "next": ((f"This is the table you already have as {before[0]}"
+                  + (". " if before[1] else f": the changed arguments left all {total} rows in, so the source ignores them. ")
+                  + f"Don't page through it or ask again. Use result_id {before[0]}: aggregate_result reads every row, filters "
+                    "(where), groups and totals it; compute_table runs your own Python over the filtered rows (rankings, weeks, "
+                    "shares).") if before else
+                 f"This table has {total} rows; only a sample is shown, nothing was read beyond it. Work out the columns from "
                  "sample_rows and the tool's description. If the user's request names something the tool can filter on "
                  "(a name, group, place, status, dates...), call it again with those filters so only those rows come "
                  "back. If it can't be narrowed (no such parameter, or sample_rows show the filter was ignored), use this "

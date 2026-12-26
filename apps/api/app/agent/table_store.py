@@ -61,6 +61,35 @@ def stored(ctx, rid) -> PagedRows | None:
     return (getattr(ctx, "tables", None) or {}).get(rid)
 
 
+PAGING = {"limit", "offset", "page", "pagesize", "perpage", "skip", "start", "top", "cursor", "pagetoken", "maxrows", "maxresults"}
+
+
+def scope(tool: str, args: dict) -> str:
+    """What a read asks for, without which page of it: two pages of one table have the same scope."""
+    from app.agent import arg_repair
+    from app.agent.approval import nested_actions
+    from app.agent.connector_plan import digest
+
+    sent = arg_repair.inner(tool, args)[1]
+    return digest([nested_actions(tool, args)[0], {k: v for k, v in sent.items() if k.replace("_", "").lower() not in PAGING}])
+
+
+def seen(ctx, slug: str, tool: str, args: dict, total: int) -> tuple[str, bool] | None:
+    """(result id, whether it is the same request) of a big table this turn already has: another page of it, or the
+    same action with changed arguments that left every row in, so the source ignored them."""
+    from app.agent.approval import nested_actions
+
+    for rec in reversed(ctx.results):
+        data = rec.get("data")
+        if (rec.get("connector_slug") != slug or not isinstance(data, dict) or not data.get("big_table")
+                or nested_actions(rec["tool_name"], rec["args"])[0] != nested_actions(tool, args)[0]):  # fmt: skip
+            continue
+        same = scope(rec["tool_name"], rec["args"]) == scope(tool, args)
+        if same or data.get("total_rows") == total:
+            return data.get("same_table_as") or rec["result_id"], same
+    return None
+
+
 async def whole(ctx, rec: dict | None) -> PagedRows | None:
     """Every row of a table that came back as a sample; None when the result already holds its rows. Later pages are the
     same read with the same arguments the user's permissions already allowed this turn."""
@@ -74,7 +103,15 @@ async def whole(ctx, rec: dict | None) -> PagedRows | None:
         return None
     async with ctx.tables_lock:
         rid = rec["result_id"]
+        if rid not in ctx.tables:  # another page of a table already read whole
+            mine = (rec["connector_slug"], scope(rec["tool_name"], rec["args"]))
+            twin = next((r["result_id"] for r in ctx.results if r.get("result_id") in ctx.tables
+                         and (r["connector_slug"], scope(r["tool_name"], r["args"])) == mine), None)  # fmt: skip
+            if twin:
+                ctx.tables[rid] = ctx.tables[twin]
         if rid in ctx.tables:
+            if not ctx.tables[rid].truncated:
+                rec.pop("coverage_issue", None)
             return ctx.tables[rid]
         await refresh(ctx)
         conn = ctx.connectors.get(rec.get("connector_slug"))
@@ -90,6 +127,9 @@ async def whole(ctx, rec: dict | None) -> PagedRows | None:
             await ctx.progress.emit(f"Reading all {data.get('total_rows')} rows", kind="tool", tool=tool)
         first = ctx.gateway_args.get(("__first__", rec["connector_slug"], tool, canonical_args(args)))
         first = first if first is not None else await call(base)
+        if tables._num(tables._flat(first), ("offset",)):  # the sample was a later page: read from the first row
+            base = {**base, "offset": 0}
+            first = await call(base)
         store = PagedRows()
         began = time.monotonic()
         with mcp_policy.reading(nested_actions(tool, args)[0]):  # the same limits as any other read of this source
