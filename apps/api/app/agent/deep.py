@@ -2128,6 +2128,31 @@ async def _table_to_computer(ctx: RunContext, slug: str, tool_name: str, rid: st
     return _with_saved_tables(ctx, out, {"file": where, "load": f"rows = {load}", "rows": len(rows), "result_id": rid})
 
 
+FIRST_PAGE_ROWS = 50
+
+
+async def _uncut_first_page(ctx: RunContext, conn, tool_name: str, args: dict, result: Any, hit) -> Any:
+    """A table whose first page arrived broken off (the source ends every answer at a fixed length) is asked for again
+    with few rows, so it is readable; the other pages follow as usual, sized to what the source can return."""
+    from app.agent import arg_repair, tables
+
+    if not tables.cut_text(result):
+        return result
+    inner_key, base, as_text = arg_repair.inner(tool_name, args)
+    schema = getattr(hit, "schema", None)
+    known = (schema or {}).get("properties") if inner_key is None and isinstance(schema, dict) else None
+    asked = base.get("limit")
+    if not (isinstance(asked, int) and asked > FIRST_PAGE_ROWS) and not (asked is None and isinstance(known, dict) and "limit" in known):
+        return result
+    try:
+        page = await invoke_named(ctx.db, ctx.user, conn, tool_name,
+                                  arg_repair.wrap(args, inner_key, {**base, "limit": FIRST_PAGE_ROWS}, as_text), ctx.attachments)
+    except Exception:  # noqa: BLE001 - the answer that did arrive is kept
+        log.info("smaller first page failed", exc_info=True)
+        return result
+    return page if tables.find_rows(page) else result
+
+
 async def _read_all_pages(ctx: RunContext, conn, tool_name: str, args: dict, result: Any) -> Any:
     """A table answered a page at a time: fetch the remaining pages and merge their rows (docs/LLD.md "Paged tables")."""
     from app.agent import tables, arg_repair
@@ -2875,6 +2900,8 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
                           "prep_ms": int((_t0 - _entered) * 1000)}
                 if reused is not None:
                     timing["first_page_reused"] = True
+                if cacheable and _is_user_mcp(conn):
+                    result = await _uncut_first_page(ctx, conn, tool_name, args, result, hit)
                 sample = _big_table_sample(ctx, connector_slug, tool_name, args, result, hit) if _is_user_mcp(conn) else None
                 if sample is not None:
                     result = sample  # learn the columns and narrow at the source before reading every row

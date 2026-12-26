@@ -43,3 +43,40 @@ def test_a_leader_is_named_from_rows_split_into_variants():
     from app.agent.read_context import ANSWER
 
     assert "add them up by the item's name first" in ANSWER and "never answer that no leader" in ANSWER
+
+
+@pytest.mark.asyncio
+async def test_a_read_still_looking_for_the_right_tool_keeps_its_tools(monkeypatch):
+    """"Shopper stop sale store wise": the name was tried as the wrong kind of filter first, and the turn was stopped at
+    its 14th quick step while it was finding the tool that had the answer."""
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from app.agent import analysis_plan, read_context
+
+    class Request:
+        def __init__(self, tools):
+            self.tools, self.messages, self.system_message = tools, [HumanMessage("q")], None
+
+        def override(self, **changes):
+            other = Request(self.tools)
+            other.__dict__.update(self.__dict__)
+            other.__dict__.update(changes)
+            return other
+
+    ctx = deep.RunContext(db=None, user=NS(id="u"), connectors={}, query="Shoppers Stop sale by store")
+    ctx.results = [{"result_id": "r1", "analytics_read": True, "data": {"rows": []}, "tool_name": "t", "connector_slug": "gw", "args": {}}]
+    tools = [NS(name=n) for n in ("search_tools", "call_tool", "aggregate_result")]
+    seen = []
+
+    async def handler(request):
+        seen.append(len(request.tools))
+        return AIMessage("")
+
+    guard = read_context.ReadContext(ctx)
+    monkeypatch.setattr(guard, "scoped", lambda request: request)
+    ctx.routing.update(analysis=analysis_plan.Intent(operation="group"), read_model_calls=20)
+    await guard.awrap_model_call(Request(tools), handler)
+    assert seen == [3]
+    ctx.routing["read_started"] = read_context.time.monotonic() - read_context.PERIOD_SECONDS - 1
+    await guard.awrap_model_call(Request(tools), handler)
+    assert seen[-1] == 0  # it does end: answer with what there is

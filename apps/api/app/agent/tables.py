@@ -69,16 +69,21 @@ def valid_page(first, page, key, at=None):
     return all(page.get(k)==first[k] for k in ("columns","key","filters","window","search","from","to","snapshot_id") if k in first)
 
 
+def cut_text(page: Any) -> bool:
+    """An answer that is the beginning of a JSON table, broken off: the source ends its answers at a fixed length."""
+    return isinstance(page, dict) and isinstance(page.get("text"), str) and page["text"].lstrip().startswith(("{", "["))
+
+
 def smaller(first: Any, key: str | None, page: Any, asked: int) -> int | None:
     """The page size to ask for after a page came back cut off mid-text (``mcp_client.result_payload`` then has only its
     text): some sources end every answer at a fixed length, so a big page is never whole. Sized from the first page's
     rows to 85% of what did arrive; None when the page failed for another reason or can't be smaller."""
-    if not isinstance(page, dict) or not isinstance(page.get("text"), str) or not key or asked <= 1:
-        return None
+    if not cut_text(page) or not key or asked <= 1:
+        return None  # a message or an error is not a table that was cut
     got = len(page["text"]) + (page["truncated"] if type(page.get("truncated")) is int else 0)
     rows = first.get(key) or []
-    if not rows or not page["text"].lstrip().startswith(("{", "[")):
-        return None  # a message, not a table that was cut
+    if not rows:
+        return None
     row = len(json.dumps(rows, default=str, ensure_ascii=False, indent=1)) / len(rows)
     return max(1, min(int(got * 0.85 / row), asked // 2))
 
