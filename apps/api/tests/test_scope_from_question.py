@@ -7,7 +7,7 @@ from app.agent import action_memory, deep, read_context
 
 def test_the_rule_is_wherever_the_model_sees_earlier_chats():
     prompt = deep.system_prompt(NS(name="Sam", timezone="Asia/Kolkata", email="s@example.test"), [], "")
-    assert read_context.SCOPE in prompt
+    assert read_context.SCOPE in prompt and read_context.VALUES in prompt
     assert read_context.ANSWER.startswith(read_context.SCOPE) and "standing preference" in read_context.SCOPE
 
 
@@ -30,3 +30,11 @@ def test_a_peek_at_a_few_rows_is_not_reported_as_a_gap():
 
 def test_valid_values_are_looked_up_before_the_user_is_asked():
     assert "don't ask the user yet" in read_context.ANSWER and "means all of them" in read_context.ANSWER
+
+
+def test_the_web_guess_never_overrules_a_connected_source():
+    from app.agent import fast_path
+
+    for kind in (fast_path.QUICK_WEB, fast_path.DIRECT):
+        hint = fast_path.prompt_hint(fast_path.TurnPlan(kind, "wording"))
+        assert "this is a quick web question" not in hint and "read that source" in hint
