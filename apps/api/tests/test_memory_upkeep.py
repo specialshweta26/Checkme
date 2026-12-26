@@ -1,6 +1,7 @@
 """Memory stays current and bounded: facts are replaced instead of piling up, each fact is stored once, core blocks
 are rewritten to a fixed size, and recall reads a bounded number of rows."""
 
+import contextlib
 import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -105,6 +106,12 @@ class _RememberDB:
 
     def add(self, obj):
         self.added.append(obj)
+
+    def begin_nested(self):
+        return contextlib.AsyncExitStack()
+
+    async def flush(self):
+        return None
 
     async def commit(self):
         return None
