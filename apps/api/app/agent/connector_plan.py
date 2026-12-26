@@ -187,10 +187,10 @@ ALSO_NOTE = (
 )
 
 
-async def also_available(ctx, pool, shown, limit=60):
+async def also_available(ctx, pool, shown, limit=100):
     """Names of the reads a word-match ranking left out, so the model chooses the tool and not the ranking: the rest of
     this search, this turn's earlier searches, and actions that answered this user before."""
-    from app.agent import action_memory
+    from app.agent import action_memory, known_actions
 
     known = {k: str(v.get("description") or "") for k, v in pool.items() if approval.is_read_action(k[1]) and not v.get("destructive")}
     catalog = getattr(ctx, "gateway_args", None) or {}
@@ -199,6 +199,9 @@ async def also_available(ctx, pool, shown, limit=60):
             known.setdefault(k, str(catalog.get(("__desc__", *k)) or ""))
     for k in await action_memory.known(ctx):
         known.setdefault(k, "")
+    for conn in list(ctx.connectors.values()):
+        for item in await known_actions.candidates(ctx, conn):
+            known[(conn.slug, item["public_name"])] = known.get((conn.slug, item["public_name"])) or item["description"]
     out = []
     for (slug, name), text in known.items():
         if (slug, name) in shown or not permitted(ctx, slug, name) or not approval.is_read_action(name):

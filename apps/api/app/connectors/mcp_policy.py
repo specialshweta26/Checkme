@@ -67,8 +67,8 @@ _health = OrderedDict()
 _limits = WeakValueDictionary()
 
 
-def limit(key):
-    return _limits.setdefault((asyncio.get_running_loop(), key), asyncio.Semaphore(4))
+def limit(key, slots=8):
+    return _limits.setdefault((asyncio.get_running_loop(), key), asyncio.Semaphore(slots))
 
 
 def transient(exc):
@@ -104,7 +104,8 @@ async def run(conn, name, args, invoke):
     try:
         if policy is None:
             return await invoke()
-        async with limit(scope):
+        # Searching the catalog has its own places: behind one agent's table of many pages, another waited 10 s for a search.
+        async with limit(scope + ":catalog", 4) if discovery else limit(scope):
             stats["queue_ms"] = round((time.monotonic() - start) * 1000)
             state = _health.setdefault(key, Health())
             _health.move_to_end(key)
