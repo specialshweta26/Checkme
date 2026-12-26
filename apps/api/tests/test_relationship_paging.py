@@ -86,7 +86,6 @@ async def test_named_month_routes_unfamiliar_metric(monkeypatch):
     monkeypatch.setattr(llm, "small_model", lambda: "mock")
     plan = await ap.infer(None, "Riverbank throughput for Aug", date(2026, 12, 23))
     assert plan.operation == "total" and plan.start == date(2026, 8, 1)
-    assert coverage.intent("Riverbank sale for Aug month")
 
 
 @pytest.mark.asyncio

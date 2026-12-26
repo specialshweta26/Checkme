@@ -75,7 +75,7 @@ _RECENT = re.compile(
     re.I,
 )
 _WEB = re.compile(
-    r"\b(news|latest|price (?:of|for)|how much (?:is|does|are)|weather|forecast|score|match|stock|share price|"
+    r"\b(news|latest|price (?:of|for)|how much (?:is|does|are)|weather|forecast|score|match|share price|"
     r"exchange rate|who (?:is|won|are)|what (?:is|are|happened)|when (?:is|does|did|will)|where (?:is|can)|"
     r"release date|launch(?:ed)?|announce[ds]?|review[s]?|rank(?:ing)?s?|schedule|fixtures?|election|"
     r"search|look up|find (?:out|me)|google)\b",

@@ -20,11 +20,11 @@ OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
        ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.Pow: operator.pow}
 
 
-def restrict():
+def restrict(memory=128 << 20):
     """Load a default-deny Linux syscall filter before reading the request."""
     if sys.platform != "linux" or os.geteuid() == 0:
         raise RuntimeError("requires unprivileged Linux")
-    for key, limit in ((resource.RLIMIT_CPU, 10), (resource.RLIMIT_AS, 128 << 20),
+    for key, limit in ((resource.RLIMIT_CPU, 10), (resource.RLIMIT_AS, memory),
                        (resource.RLIMIT_CORE, 0), (resource.RLIMIT_FSIZE, 0)):
         resource.setrlimit(key, (limit, limit))
     lib = ctypes.CDLL("libseccomp.so.2")

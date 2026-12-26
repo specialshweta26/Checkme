@@ -85,7 +85,7 @@ def profile(value, previous=()):
             distinct = len({(type(v), v) for v in present})
             info["distinct"] = distinct
             terms = set(re.findall("[a-z0-9]+", re.sub(r"([a-z])([A-Z])", r"\1_\2", name).lower()))
-            ident = bool(terms & {"id", "key", "sku", "code", "uuid", "identifier"})
+            ident = bool(terms & {"id", "key", "code", "uuid", "identifier"})
             if (ident or "email" in terms) and distinct == n and n >= 2:
                 info["possible_key"] = True
             if types <= {"int", "float"} and not ident and all(math.isfinite(v) for v in present):
@@ -93,22 +93,16 @@ def profile(value, previous=()):
                 if math.isfinite(avg):
                     info.update(min=min(present), max=max(present), mean=round(avg, 4))
                 if terms & {
-                    "price",
                     "average",
                     "avg",
                     "rate",
                     "percent",
                     "percentage",
                     "ratio",
-                    "margin",
                     "pct",
                     "median",
                 }:
                     info["summation"] = "non-additive"
-                elif terms & {"total", "stock", "inventory", "balance", "snapshot"}:
-                    info["summation"] = "check overlap and time"
-                elif terms & {"amount", "quantity", "units", "revenue", "sales", "qty", "cost"}:
-                    info["summation"] = "possibly additive at same grain"
             elif types == {"str"} and all(re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:[T ].*)?", v) for v in present):
                 try:
                     days = [date.fromisoformat(v[:10]) for v in present]

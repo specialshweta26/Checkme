@@ -181,6 +181,35 @@ def diverse(order, pool, scores, tokens, query):
     return chosen
 
 
+ALSO_NOTE = (
+    "Every other known read, in no order. The ones above are only a guess from matching words: choose by what a tool "
+    "gives, which may be named differently from the user's words. get_tool_schema gives a tool's inputs."
+)
+
+
+async def also_available(ctx, pool, shown, limit=60):
+    """Names of the reads a word-match ranking left out, so the model chooses the tool and not the ranking: the rest of
+    this search, this turn's earlier searches, and actions that answered this user before."""
+    from app.agent import action_memory
+
+    known = {k: str(v.get("description") or "") for k, v in pool.items() if approval.is_read_action(k[1]) and not v.get("destructive")}
+    catalog = getattr(ctx, "gateway_args", None) or {}
+    for k, info in catalog.items():
+        if isinstance(k, tuple) and len(k) == 2 and isinstance(info, dict) and not str(k[0]).startswith("__"):
+            known.setdefault(k, str(catalog.get(("__desc__", *k)) or ""))
+    for k in await action_memory.known(ctx):
+        known.setdefault(k, "")
+    out = []
+    for (slug, name), text in known.items():
+        if (slug, name) in shown or not permitted(ctx, slug, name) or not approval.is_read_action(name):
+            continue
+        if is_catalog_tool(name) or is_execute_tool(name):
+            continue
+        text = " ".join(text.split())[:90]
+        out.append(f"{slug}: {name}" + (f" - {text}" if text else ""))
+    return out[:limit]
+
+
 async def shortlist(ctx, query, rows, *, broad=False, readonly=False, offset=0):
     from app.agent.deep import dumps_full
 
@@ -199,13 +228,10 @@ async def shortlist(ctx, query, rows, *, broad=False, readonly=False, offset=0):
         if readonly and not safe(row):
             continue
         pool.setdefault((slug, name), row)
-    from app.agent import coverage
     q = query.casefold().strip()
-    goal = getattr(ctx,"query","") or q
-    if not coverage.intent(goal) or readonly:
-        goal=q
+    goal = q if readonly else getattr(ctx,"query","") or q
     tokens = terms(q)
-    scores = {k: score(v, q, tokens) + coverage.rank(goal,k[1],v.get("description")) for k,v in pool.items()}
+    scores = {k: score(v, q, tokens) for k,v in pool.items()}
     intent=getattr(ctx,"routing",{}).get("analysis")
     if getattr(intent,"operation",None)=="group":
         concept=terms(" ".join([intent.discovery,*intent.dimensions]))
@@ -233,7 +259,7 @@ async def shortlist(ctx, query, rows, *, broad=False, readonly=False, offset=0):
                 cached = await get_redis().get(cache_key)
             if cached:
                 choice = next((k for k in order if digest(k) == cached.decode() and safe(pool[k])), None)
-                if choice and coverage.rank(goal,choice[1]) >= 0 and (not intent or scores[choice]>=scores[order[0]]):
+                if choice and (not intent or scores[choice]>=scores[order[0]]):
                     order.remove(choice)
                     order.insert(0, choice)
                     hit = True
@@ -256,6 +282,10 @@ async def shortlist(ctx, query, rows, *, broad=False, readonly=False, offset=0):
     if selected and len(order) > next_index:
         output[-1]["more_tools"] = len(order) - next_index
         output[-1]["expand_with"] = {"broad": True, "offset": next_index if broad else 0}
+    if selected and not readonly:
+        more = await also_available(ctx, pool, set(selected))
+        if more:
+            output[-1].update(also_available=more, also_available_note=ALSO_NOTE)
     from app.agent import multiplan
     candidates = [k for k in selected if safe(pool[k])]
 

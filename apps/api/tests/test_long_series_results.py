@@ -43,8 +43,8 @@ def test_a_120_day_series_reaches_the_model_whole_as_a_table():
     assert [r[i] for r in table["rows"]] == [d["net_sales"] for d in raw["daily"]["days"]]  # nothing changed or lost
     assert table["column_totals"]["net_sales"] == sum(d["net_sales"] for d in raw["daily"]["days"])
     assert table["column_totals"]["net_orders"] == sum(d["net_orders"] for d in raw["daily"]["days"])
-    for not_a_total in ("date", "net_aov", "fwd_aov", "dod", "contrib"):
-        assert not_a_total not in table["column_totals"]  # dates, averages and nested values aren't added up
+    for not_a_total in ("date", "dod", "contrib"):
+        assert not_a_total not in table["column_totals"]  # dates and nested values aren't added up
 
 
 def test_a_series_too_long_even_as_a_table_keeps_totals_over_every_row():

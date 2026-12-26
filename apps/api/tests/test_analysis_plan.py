@@ -49,8 +49,10 @@ async def test_grouping_by_meaning(monkeypatch):
     assert parsed.start == date(2026, 12, 1) and parsed.end == today
     assert ap.dates("last 23 complete days", today, plan) == (date(2026, 11, 30), date(2026, 12, 22))
     assert ap.dates("last 2 weeks", today, plan) == (date(2026, 12, 7), date(2026, 12, 20))
+    # Words don't decide: the model reads every message and says which ones are no data question.
+    mock.return_value = NS(choices=[NS(message=NS(content='{"operation": "other"}'))])
     assert not await ap.infer(None, "send shipments last 23 days", today)
-    mock.assert_awaited_once()
+    assert mock.await_count == 2
 
 
 @pytest.mark.asyncio

@@ -442,17 +442,20 @@ def _matches(value: Any, want: Any) -> bool:
     return str(value).strip().lower() == str(want).strip().lower()
 
 
-def aggregate(data: Any, where: dict | None = None, group_by: list | None = None, sums: list | None = None, top: int = 50) -> dict:
+def aggregate(data: Any, where: dict | None = None, group_by: list | None = None, sums: list | None = None, top: int = 50, rows: Any = None) -> dict:
     """Totals over every row: rows kept by ``where`` ({column: value, [values] or {"gte", "lte"}}), grouped by
     ``group_by`` columns, with ``sums`` columns added up and a row count. Columns are indexes for array rows, keys for
-    object rows."""
-    rows = find_rows(data)
-    if not rows:
+    object rows. ``rows`` gives every row of a table that ``data`` only samples (table_store.PagedRows)."""
+    rows = rows if rows is not None else find_rows(data)
+    if not len(rows):
         return {"error": "No table of rows in this result."}
-    kept = [r for r in rows if all(_matches(_cell(r, c), w) for c, w in (where or {}).items())]
     sums = list(sums or [])
     groups: dict = defaultdict(lambda: [0, [0.0] * len(sums)])
-    for r in kept:
+    matched = 0
+    for r in rows:  # one at a time: a big table is unpacked page by page, never held whole
+        if not all(_matches(_cell(r, c), w) for c, w in (where or {}).items()):
+            continue
+        matched += 1
         key = tuple(_cell(r, c) for c in (group_by or []))
         g = groups[key]
         g[0] += 1
@@ -464,6 +467,6 @@ def aggregate(data: Any, where: dict | None = None, group_by: list | None = None
     out = [{"group": dict(zip([str(c) for c in (group_by or [])], k)), "rows": g[0],
             "sums": {str(c): round(g[1][i], 2) for i, c in enumerate(sums)}} for k, g in groups.items()]  # fmt: skip
     out.sort(key=lambda x: -(x["sums"][str(sums[0])] if sums else x["rows"]))
-    return {"rows_in_table": len(rows), "rows_matched": len(kept), "totals": {str(c): total[i] for i, c in enumerate(sums)},
+    return {"rows_in_table": len(rows), "rows_matched": matched, "totals": {str(c): total[i] for i, c in enumerate(sums)},
             "groups": out[: max(1, int(top or 50))], "groups_total": len(out),
             "sample_rows": rows[:3]}  # fmt: skip

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 import time
 
 from app import cache
@@ -13,6 +14,11 @@ from app.workflows import scope
 
 log = logging.getLogger(__name__)
 MAX_BYTES = 48000
+
+
+def subject(action):
+    """The words of an action's name after its verb: "srv__get_shipments" is about shipments."""
+    return re.findall(r"[^\W\d_]+", action.split("__")[-1].lower())[1:]
 
 
 def identity(ctx, conn, query):
@@ -55,7 +61,7 @@ async def lookup(ctx, conn, query, fetch):
         return await fetch()
     from app.agent import catalog_sync
 
-    await catalog_sync.observe(conn, query)
+    await catalog_sync.observe(ctx, conn, query)
     try:
         async with asyncio.timeout(0.2):
             raw = await cache.get_redis().get(key)

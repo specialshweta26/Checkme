@@ -2,12 +2,13 @@
 
 import asyncio
 import logging
+import re
 import time
 
 from sqlalchemy import select
 
 from app import cache
-from app.agent import action_memory, coverage, multiplan
+from app.agent import action_memory, multiplan
 from app.agent import catalog_index as index
 from app.agent import connector_plan as cp
 from app.agents import service
@@ -25,17 +26,13 @@ def prefix(conn):
 
 
 def capability(text):
-    # Accept only the same capability vocabulary as the interactive planner.
-    words = text.lower().removesuffix(" summary date range").removesuffix(" grouped detail exact date range").split()
-    return bool(
-        words
-        and len(words) <= 8
-        and all(multiplan.ANALYTICS.fullmatch(w) or multiplan.MAIL.fullmatch(w) for w in words)
-    )
+    """A short plain phrase about a kind of data. Digits and symbols mean a value or an identifier."""
+    return bool(re.fullmatch(r"[^\W\d_]+(?: [^\W\d_]+){0,17}", text) and len(text) <= 200)
 
 
-async def observe(conn, text):
-    if not capability(text) or not getattr(conn, "user_id", None):
+async def observe(ctx, conn, text):
+    # Only the planner's own phrase, which leaves out the user's names, is kept. Never a typed query.
+    if text != ctx.routing.get("capability_text") or not capability(text) or not getattr(conn, "user_id", None):
         return
     try:
         async with asyncio.timeout(0.2):
@@ -56,7 +53,7 @@ def interests(slug, names):
         name = field.decode() if isinstance(field, bytes) else field
         source, _, action = name.partition(action_memory._SEP)
         if source == slug and multiplan.read_name(action):
-            terms.extend(multiplan.ANALYTICS.findall(action.lower().replace("_", " ")))
+            terms.extend(index.subject(action))
     return [word + " summary date range" for word in sorted(set(terms), key=lambda t: (-terms.count(t), t))]
 
 
@@ -71,7 +68,7 @@ async def populate(ctx, conn, query):
 
     def priority(row):
         name = row["tool_name"]
-        relevance = cp.score(row, query, cp.terms(query)) + coverage.rank(query, name, row.get("description"))
+        relevance = cp.score(row, query, cp.terms(query))
         return relevance + (8 if name in recent and cp.terms(query) & cp.terms(name) else 0)
 
     rows.sort(key=priority, reverse=True)

@@ -74,6 +74,9 @@ async def test_indexed_read_plan(monkeypatch):
         for x in ("a__get_sales", "b__get_inventory", "delete_sales")
     ]
     monkeypatch.setattr(deep, "search_tools", AsyncMock(return_value=hits))
+    from app.agent.analysis_plan import Intent
+
+    ctx.routing["analysis"] = Intent(operation="total", discovery="sales and inventory totals")
     result = await mp.prepare(ctx)
     assert "a__get_sales" in result and "b__get_inventory" in result and "delete_sales" not in result
     await asyncio.gather(*list(mp._RUNNING))  # it runs beside the reply, which never waits for it

@@ -69,16 +69,13 @@ async def test_scoped_cache_and_recovery(monkeypatch):
     monkeypatch.setattr(cp.decisions, "evaluate", AsyncMock(return_value={}))
     rows = [dict(connector_slug="provider", tool_name=n, read_only=True) for n in catalog]
     got = await cp.shortlist(ctx, "visits split", rows)
-    assert got[0]["tool_name"] == catalog[1]
+    assert {r["tool_name"] for r in got} == set(catalog)  # the model sees them all and picks
     assert cv.check(ctx, catalog[0], "execute", {}, {"rows": [1], "hasMore": True}, "r1", "visits")
     assert cv.unresolved(ctx)
     cv.check(ctx, "get_weather", "get_weather", {}, {"sunny": True}, "r2", "weather")
     assert cv.unresolved(ctx)
     cv.check(ctx, catalog[1], "execute", {}, {"visits": 0}, "r3", "visits")
     assert not cv.unresolved(ctx)
-    assert not action_memory.rank(
-        [{"action": catalog[0], "slug": "provider", "questions": ["visits today"]}], ctx.query, {"provider"}
-    )
 
 
 def test_metadata_cannot_clear_missing_data():

@@ -8,7 +8,7 @@ def test_profile():
     p = profile(rows)
     c = p["columns"]
     assert c["amount"]["mean"] == 2 and c["amount"]["min"] == 1 and c["amount"]["max"] == 3
-    assert c["amount"]["summation"].startswith("possibly") and c["rate"]["summation"] == "non-additive"
+    assert "summation" not in c["amount"] and c["rate"]["summation"] == "non-additive"
     assert c["itemId"]["possible_key"] and c["label"]["missing"] == 3
     assert c["day"]["latest_observed"] == "2026-12-03"
     q = profile({"data": rows + rows, "hasMore": True}, [dict(result_id="r1", profile=p)])

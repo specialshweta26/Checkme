@@ -1,6 +1,9 @@
 """Unprivileged subprocess only. Install the same syscall filter as worker_data before reading input."""
 
 import builtins
+import collections
+import datetime
+import heapq  # noqa: F401 - Counter.most_common loads it on first use, when files can no longer be opened
 import json
 import resource
 import runpy
@@ -10,10 +13,10 @@ from pathlib import Path
 if __name__ == "__main__":
     restrict = runpy.run_path(str(Path(__file__).with_name("builtin_child.py")))["restrict"]
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    restrict()
+    restrict(256 << 20)
     try:
         sys.stdin.buffer.readline(8193)
-        req = json.loads(sys.stdin.buffer.read(6000001))
+        req = json.loads(sys.stdin.buffer.read(10000001))
         lines = []
 
         def emit(*values, sep=" ", end="\n"):
@@ -27,6 +30,10 @@ if __name__ == "__main__":
         safe = {name: getattr(builtins, name) for name in req["builtins"]}
         safe["print"] = emit
         scope = {"__builtins__": safe, "responses": req["responses"]}
+        if req.get("tables"):
+            scope.update(tables=req["tables"], rows=next(iter(req["tables"].values())))
+            scope.update(Counter=collections.Counter, defaultdict=collections.defaultdict)
+            scope.update(date=datetime.date, datetime=datetime.datetime, timedelta=datetime.timedelta)
         exec(compile(req["code"], "<worker>", "exec"), scope)
         text = "".join(lines)
         if not text and "result" in scope:
