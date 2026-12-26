@@ -50,7 +50,7 @@ def window(args: dict) -> tuple[str, str, date, date] | None:
 
 GIVE_UP = ("Lumio asked for this in shorter periods and the source still reduced each one, so its detail isn't "
            "available this way. Don't call it again: use the most specific action for what was asked (a daily or "
-           "by-category report, or one filtered to the brand, channel or category), or answer from what is here and say "
+           "by-category report, or one filtered to what the question names), or answer from what is here and say "
            "what it doesn't cover.")
 
 

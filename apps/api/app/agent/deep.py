@@ -2008,7 +2008,7 @@ def _big_table_sample(ctx: RunContext, slug: str, tool_name: str, args: dict, re
         **{k: v for k, v in result.items() if k not in {rows_key} and not isinstance(v, (list, dict))},
         "next": (f"This table has {total} rows; only a sample is shown, nothing was read beyond it. Work out the columns from "
                  "sample_rows and the tool's description. If the user's request names something the tool can filter on "
-                 "(a brand, channel, store, category, dates...), call it again with those filters so only those rows come "
+                 "(a name, group, place, status, dates...), call it again with those filters so only those rows come "
                  "back. If it can't be narrowed (no such parameter, or sample_rows show the filter was ignored), use this "
                  "result_id: aggregate_result reads every row and filters (where), groups and totals it; compute_table runs "
                  "your own Python over the filtered rows (rankings, weeks, shares). Only for packages, charts or files use "
@@ -3194,8 +3194,8 @@ class AggregateInput(BaseModel):
 
 class InspectInput(BaseModel):
     result_id: str | None = Field(default=None, description="Stored result_id from call_tool. Defaults to the latest.")
-    path: str | None = Field(default=None, description="Dotted path into the stored JSON, e.g. kpis.net_sales or breakdowns.0.rows")
-    search: str | None = Field(default=None, description="Find keys whose names match the user's asked slice (style, sku, region, ...).")
+    path: str | None = Field(default=None, description="Dotted path into the stored JSON, e.g. summary.total or breakdowns.0.rows")
+    search: str | None = Field(default=None, description="Find keys whose names match the user's asked slice (a name, code, region, ...).")
     offset: int = Field(default=0, description="Skip this many list items or object keys.")
     limit: int = Field(default=80, description="How many list items or keys to return.")
 
@@ -4724,7 +4724,7 @@ def system_prompt(
         "Without a matching plan, discover first when the user wants a connected app (mail, calendar, a marketplace app): list_connectors, then search_tools with the user's request in their own words (names, metrics, dates kept). "
         "A file, folder, or this-computer request is not a connector or skill lookup. Use search_files, list_files, list_dir, read_file, or write_file. Every agent has them. "
         "Keep the names, metrics and dates in the search query too. "
-        "For a question about the user's data (sales, products, channels, stock...): 1) find the tool: search with the user's "
+        "For a question about the user's data (whatever their connected sources hold): 1) find the tool: search with the user's "
         "own words; if the matches don't fit, look at the connector's other tools and its catalog or dataset listings; "
         "2) probe it with a small call (a low limit) to see its columns and whether it honours your filters (check the "
         "dates and values in the rows); 3) narrow at the source with the filters it honours; 4) when it can't filter or "
@@ -4766,11 +4766,11 @@ def system_prompt(
         "For independent metrics use complementary actions, even across providers or families. Use listed candidates first "
         "when relevant. Search if coverage is missing. Avoid redundant checks when the authoritative source supplies the requested metric. "
         "For a single metric, prefer a filtered total for the exact period. Use column_totals over the complete result, "
-        "or aggregate_result on the stored result ID. Never add overlapping totals. Preserve brand casing in filters. For reports call computer.write_analytics_report directly without catalog searches or intermediate files. "
+        "or aggregate_result on the stored result ID. Never add overlapping totals. Keep names in filters spelled as the source spells them. For reports call computer.write_analytics_report directly without catalog searches or intermediate files. "
         + ("For analytics, give the answer first with units, scope, freshness and material gaps. "
            "Create a file or full report only when requested. Keep comparisons readable. "
            if compact else
-        "Data, sales, inventory, KPI, dashboard, and analytics questions: you are a data analyst. Always answer as a report, not a chat recap. "
+        "Questions about figures, reports, dashboards and analytics: you are a data analyst. Always answer as a report, not a chat recap. "
         "Required sections, in order: title; period/as-of; executive summary; markdown pipe tables for every metric set, time series, and breakdown; findings; recommended actions; downloads. "
         "Numeric rows belong in GitHub-flavored markdown tables (| Metric | Value |), never as bullets or inline 'label: number' lists. "
         "After the data tools return, always call write_analytics_report with the real figures: tables (columns + rows) and charts. "
@@ -4778,7 +4778,7 @@ def system_prompt(
         "That HTML report includes interactive charts and tables with sort plus filter. Put its download_url in Downloads as a markdown link. "
         "Do this even if the user did not say chart, HTML, or download. Never cite sandbox: or /tmp paths.\n")
         + "Pick a source in this order. Do not browse when a connected tool already has the answer.\n"
-        "1) Mail, calendar, CRM, sales, inventory, KPI, dashboards, and other already-connected apps: search_tools then call_tool. Do not open the browser.\n"
+        "1) Mail, calendar, and anything a connected app or data source covers: search_tools then call_tool. Do not open the browser.\n"
         "2) Anything the user could do on a public website in a normal browser (searching, comparing, reading pages, "
         "checking live prices, schedules or availability, profiles, 'just check', 'look up', 'open her/his page'): "
         "open the computer browser even if a marketplace app exists. If that app is not in list_connections, do not ask to connect it for a lookup. "
@@ -4805,7 +4805,7 @@ def system_prompt(
         'standing instructions, focus, and skills — not as a generic summarizer. If a listed skill covers '
         'this file or domain, get_skill and follow it before you write the analysis. Post findings, figures, '
         'risks, and recommended actions that fit that domain in the chat reply, and cite download_url. If the'
-        ' file is tabular or numeric and your role includes data, sales, inventory, finance, or reporting, '
+        ' file is tabular or numeric and your role includes working with data or reporting, '
         'also call write_analytics_report with the real figures. When the user asks for a deep dive, or '
         'extracted_text is truncated, incomplete, or too coarse for the question, run_code on the saved '
         'download path (pandas; install with pip --user if missing), print real computed figures, then '
@@ -4820,8 +4820,8 @@ def system_prompt(
         ' is such a copy: use it, cite it, and say it is read-only (and archived/dated when `archived` is '
         "set). If a page comes back blocked (blocked_source, bot_wall with handoff=false, 'Access Denied'), "
         'do not say the browser is restricted: tell the user plainly which site blocked automated access (for'
-        " example 'Myntra blocked automated access') and continue with equivalent sources for the same "
-        "information (other retailers, the brand or insurer's own site, comparison and review sites, news). "
+        " example '<site> blocked automated access') and continue with equivalent sources for the same "
+        "information (the organization's own site, other sites covering the same thing, comparison and review sites, news). "
         'Never invent what a blocked page says. '
         f"{prompt_rules.for_visible(hidden)}"
         "Use worker_json for public JSON collection and calculation from supplied URLs. For pure Python use run_code directly, without shell or ensure_toolchain. Never send secrets. "

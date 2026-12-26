@@ -199,7 +199,7 @@ class Settings(BaseSettings):
     scenario_timeout_s: float = 300.0  # admin test scenarios: one question may take at most this long
     reply_target_s: float = 45.0  # a chat reply should be back within this; the admin "Reply times" counts those over
     # Paged tables from a connector (app/agent/tables.py): how much to read and how many pages at once.
-    table_max_pages: int = 200
+    table_max_pages: int = 400
     table_max_rows: int = 100_000
     table_page_rows: int = 5000
     table_page_concurrency: int = 6  # 1 = one page after another

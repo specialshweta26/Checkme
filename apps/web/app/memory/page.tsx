@@ -320,7 +320,7 @@ export default function MemoryPage() {
                         <textarea
                           className="field"
                           rows={2}
-                          placeholder={`For example: Head of Retail Ops; prefers a call over email; we're working on the Q1 rollout`}
+                          placeholder={`For example: Head of Operations; prefers a call over email; we're working on the Q1 rollout`}
                           value={note}
                           onChange={(e) => setNote(e.target.value)}
                         />
