@@ -220,7 +220,8 @@ def block(rows: list[dict]) -> str:
         return ""
     lines = [
         "Actions that answered questions like this before (from this user's earlier chats). If one fits, call it "
-        "straight away with call_tool on its connector, with arguments for this question (dates, names, metrics); "
+        "straight away with call_tool on its connector, with arguments for this question (dates, names, metrics), never a filter from the last arguments that this "
+        "question does not mention; "
         "search the catalog only when none fits or it fails. If it comes back empty, all zeros or not what was asked "
         "(something else's figures, no breakdown), search for another action before answering; never answer from that. Several "
         "that are needed: call them in one step."
