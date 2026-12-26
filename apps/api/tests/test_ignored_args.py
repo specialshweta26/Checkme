@@ -30,6 +30,10 @@ def test_an_answer_for_other_dates_than_sent_is_caught():
     assert not mcp_client.ignored_dates(sent, {"window": {"start": "2026-11-16", "end": "2026-11-17"}})
     assert not mcp_client.ignored_dates(sent, {"window": {"start": "2026-11-16", "end": "2026-11-16"}})  # clamped: fine
     assert not mcp_client.ignored_dates({"brand": "x"}, got)  # no dates sent: nothing to compare
+    # The same window inside a block that lists every filter applied; its other dates are not the window.
+    wide = {"filters": {"from": "2025-09-01", "to": "2026-11-17"}}
+    assert "2025-09-01" in mcp_client.ignored_dates(sent, wide)
+    assert not mcp_client.ignored_dates(sent, {"filters": {"created_after": "2020-01-01"}})
     assert not mcp_client.ignored_dates(sent, {"rows": []})  # no window in the answer
 
 

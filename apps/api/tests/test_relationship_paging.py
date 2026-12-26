@@ -71,29 +71,6 @@ async def test_nested_metadata():
     assert out["rows"] == [0, 1, 2] and not coverage.incomplete(out)
 
 
-def test_ranked_report_requires_proven_scope():
-    from datetime import date
-
-    ctx = deep.RunContext(db=None, user=NS(id="id"), connectors={}, query="Pine Ridge sales November")
-    ctx.routing["analysis"] = ap.Intent(
-        operation="total", entity="Pine Ridge", start=date(2026, 11, 1), end=date(2026, 11, 30)
-    )
-    data = dict(search="Pine Ridge", month="2026-11", totalRows=1, hasMore=False, rows=[{"amount": 10}])
-
-    def check(value):
-        return coverage.check(
-            ctx, "get_top_items", "get_top_items", {"search": "Pine Ridge"}, value, "r1", "sales", "overall"
-        )
-
-    assert check(dict(data, month="2026-10"))
-    assert check(dict(data, hasMore=True))
-    assert check(dict(data, totalRows=2))
-    assert check(dict(data, search="all"))
-    assert check(dict(data, sampled=True))
-    assert not check(data)
-    assert not coverage.unresolved(ctx)
-
-
 @pytest.mark.asyncio
 async def test_named_month_routes_unfamiliar_metric(monkeypatch):
     from datetime import date
@@ -125,35 +102,15 @@ async def test_full_local_count_does_not_end_windows(monkeypatch):
     assert out["rows"] == [1, 2, 3] and not coverage.incomplete(out)
 
 
-def test_scoped_evidence_is_distinct_from_overall_total():
-    ctx = deep.RunContext(db=None, user=NS(id="id"), connectors={})
-    data = {"matched": 2, "rows": [{"type": "a", "units": 3}, {"type": "b", "units": 7}]}
-    ctx.query = "Riverbank volume"
-    ctx.results = [
-        dict(
-            result_id="r",
-            args={"query": "Riverbank"},
-            analytics_read=True,
-            data=data,
-            coverage_issue="specialized breakdown cannot establish the overall figure",
-        )
-    ]
-    ctx.derived = [dict(source_tool="aggregate_result", args=dict(result_id="r", sums=["units"], where={"type": "a"}))]
-    assert "units 3" in coverage.subtotal(ctx) and "unverified" in coverage.subtotal(ctx)
-    data["matched"] = 3
-    assert not coverage.subtotal(ctx)
-    data.update(matched=2, hasMore=True)
-    assert not coverage.subtotal(ctx)
-
-
 @pytest.mark.asyncio
 async def test_read_budget_and_stale_preview():
+    from app.agent import read_context
     from app.agent.read_context import ReadContext
     from langchain_core.messages import ToolMessage, HumanMessage, SystemMessage
     from langchain.agents.middleware import ModelRequest
 
     ctx = deep.RunContext(db=None, user=NS(id="u"), connectors={})
-    ctx.routing.update(analysis=ap.Intent(operation="total"), read_model_calls=7)
+    ctx.routing.update(analysis=ap.Intent(operation="total"), read_model_calls=read_context.MAX_CALLS - 1)
     old = ToolMessage(
         name="call_tool",
         tool_call_id="id",

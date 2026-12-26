@@ -4,7 +4,6 @@ The graph keeps its normal tool registry. Only the per-call view is smaller,
 and expansion can only restore tools already permitted by outer middleware.
 """
 
-import asyncio
 import time
 import json
 from langchain.agents.middleware import AgentMiddleware
@@ -13,6 +12,14 @@ from langchain_core.tools import StructuredTool
 from app.agent import semantic_plans, tool_scope
 
 EXPAND = "expand_read_context"
+# A backstop for a read that keeps circling, not a target: finding a source, its schema and one retry takes about eight.
+MAX_CALLS = 14
+MAX_SECONDS = 150
+ANSWER = (
+    "Lead with the figures and rows the sources returned, listed by what was asked. Mention a real gap (missing days, "
+    "missing pages, a measure not available) once, in one short sentence after them. Never reply only that something "
+    "cannot be verified while a read returned relevant rows, and don't list checks the user didn't ask about."
+)
 READ_TOOLS = frozenset(
     {
         "call_tool",
@@ -195,7 +202,7 @@ class ReadContext(AgentMiddleware):
             local = [t for t in request.tools if tool_scope._tool_name(t) in wanted]
             if {"group_records", EXPAND} <= {tool_scope._tool_name(t) for t in local}:
                 request = request.override(tools=local)
-        due = calls >= 8 or elapsed >= 80
+        due = calls >= MAX_CALLS or elapsed >= MAX_SECONDS
         local_step = (
             due
             and available
@@ -210,7 +217,7 @@ class ReadContext(AgentMiddleware):
         elif due:
             ctx.routing["read_final"] = True
             system = request.system_message
-            note = "Answer now using only verified current-turn evidence. Disclose missing coverage. Never estimate a total from preview rows or prior replies."
+            note = "Answer now from this turn's evidence. " + ANSWER + " Never estimate a total from preview rows or prior replies."
             if system and isinstance(system.content, str):
                 system = system.model_copy(update={"content": system.content + "\n" + note})
             elif system:
@@ -218,7 +225,7 @@ class ReadContext(AgentMiddleware):
             else:
                 system = SystemMessage(content=note)
             request = request.override(tools=[], tool_choice=None, system_message=system)
-        elif calls >= 6 and available and not ctx.routing.get("period_expanded"):
+        elif calls >= MAX_CALLS - 2 and available and not ctx.routing.get("period_expanded"):
             local = {
                 "aggregate_result",
                 "group_records",
@@ -232,13 +239,8 @@ class ReadContext(AgentMiddleware):
             request = request.override(tools=[t for t in request.tools if tool_scope._tool_name(t) in local])
         roundtrip = time.monotonic()
         try:
-            async with asyncio.timeout(35):
-                return await handler(request.override(messages=messages))
-        except TimeoutError:
-            ctx.routing["read_final"] = True
-            return AIMessage(
-                content="The analysis model timed out before confirming the result. No verified total is available."
-            )
+            # The model client has its own time limit and retries. A slow reply is worth more than none.
+            return await handler(request.override(messages=messages))
         finally:
             ctx.routing["model_roundtrip_ms"] = ctx.routing.get("model_roundtrip_ms",0) + round((time.monotonic()-roundtrip)*1000)
 
@@ -259,7 +261,9 @@ claim a subset as a total or treat errors as empty data. Use source summaries or
 A shortened preview is never evidence of a complete table. Inspect or aggregate the full saved result by result_id
 before calculating anything from preview rows. If the source is incomplete, expand and verify or state the gap.
 Check all requested sources and metrics. Investigate missing facts and conflicting evidence. Report limitations,
-including unspecified units. Cite the source and lead with the answer. Honor requested formats and user preferences.
+including unspecified units. Cite the source and lead with the answer. """
+        + ANSWER
+        + """ Honor requested formats and user preferences.
 """
         + injection
         + "\nReply style: "

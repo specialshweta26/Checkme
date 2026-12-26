@@ -2603,9 +2603,6 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
     run_cancel.check()  # the user pressed Stop: end at this step boundary
     args = as_dict(args)
     from app.agent import coverage
-    if tool_name=="write_analytics_report" and coverage.unresolved(ctx):
-        return {"error":coverage.warning(coverage.unresolved(ctx)), "not_run":True,
-                "next":"Find a scoped summary or finish without claiming an overall total."}
     orig_tool = tool_name
     orig_args = dict(args)
     from app.agent.computer_harness import desktop_tool_slug
@@ -2957,13 +2954,12 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
             issue = coverage.check(ctx,action,tool_name,args,result,rid,requested_metric,evidence_role)
             if issue:
                 ctx.results[-1]["coverage_issue"]=issue
-        matches = coverage.matched_rows(result) if cacheable and issue else 0
-        skip_file = issue and (ctx.routing.get("analysis") or matches) and not _full_table(ctx) and not (isinstance(result,dict) and result.get("saved_to_computer_dir"))
+        skip_file = issue and ctx.routing.get("analysis") and not _full_table(ctx) and not (isinstance(result,dict) and result.get("saved_to_computer_dir"))
         on_computer = await _table_to_computer(ctx, connector_slug, tool_name, rid, result) if _is_user_mcp(conn) and not skip_file else None
         if on_computer is not None:
             payload = on_computer  # the rows are in a file on the computer: a script there computes the answer
         else:
-            if cacheable and (coverage.binding(ctx.query or "",requested_metric) or multiplan.ANALYTICS.search(ctx.query or "") or re.search(r"\b(profile|dataset|schema|aggregate|breakdown|statistics|duplicates|analyze|analyse|totals?)\b",ctx.query or "",re.I)) and isinstance(result,(dict,list)) and tool_name not in BROWSER_PAGE_TOOLS:
+            if cacheable and (requested_metric or ctx.routing.get("analysis") or ctx.routing.get("period_request")) and isinstance(result,(dict,list)) and tool_name not in BROWSER_PAGE_TOOLS:
                 from app.agent import profiling
                 base = multiplan.analytics(ctx,result,rid) if _is_user_mcp(conn) else fit_payload(result,payload_limit)
                 payload = profiling.attach(ctx,result,base,rid)
@@ -2983,11 +2979,12 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
             from app.agent.analytical_routes import scope_notes
             if notes:=scope_notes(result):
                 payload=dict(payload,column_coverage=notes)
+        if cacheable and tool_name not in BROWSER_PAGE_TOOLS and isinstance(payload,dict) and (
+                labels := coverage.relabelled(arg_repair.inner(tool_name,args)[1],result)):
+            payload={**payload,"source_labels":labels,"source_labels_note":coverage.LABEL_NOTE}
         if issue:
             notice={"scope_warning":issue,"use_as_total":False,
-                    "coverage_next":"Search for a full-scope summary using the original request, date and entity filters. Verify it before reporting. Do not treat this subset as the total."}
-            if matches:
-                notice.update(result_id=rid,coverage_next="Use aggregate_result now on the full stored matches. Inspect and filter exact names and categories with where, sum additive measures only. Report a search-result subtotal with scope caveats. Never transfer to a file for this.")
+                    "coverage_next":"Get the rest if you can: the remaining pages, the right argument names or dates, or another read that covers it. If nothing does, give the figures returned here and name the gap in one short sentence."}
             payload={**payload,**notice} if isinstance(payload,dict) else {"data":payload,**notice}
         if tool_name not in CATALOG_TOOLS:
             from app.agent import injection
@@ -6240,8 +6237,8 @@ Discover datasets inside a connector via its dataset catalog when summary tools 
     from app.agent import action_memory
 
     from app.agent import coverage
-    if getattr(ctx.routing.get("analysis"),"operation",None)!="group":
-        ctx.turn_context += coverage.guidance(query)
+    if ctx.routing.get("analysis") and ctx.routing["analysis"].operation!="group":
+        ctx.turn_context += coverage.guidance()
     remembered = await action_memory.recall(ctx, query) if not teammate_depth and not fresh_read and "semantic" not in ctx.routing else []
     if remembered:
         # The actions that answered questions like this before (docs/LLD.md "Action memory"): skip the catalog hunt.
@@ -6400,15 +6397,17 @@ Discover datasets inside a connector via its dataset catalog when summary tools 
             if progress is not None and fact_check.unverified(text, ctx.derived + ctx.results):
                 await progress.emit("Checking the figures against the data", kind="check")
             text, ctx.fact_report = await fact_check.verify_reply(text, ctx.derived + ctx.results)
-            if ctx.routing.get("period_request") and ctx.fact_report.get("unverified") and not ctx.routing.get("plan", {}).get("periods"):
-                text = "I couldn't verify all figures against the source. Please check the date range and measure before relying on this analysis."
-                ctx.incomplete = {"root_cause": text, "tried": ["source verification"], "next_step": "Reconcile interval totals with the full range."}
         except Exception:  # noqa: BLE001 - the reply stands unchecked rather than not at all
             log.warning("fact check skipped", exc_info=True)
     if finished and not ctx.pending and not ctx.question and coverage.unresolved(ctx):
-        from app.agent import analytical_routes
-        text=analytical_routes.partial(ctx) or coverage.subtotal(ctx) or coverage.warning(coverage.unresolved(ctx))
-        ctx.incomplete={"root_cause":text,"tried":[],"next_step":"Verify the full period and scope with an authorized summary or complete dataset."}
+        # The model has read the results and the gaps noted beside them: its answer stands. A gap adds one line, and
+        # stands in only when the model wrote nothing.
+        if (text or "").strip():
+            text = coverage.caveat(text, coverage.unresolved(ctx))
+        else:
+            from app.agent import analytical_routes
+            text=analytical_routes.partial(ctx) or coverage.warning(coverage.unresolved(ctx))
+            ctx.incomplete={"root_cause":text,"tried":[],"next_step":"Verify the full period and scope with an authorized summary or complete dataset."}
     if (ctx.fact_report or {}).get("rewritten") or (ctx.fact_report or {}).get("unverified"):
         suggestions = {}
     timer.mark("fact_check", _c)

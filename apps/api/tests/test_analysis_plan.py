@@ -96,10 +96,8 @@ def test_fail_closed(issue):
 
 
 def test_grain_guidance_does_not_clear_pagination():
-    args = ("regional demand", "get_top_items", {})
-    assert coverage.problem(*args, {}, today)
-    assert not coverage.problem(*args, {}, today, grouped=True)
-    assert coverage.problem(*args, {"has_more": True}, today, grouped=True)
+    assert not coverage.problem({"rows": [{"demand": 4}]})  # what a breakdown can answer is the model's call
+    assert coverage.problem({"rows": [{"demand": 4}], "has_more": True})
 
 
 def test_semantic_breakdown_handles_subset_role():
@@ -108,7 +106,7 @@ def test_semantic_breakdown_handles_subset_role():
     args = (ctx, "get_top_items", "get_top_items", {}, {"rows": [{"demand": 4}]}, "facts", "demand", "subset")
     assert not coverage.check(*args)
     ctx.routing.pop("analysis")
-    assert coverage.check(*args)
+    assert not coverage.check(*args)
 
 
 def paired():
@@ -177,11 +175,11 @@ def test_discovery_warning_requires_primary_facts():
     ctx, _ = fixture()
     ctx.query = "regional demand"
     ctx.routing["analysis"] = ap.Intent(operation="total")
-    assert coverage.check(ctx, "get_top_items", "get_top_items", {}, {"rows":[{"code":"a"}]}, "ids", "demand", "context")
+    assert coverage.check(ctx, "get_top_items", "get_top_items", {}, {"rows":[{"code":"a"}],"hasMore":True}, "ids", "demand", "context")
     assert coverage.unresolved(ctx)
     coverage.check(ctx, "get_demand", "get_demand", {}, {"demand": 8}, "primary", "demand", "overall")
     assert not coverage.unresolved(ctx)
-    coverage.check(ctx, "get_top_items", "get_top_items", {}, {"rows":[{"code":"b"}]}, "facts", "regional", "subset")
+    coverage.check(ctx, "get_top_items", "get_top_items", {}, {"rows":[{"code":"b"}],"hasMore":True}, "facts", "regional", "subset")
     assert coverage.unresolved(ctx)
 
 

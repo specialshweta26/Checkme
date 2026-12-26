@@ -57,6 +57,10 @@ def rank(ctx, pool, scores, plan):
     ][:6]
 
 
+def inside(plan, value):
+    return str(plan.start) <= value <= str(plan.end)
+
+
 def check_dates(plan, args, data):
     if (
         not plan
@@ -74,8 +78,11 @@ def check_dates(plan, args, data):
             if k not in args and not any(n in args for n in keys):
                 continue
             for value in (args.get(k), echo.get(k)):
-                if isinstance(value, str) and re.fullmatch(r"\d{4}-\d\d-\d\d", value) and value != str(expected):
-                    return "date bounds differ from the current request"
+                if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d\d-\d\d", value) or value == str(expected):
+                    continue
+                if value == echo.get(k) and args.get(k) in (None, str(expected)) and inside(plan, value):
+                    continue  # asked for the right dates; its data simply starts later or stops earlier
+                return "date bounds differ from the current request"
     return ""
 
 
@@ -190,7 +197,7 @@ def scope_notes(data):
         if shown is None and isinstance(obj.get("columns"), list):
             shown = len(obj["columns"])
         if columns and shown is not None and columns > shown:
-            notes.append(f"Only {shown} of {columns} columns returned. Restrict dimension claims to displayed columns.")
+            notes.append(f"Only {shown} of {columns} columns returned. This limits a breakdown by column only. Rows and their own totals are not affected.")
     return notes
 
 

@@ -540,3 +540,11 @@ metrics before interpreting them.
 In Quality, open Cost savings and Recent executions for the request ID, comparison
 status, suggested and successful tools, and metered cost estimates. Chat history
 before deployment has no retrospective comparison record.
+
+## Checks on connector answers
+
+Code notes only what a response states about itself: more pages, ignored filters, a sample, other dates
+(`app/agent/coverage.py`). It never decides what a word means. When a source reports an argument back under another
+value (`sale` sent, `sold` back), the model gets both as `source_labels` and judges. A gap adds one line to the reply.
+It never replaces what the model wrote, blocks a report, or hides the rows. Dates sent under a name the source ignores
+are sent again under its own names (`arg_repair.py`), including when it lists its dates in a `filters` block.

@@ -243,8 +243,6 @@ async def shortlist(ctx, query, rows, *, broad=False, readonly=False, offset=0):
     output = guides.copy()
     for i, k in enumerate(selected):
         item = dict(pool[k])
-        if coverage.intent(goal) and coverage.subset(goal,k[1]):
-            item["scope_note"]="Specialized view. Verify the overall figure with a full-scope read."
         if not broad:
             if i >= 2:
                 item.pop("parameters", None)
