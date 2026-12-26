@@ -305,3 +305,33 @@ async def test_a_first_page_that_arrives_broken_off_is_read_in_a_smaller_one(mon
     assert out["big_table"] and len(out["sample_rows"]) == 8 and [c["limit"] for c in calls] == [5000, 50]
     store = await table_store.whole(ctx, ctx.results[-1])
     assert len(store) == 6000 and not store.truncated
+
+
+async def test_a_follow_up_uses_the_table_already_read_and_other_people_never_do(monkeypatch):
+    from app.agent import coverage, table_store
+
+    monkeypatch.setattr(table_store, "_kept", table_store.collections.OrderedDict())
+    args = {"from_date": uuid.uuid4().hex}
+
+    async def turn(user):
+        ctx, calls, files = _setup(monkeypatch, total=6000, computer=False)
+        ctx.user = SimpleNamespace(id=user, timezone="UTC")
+        ctx.routing["analysis"] = SimpleNamespace(operation="group", start=None, end=None)
+        await deep.call_user_tool(ctx, "gw", "srv__get_sku_daily", dict(args), requested_metric="units")
+        assert coverage.unresolved(ctx)  # so far only a sample
+        store = await table_store.whole(ctx, ctx.results[-1])
+        assert len(store) == 6000 and not coverage.unresolved(ctx)
+        return len(calls)
+
+    monkeypatch.setattr(coverage.arg_repair, "echoes", lambda data: {})
+    first = await turn("a")
+    assert first > 2 and await turn("a") <= 1 and await turn("b") >= first - 1
+
+
+async def test_a_table_goes_to_the_computer_only_when_something_there_is_needed(monkeypatch):
+    ctx, calls, files = _setup(monkeypatch, total=6000)
+    tool = next(t for t in deep.harness_tools(ctx) if t.name == "table_to_computer")
+    out = json.loads(await tool.coroutine(connector_slug="gw", tool_name="srv__get_sku_daily", args={"from_date": uuid.uuid4().hex}))
+    assert out["big_table"] and not files
+    out = json.loads(await tool.coroutine(connector_slug="gw", tool_name="srv__get_sku_daily", args={"from_date": uuid.uuid4().hex}, needs="a chart"))
+    assert out["saved_to_computer"] and files

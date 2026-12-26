@@ -29,6 +29,9 @@ if __name__ == "__main__":
 
         safe = {name: getattr(builtins, name) for name in req["builtins"]}
         safe["print"] = emit
+        plain = (bool, bytes, dict, float, frozenset, int, list, set, str, tuple)
+        # Scripts check what a value is; only plain data types are handed out, never one that can build others.
+        safe["type"] = lambda value: next((t for t in plain if value.__class__ is t), "other")
         scope = {"__builtins__": safe, "responses": req["responses"]}
         if req.get("tables"):
             scope.update(tables=req["tables"], rows=next(iter(req["tables"].values())))

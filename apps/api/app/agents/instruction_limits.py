@@ -1,6 +1,6 @@
 """Tools an agent's own instructions rule out, taken away instead of only asked for in the prompt.
 
-Live: Baba's instructions said "always use only skill to answer dont use browser", yet asked about One8's return policy
+Live: an agent's instructions said "always use only skill to answer dont use browser", yet asked about a shop's return policy
 it ran web_search, because the prompt treats skills as guidance and a model may decide the web is better. Words in the
 prompt are a request; a missing tool is a rule.
 

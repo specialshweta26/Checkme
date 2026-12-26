@@ -32,7 +32,7 @@ def identity(ctx, conn, query):
         return None
     if ctx.connectors.get(conn.slug) is not conn or getattr(conn, "user_id", uid) != uid:
         return None
-    return "gateway-meta:v1:" + cp.digest(
+    return "gateway-meta:v2:" + cp.digest(
         [
             uid,
             getattr(ctx.agent, "id", None),
@@ -117,18 +117,8 @@ async def finish(ctx):
                 info = ctx.gateway_args.get((conn.slug, name)) or {}
                 schema = info.get("schema") or row.get("schema") or {}
                 fields = info.get("fields") or row.get("arguments") or list(schema.get("properties", {}))
-                if not fields:
-                    from app.agent import arg_repair, deep
-
-                    for rec in ctx.results:
-                        if (
-                            rec.get("analytics_read")
-                            and rec.get("connector_slug") == conn.slug
-                            and rec.get("period_revision") == cp.revision(conn)
-                            and deep._action_of(rec["tool_name"], rec["args"]) == name
-                        ):
-                            fields = list(arg_repair.inner(rec["tool_name"], rec["args"])[1])[:40]
-                            break
+                # A source that lists no parameters stays that way. The names the last call happened to use were once kept as
+                # the full list, and the next question was refused for using any other filter the tool does take.
                 item = dict(
                     connector_slug=conn.slug,
                     connector_name=row.get("connector_name", ""),

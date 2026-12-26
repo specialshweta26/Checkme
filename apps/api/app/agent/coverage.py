@@ -105,6 +105,7 @@ def check(ctx, action, tool, args, data, rid, requested_metric=None, evidence_ro
         return ""
     if isinstance(data, dict):
         if data.get("saved_to_computer_dir"):
+            settle(ctx, tool, args)
             return ""  # the preview is partial on purpose; every row is in the file
         failed = any(data.get(k) for k in ("error", "errors", "isError", "blocked"))
         if failed or data.get("success") is False or data.get("ok") is False:
@@ -129,6 +130,8 @@ def check(ctx, action, tool, args, data, rid, requested_metric=None, evidence_ro
         )
     ):
         reason = "empty response without an explicit total"
+    from app.agent import table_store
+
     plan = multiplan.trace(ctx)
     if requested_metric:
         plan["semantic_reads"] = plan.get("semantic_reads", 0) + 1
@@ -136,12 +139,23 @@ def check(ctx, action, tool, args, data, rid, requested_metric=None, evidence_ro
     item = state.setdefault(measure, {"issues": set(), "evidence": set()})
     if reason:
         item["issues"].add(reason)
+        if isinstance(data, dict) and data.get("big_table"):
+            item.setdefault("samples", {})[rid] = table_store.scope(tool, args)
     else:
         item["evidence"].add(rid)
     plan["coverage_checks"] = plan.get("coverage_checks", 0) + 1
     plan["coverage_issues"] = sorted({r for i in state.values() for r in i["issues"]})
     plan["unresolved"] = unresolved(ctx)
     return reason
+
+
+def settle(ctx, tool, args):
+    """Every row of a table first shown as a sample has now been read, so the sample is no longer a gap."""
+    from app.agent import table_store
+
+    read = table_store.scope(tool, args)
+    for item in ctx.routing.get("coverage", {}).values():
+        item["evidence"].update(rid for rid, sampled in item.get("samples", {}).items() if sampled == read)
 
 
 def unresolved(ctx):

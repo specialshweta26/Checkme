@@ -2174,7 +2174,10 @@ async def _read_all_pages(ctx: RunContext, conn, tool_name: str, args: dict, res
     if ctx.progress is not None:
         total = next((result.get(k) for k in ("totalRows", "total_rows", "total") if isinstance(result.get(k), int)), None)
         await ctx.progress.emit(f"Reading all {total} rows, page by page" if total else "Reading every page of the table", kind="tool", tool=tool_name)
-    spool, folder = _computer_spool(ctx, tool_name)
+    rows = tables._num(tables._flat(result), ("totalRows", "total_rows", "totalCount", "total_count", "total"))
+    # A data question's table of this size is added up inside Lumio; copying it to the computer only takes longer.
+    local = bool((ctx.routing.get("analysis") or ctx.routing.get("period_request")) and rows and rows <= 10000 and not _full_table(ctx))
+    spool, folder = (None, "") if local else _computer_spool(ctx, tool_name)
     merged = await tables.all_pages(result, base, call, spool)
     if spool is not None and spool.spilled and isinstance(merged, dict):
         ok = await spool.flush()
@@ -2546,8 +2549,7 @@ async def _note_ignored_args(ctx: RunContext, conn, tool_name: str, args: dict, 
             + (f"call it again with exactly these parameters: {', '.join(fields)}." if fields
                else "call get_tool_schema for it and call it again with its own parameter names.")
             + " If the tool has no working filter for this (no such parameter, or it ignores it), don't give up: read its "
-              "whole table with table_to_computer and filter by date, channel or store in a Python script on the "
-              "computer (run_code).")  # fmt: skip
+              "whole table: aggregate_result (where) or compute_table on its result_id filters every row inside Lumio.")  # fmt: skip
     body = result if isinstance(result, dict) else {"data": result}
     return {**body, "args_ignored": True, "note": note, **({"arguments_expected": fields} if fields else {})}
 
@@ -2598,7 +2600,7 @@ async def waiting_on(ctx: RunContext, conn, tool_name: str):
 
 def resolve_slug(ctx: RunContext, slug: str) -> tuple[str, str]:
     """(the connector's real slug or "", any tool path the agent glued onto it). The agent wrote a connector name
-    loosely ("Agilitas", "mcp-gateway-agilitas-digital-2__funnel-analytics") and got "not connected", which it took for
+    loosely ("Acme", "mcp-gateway-acme-2__web-analytics") and got "not connected", which it took for
     an outage and gave up on a healthy connector."""
     raw = str(slug or "").strip()
     if raw in ctx.connectors:
@@ -3736,12 +3738,14 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         except (ValueError, TypeError, ArithmeticError, LookupError):
             return dumps_full({"error": "Cannot verify complete reads. Check get_tool_schema, permissions and pagination."})
 
-    async def table_to_computer(connector_slug: str, tool_name: str, args: dict[str, Any] | None = None) -> str:
-        """Read a data tool's WHOLE table (every page) into files on the computer, for a Python script to filter and compute
-        from. Use it when a tool can't filter what the user asked (no such parameter, or it ignored the filter), or the
-        answer needs every row (a ranking, totals, a breakdown). Returns the folder, row count, columns and sample rows;
-        then write one script that loads the files, filters (dates, channel, store...) and computes, and run it with
-        run_code. Pass the narrowest arguments the tool does honour."""
+    async def table_to_computer(connector_slug: str, tool_name: str, args: dict[str, Any] | None = None, needs: str = "") -> str:
+        """Read a data tool's WHOLE table (every page) into files on the computer. Slow: only for work that needs a Python
+        package, a chart or a file made from the rows; say which in needs. Totals, rankings, filters and breakdowns over
+        every row don't need it: call_tool, then aggregate_result or compute_table on its result_id. Returns the folder,
+        row count, columns and sample rows; then write one script that loads the files and run it with run_code. Pass the
+        narrowest arguments the tool does honour."""
+        if not needs.strip():  # nothing named that Lumio's own totals and scripts can't do
+            return dumps_full(await call_user_tool(ctx, connector_slug, tool_name, args))
         token = _FULL_TABLE.set(True)
         try:
             out = await call_user_tool(ctx, connector_slug, tool_name, args)
@@ -4761,7 +4765,7 @@ def system_prompt(
         "own words; if the matches don't fit, look at the connector's other tools and its catalog or dataset listings; "
         "2) probe it with a small call (a low limit) to see its columns and whether it honours your filters (check the "
         "dates and values in the rows); 3) narrow at the source with the filters it honours; 4) when it can't filter or "
-        "the answer needs every row, first use aggregate_result with the stored result ID. Only if insufficient use table_to_computer and compute with one Python script via run_code that reads the "
+        "the answer needs every row, first use aggregate_result with the stored result ID. For rankings, shares, weeks or joins use compute_table on it. Only when the script needs a package, a chart or a file use table_to_computer and one Python script via run_code that reads the "
         "lumio_data files and prints a compact result: every breakdown asked (the period's totals and the per-product "
         "table, say) in that one run, loading every table saved this turn, never a script per month, product or "
         "breakdown. Fetch the tables a question needs together in one step. Try another "
