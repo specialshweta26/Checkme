@@ -328,7 +328,9 @@ def root_error(exc: BaseException) -> BaseException:
 
 # --- arguments a tool ignored -----------------------------------------------------------------------------------
 _DATE = re.compile(r"\b(20\d\d-\d\d-\d\d)")
-_WINDOW_KEYS = {"range", "window", "period", "date_range", "dates"}
+_WINDOW_KEYS = ("range", "window", "period", "date_range", "dates")
+# Blocks that echo every filter applied: only their start and end count as the window ("created_after" is not one).
+_FILTER_KEYS = ("filters", "filter", "applied", "applied_filters", "params", "parameters")
 
 
 def _dates_in(value: Any, depth: int = 0) -> set[str]:
@@ -350,8 +352,12 @@ def ignored_dates(args: Any, payload: Any) -> str:
     sent = _dates_in(args)
     if not sent or not isinstance(payload, dict):
         return ""
-    for key in _WINDOW_KEYS:
+    from app.agent.arg_repair import family
+
+    for key in (*_WINDOW_KEYS, *_FILTER_KEYS):
         window = payload.get(key)
+        if key in _FILTER_KEYS:
+            window = {k: v for k, v in window.items() if family(k) in ("start", "end")} if isinstance(window, dict) else None
         got = _dates_in(window) if isinstance(window, (dict, list, str)) else set()
         # A wider window than asked for: the dates weren't applied (a narrower one can be a tool clamping to its data).
         if got and (min(got) < min(sent) or max(got) > max(sent)):

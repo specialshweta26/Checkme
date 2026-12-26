@@ -134,7 +134,8 @@ def present(ctx, g, out):
     def line(values):
         return "| " + " | ".join(map(str, values)) + " |"
 
-    metric = args.get("metric") or args.get("measure")
+    said = arg_repair.echoes(data)  # the source's own word for the measure, when it gives one
+    metric = said.get("metric") or said.get("measure") or args.get("metric") or args.get("measure")
     if not isinstance(metric, str) or not re.fullmatch(r"[a-zA-Z][\w -]{0,40}", metric) or injection.scan(metric):
         metric = None
     totals = ", ".join(f"{v} {k}" for k, v in out["totals"].items())
@@ -149,13 +150,14 @@ def present(ctx, g, out):
     for group in out["groups"]:
         lines.append(line([*group["values"], *group["sums"].values()]))
     lines.extend(["", f"Totals cover the rows returned by `{source}`."])
-    if out["date_evidence"].startswith("date coverage"):
+    if out["date_evidence"].startswith("source has data for"):
+        lines.append(out["date_evidence"].split(";")[0].capitalize() + ".")
+    elif out["date_evidence"].startswith("date coverage"):
         lines.append("The source did not confirm the requested date bounds.")
     from app.agent.read_binding import local_day
 
     if plan.end >= local_day(ctx):
         lines.append("The latest day may be partial.")
-    lines.extend(scope_notes(data))
     return "\n".join(lines)
 
 

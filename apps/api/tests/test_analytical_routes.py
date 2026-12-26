@@ -85,6 +85,9 @@ def test_date_and_column_evidence():
     assert ar.check_dates(p, r["args"], {"monthGrain": True})
     assert ar.check_dates(p, {**r["args"], "to": "2026-05-04"}, r["data"])
     assert not ar.check_dates(p, r["args"], r["data"])
+    # Asked for the right dates; the source's data stops a day earlier. A wider answer is still wrong.
+    assert not ar.check_dates(p, r["args"], {**r["data"], "to": "2026-05-04"})
+    assert ar.check_dates(p, r["args"], {**r["data"], "from": "2026-04-01"})
     assert ar.scope_notes({"totalColumns": 5, "columns": ["a", "b"]})
     assert periods.calendar_window("last 5 days", date(2026, 5, 5))[:2] == (p.start, p.end)
 
@@ -230,7 +233,8 @@ async def test_partial_read_replacement(monkeypatch, flag):
     assert not fast_analysis.replacement(ctx, result, "src")
     row["coverage_issue"] = "partial"
     row["data"][flag] = True
-    assert "source_data" not in ap.recovery(ctx, result)
+    out = ap.recovery(ctx, result)  # the rows stay in view beside the warning
+    assert out["source_data"] and out["use_as_total"] is False
     assert row["data"]["rows"]
     row["args"]["region"] = "east"
     assert not fast_analysis.replacement(ctx, result, "src")
