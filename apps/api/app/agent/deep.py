@@ -1232,6 +1232,33 @@ async def _connected_marketplace_apps(ctx: RunContext) -> list[dict]:
     return out
 
 
+SEARCH_GRACE_S = 3.0
+_SEARCHING: set = set()
+
+
+async def _answered(searches: list) -> tuple[list[list[dict]], list[int]]:
+    """(rows of each search that answered, positions of those still running). Once one has found something the others get
+    a few seconds more: one slow connector held every question up by 10 to 16 s. A late one finishes on its own, and its
+    answer is there for the next search."""
+    tasks = [asyncio.ensure_future(s) for s in searches]
+    waiting = set(tasks)
+    try:
+        while waiting:
+            useful = any(t.done() and t.result() for t in tasks)
+            done, waiting = await asyncio.wait(waiting, timeout=SEARCH_GRACE_S if useful else None,
+                                               return_when=asyncio.ALL_COMPLETED if useful else asyncio.FIRST_COMPLETED)  # fmt: skip
+            if useful:
+                break
+    except BaseException:
+        for t in waiting:
+            t.cancel()
+        raise
+    for t in waiting:
+        _SEARCHING.add(t)
+        t.add_done_callback(lambda t: (_SEARCHING.discard(t), t.cancelled() or t.exception()))
+    return [t.result() for t in tasks if t not in waiting], [i for i, t in enumerate(tasks) if t in waiting]
+
+
 async def search_user_tools(ctx: RunContext, query: str, connector_slug: str | None = None, *, broad: bool=False) -> list[dict]:
     from app.agent.connector_plan import refresh
     await refresh(ctx, discover=True)
@@ -1420,7 +1447,8 @@ async def search_user_tools(ctx: RunContext, query: str, connector_slug: str | N
         if not broad and query == ctx.routing.get("discovery_capability") and _is_user_mcp(c):
             return await catalog_index.lookup(ctx,c,query,lambda: _expand_gateway_catalog(ctx,c,query))
         return await _expand_gateway_catalog(ctx,c,query)
-    for rows in await asyncio.gather(*(catalog(c) for c in expand)):
+    found, late = await _answered([catalog(c) for c in expand])
+    for rows in found:
         nested.extend(rows)
     nested.sort(key=lambda row: float(row.get("score") or 0), reverse=True)
     nested_keys = {(row["connector_slug"], row["tool_name"]) for row in nested}
@@ -1438,6 +1466,9 @@ async def search_user_tools(ctx: RunContext, query: str, connector_slug: str | N
     ]
     merged = nested + data_local + (catalog_local if not nested else [])
     out = [guide for c in conns if (guide := _gateway_guide_row(ctx, c))]
+    out += [{"connector_slug": expand[i].slug, "still_searching": True,
+             "description": "Slow to answer, so its actions are not listed here. If the request may need this connector, "
+                            "call search_tools with this connector_slug: that waits for it."} for i in late]  # fmt: skip
     for i, row in enumerate(merged):
         item = {k: v for k, v in row.items() if k not in {"score", "schema"}}
         brief = brief_schema(row.get("schema")) if i < SCHEMA_ROWS else None

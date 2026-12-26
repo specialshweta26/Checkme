@@ -61,3 +61,39 @@ async def test_other_wordings_only_when_the_first_finds_nothing_and_then_togethe
     ctx, state = _ctx(found=True)
     await deep._expand_gateway_catalog(ctx, ctx.connectors["gw-a"], "In One8, how are Seam shoes performing in sales in the last 2 weeks?")
     assert len(state["calls"]) == 1
+
+
+async def test_one_slow_connector_does_not_hold_the_others_up(monkeypatch):
+    monkeypatch.setattr(deep, "SEARCH_GRACE_S", 0.1)
+    ctx, state = _ctx()
+    quick = ctx.call_impl
+
+    async def call(slug, tool, args):
+        if slug == "gw-b":
+            await asyncio.sleep(0.6)
+        return await quick(slug, tool, args)
+
+    ctx.call_impl = call
+    started = time.monotonic()
+    rows = await deep.search_user_tools(ctx, "daily sales")
+    assert time.monotonic() - started < 0.5
+    assert [r["connector_slug"] for r in rows if r.get("still_searching")] == ["gw-b"]
+    assert "gw-a__daily_sales" in {r.get("tool_name") for r in rows}
+    later = await deep.search_user_tools(ctx, "daily sales", "gw-b")  # asked for by name: waits for the search already running
+    assert "gw-b__daily_sales" in {r.get("tool_name") for r in later}
+    assert sum(slug == "gw-b" for slug, _ in state["calls"]) == 1
+
+
+async def test_nothing_found_yet_waits_for_every_connector(monkeypatch):
+    monkeypatch.setattr(deep, "SEARCH_GRACE_S", 0.05)
+    ctx, _ = _ctx()
+    quick = ctx.call_impl
+
+    async def call(slug, tool, args):
+        if slug == "gw-a":
+            return {"candidates": []}
+        return await quick(slug, tool, args)
+
+    ctx.call_impl = call
+    rows = await deep.search_user_tools(ctx, "daily sales")
+    assert "gw-b__daily_sales" in {r.get("tool_name") for r in rows} and not any(r.get("still_searching") for r in rows)
