@@ -2124,7 +2124,8 @@ async def _table_to_computer(ctx: RunContext, slug: str, tool_name: str, rid: st
     forced = _full_table(ctx)
     if not rows or not (many_rows or too_big or forced) or not computer.computer_slug(ctx):
         return None
-    if not forced and len(rows) <= 10000:
+    # Many rows, or a data question: added up inside Lumio. A few rows of long text are for a script to read as a file.
+    if not forced and len(rows) <= 10000 and (many_rows or ctx.routing.get("period_request") or ctx.routing.get("analysis")):
         from app.agent.jsonsize import fits
         if fits(result, 4_000_000):
             return None
