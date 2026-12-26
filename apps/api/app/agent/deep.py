@@ -701,6 +701,10 @@ async def _load_gateway_surface(ctx: RunContext, conn) -> dict:
     return surface
 
 
+LIVE_SEARCHES = 2
+KNOWN_ENOUGH = 12
+
+
 async def _expand_gateway_catalog(ctx: RunContext, conn, query: str) -> list[dict]:
     if getattr(conn, "provider", None) in {"gmail", "outlook", "daytona"}:
         return []
@@ -791,6 +795,10 @@ async def _expand_gateway_catalog(ctx: RunContext, conn, query: str) -> list[dic
                 ctx.gateway_args[(conn.slug, name)] = {"fields": list(item.get("arguments") or []), "required": list(item.get("required") or []),
                                                        "read_only": bool(item.get("read_only")), "schema": item.get("schema") or {}}  # fmt: skip
         combined.extend(parsed)
+        if _is_user_mcp(conn):
+            from app.agent import known_actions
+
+            await known_actions.save(ctx, conn, parsed)
         if parsed and len(matched)<=1:
             break
     parsed = combined
@@ -1399,6 +1407,16 @@ async def search_user_tools(ctx: RunContext, query: str, connector_slug: str | N
     # Each gateway's catalog at the same time (they were searched one after another).
     async def catalog(c):
         from app.agent import catalog_index
+        if not broad and _is_user_mcp(c):
+            # After two searches of one gateway for one question, the rest is chosen from what it has listed so far
+            # (search_tools also names every known action): more wordings found the same actions, seconds each.
+            from app.agent import known_actions
+
+            asked = ctx.routing.setdefault("gateway_searches", {})
+            asked[c.slug] = asked.get(c.slug, 0) + 1
+            if asked[c.slug] > LIVE_SEARCHES and len(listed := await known_actions.candidates(ctx, c)) >= KNOWN_ENOUGH:
+                surface = await _load_gateway_surface(ctx, c)
+                return nested_tool_rows(c.slug, c.alias or c.name, listed, surface.get("execute"), capability_terms(query))
         if not broad and query == ctx.routing.get("discovery_capability") and _is_user_mcp(c):
             return await catalog_index.lookup(ctx,c,query,lambda: _expand_gateway_catalog(ctx,c,query))
         return await _expand_gateway_catalog(ctx,c,query)
@@ -1449,6 +1467,10 @@ async def gateway_action_args(ctx: RunContext, conn, tool_name: str) -> dict | N
     """{"fields", "required"} of a gateway action (a tool reached through the connector's execute tool), from this turn's
     catalog search, or from a catalog search for its name. None when the gateway doesn't describe its parameters."""
     key = (conn.slug, tool_name)
+    if key not in ctx.gateway_args and _is_user_mcp(conn):
+        from app.agent import known_actions
+
+        await known_actions.describe(ctx, conn, tool_name)
     if key not in ctx.gateway_args:
         try:
             from app.agent import catalog_index, multiplan
@@ -1988,7 +2010,7 @@ def _big_table_sample(ctx: RunContext, slug: str, tool_name: str, args: dict, re
     "Big tables"). The agent learns the columns from it and narrows the call with the tool's own filters (brand,
     channel, dates...) so far fewer rows come back. Another page of the same table, or filters the source ignored,
     gets the sample again and is pointed at the result it already has, whose rows the totals tools read whole once."""
-    from app.agent import tables
+    from app.agent import arg_repair, tables
     from app.agent.approval import canonical_args
 
     if not tables.is_paged(result) or _full_table(ctx):
@@ -1996,8 +2018,10 @@ def _big_table_sample(ctx: RunContext, slug: str, tool_name: str, args: dict, re
     total = next((result.get(k) for k in ("totalRows", "total_rows", "total", "totalCount", "total_count")
                   if isinstance(result.get(k), int) and not isinstance(result.get(k), bool)), None)  # fmt: skip
     limit = int(getattr(get_settings(), "big_table_rows", 20000) or 0)
-    if limit and (ctx.routing.get("analysis") or ctx.routing.get("period_request")):
-        limit = min(limit, 10000)  # a data question: its rows are added up inside Lumio, not copied to the computer
+    limit = min(limit, 10000)  # above this its rows are added up inside Lumio, not copied to the computer
+    asked = arg_repair.inner(tool_name, args)[1].get("limit")
+    if isinstance(asked, int) and 0 < asked <= 100:
+        limit = min(limit, 500)  # a look at a few rows: the rest is read only if the answer needs it
     if not total or not limit or total <= limit:
         return None
     from app.agent import table_store
@@ -2100,7 +2124,7 @@ async def _table_to_computer(ctx: RunContext, slug: str, tool_name: str, rid: st
     forced = _full_table(ctx)
     if not rows or not (many_rows or too_big or forced) or not computer.computer_slug(ctx):
         return None
-    if not forced and (ctx.routing.get("period_request") or ctx.routing.get("analysis")) and len(rows) <= 10000:
+    if not forced and len(rows) <= 10000:
         from app.agent.jsonsize import fits
         if fits(result, 4_000_000):
             return None
@@ -2189,8 +2213,8 @@ async def _read_all_pages(ctx: RunContext, conn, tool_name: str, args: dict, res
         total = next((result.get(k) for k in ("totalRows", "total_rows", "total") if isinstance(result.get(k), int)), None)
         await ctx.progress.emit(f"Reading all {total} rows, page by page" if total else "Reading every page of the table", kind="tool", tool=tool_name)
     rows = tables._num(tables._flat(result), ("totalRows", "total_rows", "totalCount", "total_count", "total"))
-    # A data question's table of this size is added up inside Lumio; copying it to the computer only takes longer.
-    local = bool((ctx.routing.get("analysis") or ctx.routing.get("period_request")) and rows and rows <= 10000 and not _full_table(ctx))
+    # A table of this size is added up inside Lumio; copying it to the computer only takes longer.
+    local = bool(rows and rows <= 10000 and not _full_table(ctx))
     spool, folder = (None, "") if local else _computer_spool(ctx, tool_name)
     merged = await tables.all_pages(result, base, call, spool)
     if spool is not None and spool.spilled and isinstance(merged, dict):
@@ -2297,13 +2321,19 @@ async def get_user_tool_schema(ctx: RunContext, connector_slug: str, tool_name: 
                 return {"connector_slug": connector_slug, "tool_name": tool_name, "execute_via": execute,
                         "description": ctx.gateway_args.get(("__desc__", connector_slug, tool_name), ""),
                         "parameters": cached_schema, "read_only": bool(described.get("read_only"))}
+            from app.agent import known_actions
+
             resolve = surface.get("resolve")
-            if resolve:
+            # Some gateways' resolve answers the request: asked to describe an action it ran it, for up to 26 seconds.
+            if resolve and not await known_actions.resolve_runs(ctx, conn):
                 try:
                     raw = await _catalog_search(  # once per turn, and cached: describing an action changes nothing
                         ctx, conn, resolve, resolve_call_args(surface.get("resolve_schema"), tool_name)
                     )
                     shaped = _schema_from_resolve(connector_slug, tool_name, raw) if isinstance(raw,dict) and not raw.get("error") else None
+                    if isinstance(raw, dict) and not raw.get("error") and not ((shaped or {}).get("parameters") or {}).get("properties"):
+                        await known_actions.note_resolve_runs(ctx, conn)
+                        shaped = None
                     if shaped:
                         params = shaped.get("parameters") or {}
                         if shaped["tool_name"] == tool_name and params.get("properties"):
@@ -2331,8 +2361,10 @@ async def get_user_tool_schema(ctx: RunContext, connector_slug: str, tool_name: 
                 "connector_slug": connector_slug,
                 "tool_name": tool_name,
                 "description": (
-                    f"Data tool on {conn.alias or conn.name}. Call call_tool with this tool_name; "
+                    (f"{said}\n" if (said := ctx.gateway_args.get(("__desc__", connector_slug, tool_name))) else "")
+                    + f"Data tool on {conn.alias or conn.name}. Call call_tool with this tool_name; "
                     f"it runs through {execute}."
+                    + (" The source publishes no parameter list: use the names its description gives." if said else "")
                 ),
                 "parameters": {"type": "object", "additionalProperties": True},
                 "execute_via": execute,
@@ -2996,6 +3028,11 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
             payload_limit = BROWSER_PAGE_CHARS
         else:
             payload_limit = CONNECTOR_RESULT_CHARS
+            from app.agent import tables
+
+            many = int(getattr(get_settings(), "table_file_rows", 3000) or 0)
+            if _is_user_mcp(conn) and many and len(tables.find_rows(result)) > many:
+                payload_limit = 12000  # its first rows; every row is stored for the totals tools
         issue = ""
         if cacheable and tool_name not in BROWSER_PAGE_TOOLS:
             issue = coverage.check(ctx,action,tool_name,args,result,rid,requested_metric,evidence_role)

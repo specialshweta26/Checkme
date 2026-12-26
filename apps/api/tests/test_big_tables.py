@@ -69,15 +69,20 @@ async def test_a_big_table_comes_back_as_a_sample_with_its_filters(monkeypatch):
     assert len(calls) == 1 and not files  # nothing read beyond the first page
 
 
-async def test_a_narrowed_call_reads_every_page_into_a_file_on_the_computer(monkeypatch):
+async def test_a_narrowed_call_reads_every_page_and_keeps_it_inside_lumio(monkeypatch):
     ctx, calls, files = _setup(monkeypatch, total=1200)
     out = await deep.call_user_tool(ctx, "gw", "srv__get_sku_daily", {"brand": "BrandA", "from_date": "2026-11-01"})
-    assert out["rows"] == 1200 and out["saved_to_computer"].startswith("/home/user/lumio_data/")
-    pages = [files[k] for k in sorted(files)]
-    assert sum(len(p) for p in pages) == 1200 and all(k.rsplit("/", 1)[1].startswith("part_") for k in files)
-    assert [r for p in pages for r in p] == [_row(i) for i in range(1200)]  # every row, in order
-    assert "run_code" in out["next"] and "glob" in out["next"] and len(out["sample_rows"]) == 8
-    assert len(json.dumps(out)) < 5000  # the model gets the path and a sample, not the rows
+    assert not files and ctx.results[-1]["data"]["data"] == [_row(i) for i in range(1200)]  # every row, in order
+    assert len(json.dumps(out)) < 20000  # the model gets the first rows, not all of them
+
+
+async def test_a_look_at_a_few_rows_does_not_read_the_whole_table(monkeypatch):
+    ctx, calls, files = _setup(monkeypatch, total=1200)
+    out = await deep.call_user_tool(ctx, "gw", "srv__get_sku_daily", {"from_date": uuid.uuid4().hex, "limit": 5})
+    assert out["big_table"] and out["total_rows"] == 1200 and len(calls) == 1
+    from app.agent import table_store
+
+    assert len(await table_store.whole(ctx, ctx.results[-1])) == 1200 and len(calls) <= 5  # in full pages, not 5 rows each
 
 
 async def test_asking_for_a_big_table_again_points_at_the_one_already_here(monkeypatch):

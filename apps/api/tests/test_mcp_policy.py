@@ -27,8 +27,8 @@ async def test_parallel_reads_and_circuit_isolation(connector):
         return 1
 
     with policy.reading("list_items"):
-        assert sum(await asyncio.gather(*(policy.run(connector, "list_items", {}, read) for i in range(9)))) == 9
-        assert maximum == 4
+        assert sum(await asyncio.gather(*(policy.run(connector, "list_items", {}, read) for i in range(12)))) == 12
+        assert maximum == 8
     with policy.reading("get_stock"):
         fail = AsyncMock(side_effect=ConnectionError("connection closed"))
         for _ in range(3):
@@ -104,3 +104,25 @@ def test_public_timing_excludes_private_values():
     )
     assert data == {"performance": {"elapsed": 3210, "model_calls": 2, "calls": 2, "connector": 715, "cached": 1}}
     assert policy.public_timing({}) == {}
+
+
+async def test_a_catalog_search_does_not_wait_behind_a_long_table(connector):
+    done = asyncio.Event()
+
+    async def page():
+        await done.wait()
+        return 1
+
+    async def search():
+        return "found"
+
+    async def read():
+        with policy.reading("get_rows"):
+            return await policy.run(connector, "get_rows", {}, page)
+
+    pages = [asyncio.create_task(read()) for _ in range(12)]
+    await asyncio.sleep(0.01)
+    with policy.reading("tool_search", "catalog"):
+        assert await asyncio.wait_for(policy.run(connector, "tool_search", {}, search), 1) == "found"
+    done.set()
+    assert sum(await asyncio.gather(*pages)) == 12
