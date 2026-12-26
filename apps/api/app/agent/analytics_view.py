@@ -34,16 +34,32 @@ def oriented(data):
     return "labelled rows", [dict(zip(columns, row)) for row in rows]
 
 
+def column_key(data):
+    """Identify a second labelled axis from a header array, independent of the tool or domain."""
+    if not isinstance(data, dict) or not isinstance(data.get("rows"), list):
+        return None
+    headers = [
+        key
+        for key, value in data.items()
+        if isinstance(value, list) and isinstance(key, str) and key.casefold() in {"cols", "columns", "headers"}
+    ]
+    return headers[0] if len(headers) == 1 else None
+
+
+def row_gap(data):
+    if not column_key(data):
+        return False
+    count = data.get("total")
+    return type(count) is int and count > len(data["rows"])
+
+
 def axes(data):
     """Expose each independently labelled axis, without guessing which one the user meant."""
-    if (
-        not isinstance(data, dict)
-        or not isinstance(data.get("columns"), list)
-        or not isinstance(data.get("rows"), list)
-    ):
+    header = column_key(data)
+    if not header:
         return {}
     out = {}
-    for name in ("rows", "columns"):
+    for name in ("rows", header):
         axis = data[name]
         if not axis or len(axis) > 10000 or not all(isinstance(r, dict) for r in axis):
             return {}
@@ -86,10 +102,15 @@ def describe(ctx, record):
             result_id=rid,
             axes=matrix,
             column_coverage=analytical_routes.scope_notes(data),
-            filters=arg_repair.echoes(data),
-            next="Choose the axis matching the requested grouping by field meaning. Pass its path to group_records. Use an additive measure on that axis only. Inspect the stored table for other fields or limitations. Do not add the axes together.",
+            sent_bounds={k: v for k, v in args.items() if k in (*arg_repair.START, *arg_repair.END)},
+            reported_total=data.get("total"),
+            row_gap=row_gap(data),
+            filters={k: v for k, v in arg_repair.echoes(data).items() if k in (*arg_repair.START, *arg_repair.END)},
+            measures={k: v for k, v in args.items() if k in ("metric", "measure")},
+            next="Choose the axis by field meaning. For a simple breakdown use group_records(finish=true) with its path, meaningful identifiers or labels and additive row measure. An axis with fewer displayed columns limits column breakdowns, not independent row totals. Never sum displayed cells to reconstruct missing columns. No daily breakdown is needed when dates only filter the range. Do not invent counts or assume date echoes.",
         )
-        if fits(info, 3800) and not injection.scan(info):
+        if not row_gap(data) and fits(info, 3800) and not injection.scan(info):
+            ctx.routing["matrix_view"] = True
             ctx.routing["view_ready"] = rid
             return json.dumps(info, ensure_ascii=False)
         return None

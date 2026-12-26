@@ -141,6 +141,9 @@ def incomplete(data, depth=0):
         return True
     if isinstance(data.get("offset"), int) and data["offset"] > 0:
         return True
+    from app.agent.analytics_view import row_gap
+    if row_gap(data):
+        return True
     key = tables._rows_key(data)
     meta = data.get("pagination")
     if isinstance(meta, dict) and meta.get("next"):

@@ -173,7 +173,13 @@ async def recall(ctx, query: str) -> list[dict]:
     entries = [e for e in entries if e.get("slug") in conns
                and e.get("revision") == revision(conns[e["slug"]])
                and permitted(ctx,e["slug"],e["action"])]
+    # An exact question may otherwise be evicted by lexical matches before the
+    # read planner can compare the available date and filter parameters.
     matches = rank(entries, query, set(conns))
+    if getattr(ctx.routing.get("analysis") if hasattr(ctx,"routing") else None,"operation",None)=="group":
+        for entry in entries:
+            if query in entry.get("questions",[]) and entry not in matches and len(matches)<2*SHOWN:
+                matches.append(entry)
     exact = [e for e in matches if query in e.get("questions", [])]
     return sorted(exact, key=lambda e:e.get("order",0)) + [e for e in matches if e not in exact]
 

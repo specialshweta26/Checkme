@@ -6229,7 +6229,7 @@ Discover datasets inside a connector via its dataset catalog when summary tools 
         timer.mark("discovery", _discover_start)
         ctx.turn_context += scoped_hint
         if (interactive and fast_analysis.standalone(ctx) and ctx.routing.get("read_rules")
-                and (prior_hint or plan_hint or shared or ctx.routing.get("read_discovery"))):
+                and (prior_hint or plan_hint or shared or ctx.routing.get("read_discovery") or scoped_hint)):
             ctx.routing["fast_context"]=fast_analysis.context(ctx,scoped_hint)
         timer.mark("read_planning", _catalog_start)
     from app.goals import tools as goal_tools

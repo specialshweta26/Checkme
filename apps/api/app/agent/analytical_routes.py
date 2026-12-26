@@ -171,12 +171,20 @@ def scope_notes(data):
     """Keep column coverage separate from row pagination, including in compact replies."""
     if not isinstance(data, dict):
         return []
+    from app.agent.analytics_view import column_key
+    header = column_key(data)
     notes = []
     for obj in (data, data.get("meta"), data.get("pagination")):
         if not isinstance(obj, dict):
             continue
         columns = tables._num(obj, ("totalColumns", "total_columns", "columnCount", "column_count"))
+        if columns is None and header:
+            # Match counts tied to the actual header name, never unrelated totals.
+            names = {header+"All",header+"_all",header+"Total",header+"_total","total_"+header}
+            columns = tables._num(obj, tuple(sorted(names)))
         shown = tables._num(obj, ("returnedColumns", "returned_columns", "columnsShown", "columns_shown"))
+        if header and columns is not None:
+            shown = len(data[header])
         if shown is None and isinstance(obj.get("columns"), list):
             shown = len(obj["columns"])
         if columns and shown is not None and columns > shown:

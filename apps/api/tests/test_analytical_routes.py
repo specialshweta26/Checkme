@@ -359,3 +359,40 @@ def test_exact_group_read_needs_matching_scope_and_fresh_dates():
     row["args"]["from"] = "2026-05-01"
     c.routing["epoch"] = 1
     assert av.exact_read(c) is None
+
+
+def test_distinguish_column_visibility_from_row_coverage():
+    from app.agent import analytics_view as view, fast_analysis
+
+    c, p, r = fixture()
+    p.standalone_connector_read = True
+    c.routing["fast_context"] = "scoped"
+    r["data"].update(cols=[{"region": "south", "count": 4}], colsAll=3, total=2)
+    info = json.loads(view.describe(c, r))
+    assert info["axes"]["rows"]["count"] == 2
+    assert info["column_coverage"] and not coverage.incomplete(r["data"])
+    g = ap.Group(result_id="r1", dimensions=["district"], measures=["visits"], finish=True)
+    assert "5 visits" in fast_analysis.present(c, g, ap.compute(c, g))
+    with pytest.raises(ValueError):
+        ap.compute(c, ap.Group(result_id="r1", path=["cols"], dimensions=["region"], measures=["count"]))
+    r["data"]["total"] = 6
+    assert coverage.incomplete(r["data"])
+    assert not view.describe(c, r)
+    with pytest.raises(ValueError):
+        ap.compute(c, g)
+
+
+def test_recover_from_wrong_time_grain_preserves_measure():
+    from app.agent import fast_analysis, connector_plan
+
+    c, p, r = fixture()
+    p.standalone_connector_read = True
+    c.connectors["src"].provider = "mcp"
+    r.update(coverage_issue="monthly only")
+    r["data"]["monthly_only"] = True
+    r["args"]["metric"] = "duration"
+    candidate = dict(connector_slug="src", tool_name="get_daily", args={**r["args"], "metric": "visits"})
+    c.routing.update(fast_context="scoped", recovery_reads=[(connector_plan.revision(c.connectors["src"]), candidate)])
+    assert fast_analysis.replacement(c, r, "src") is None
+    candidate["args"]["metric"] = "duration"
+    assert fast_analysis.replacement(c, r, "src") == ("get_daily", candidate["args"])

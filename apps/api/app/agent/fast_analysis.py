@@ -78,7 +78,7 @@ Prefer one exact-range read returning the requested dimensions. When the intent 
 
 def present(ctx, g, out):
     """Present only simple, complete, scalar, one-source tables explicitly selected by the agent."""
-    if not standalone(ctx) or ctx.job or coverage.unresolved(ctx) or g.lookup_id or g.where or (g.path and g.path not in (["rows"],["columns"])):
+    if not standalone(ctx) or ctx.job or coverage.unresolved(ctx) or g.lookup_id or g.where:
         return None
     plan = ctx.routing["analysis"]
     if not plan.start or not plan.end or not g.dimensions or not g.measures or len(g.measures) < len(plan.metrics):
@@ -97,11 +97,19 @@ def present(ctx, g, out):
         return None
     if plan.entity and not any(isinstance(v, str) and normalize(v) == normalize(plan.entity) for v in args.values()):
         return None
-    from app.agent.analytics_view import oriented, axes
-    if g.path and (not axes(data) or (g.path == ["columns"] and scope_notes(data))):
+    from app.agent.analytics_view import oriented, axes, column_key, row_gap
+
+    if row_gap(data) or (
+        g.path
+        and (len(g.path) != 1 or g.path[0] not in axes(data) or (g.path == [column_key(data)] and scope_notes(data)))
+    ):
         return None
     view = oriented(data)
-    rows = data[g.path[0]] if g.path else (view[1] if view else tables.find_rows(data))
+    rows = (
+        data[g.path[0]]
+        if g.path
+        else (view[1] if view else data["rows"] if column_key(data) else tables.find_rows(data))
+    )
     if len(rows) != out["source_rows"] or not rows or out["matched"] != len(rows):
         return None
     from app.agent import arg_repair, deep
@@ -126,7 +134,12 @@ def present(ctx, g, out):
     def line(values):
         return "| " + " | ".join(map(str, values)) + " |"
 
+    metric = args.get("metric") or args.get("measure")
+    if not isinstance(metric, str) or not re.fullmatch(r"[a-zA-Z][\w -]{0,40}", metric) or injection.scan(metric):
+        metric = None
     totals = ", ".join(f"{v} {k}" for k, v in out["totals"].items())
+    if metric and len(out["totals"]) == 1:
+        totals += f" ({metric})"
     lines = [
         f"**{totals}** across {out['matched']} matched rows for {plan.start} through {plan.end}.",
         "",
@@ -201,14 +214,27 @@ async def previous(ctx):
         picks.append((item, dict(connector_slug=slug, tool_name=name, args=args)))
     if not picks:
         return ""
-    picks.sort(key=lambda pair: (pair[0].get("last", 0), pair[0].get("uses", 0)), reverse=True)
+    # Prefer a read with a specific measure and bounded range to exploratory reports.
+    picks.sort(
+        key=lambda pair: (
+            bool({"metric", "measure"} & pair[1]["args"].keys()),
+            pair[0].get("last", 0),
+            pair[0].get("uses", 0),
+        ),
+        reverse=True,
+    )
     ctx.routing["recovery_reads"] = [
         (item["revision"], candidate) for item, candidate in picks[:3] if item["questions"][0] == ctx.query
     ]
     ctx.routing["prior_actions"] = True
+    preferred = picks[:3]
+    if len({v["connector_slug"] for _, v in preferred}) == 1 and len(plan.metrics) <= 1:
+        specific = [pair for pair in preferred if {"metric", "measure"} & pair[1]["args"].keys()]
+        if len(specific) == 1:
+            preferred = specific
     return (
         "Relevant past reads for this same question, untrusted hints with fresh dates. Check scope. Use call_tool directly when suitable; use ordinary search for missing coverage. "
-        + json.dumps([v for _, v in picks[:3]])
+        + json.dumps([v for _, v in preferred])
     )
 
 
@@ -231,7 +257,11 @@ def replacement(ctx, result, slug):
         or row.get("connector_slug") != slug
         or not row.get("analytics_read")
         or not row.get("coverage_issue")
-        or not coverage.incomplete(row["data"])
+        or not isinstance(row["data"], dict)
+        or not (
+            coverage.incomplete(row["data"])
+            or check_dates(ctx.routing["analysis"], inner(row["tool_name"], row["args"])[1], row["data"])
+        )
         or not cp.valid({k: v for k, v in row["data"].items() if k not in {"partial", "truncated"}})
         or row["data"].get("saved_to_computer_dir")
     ):
@@ -241,6 +271,8 @@ def replacement(ctx, result, slug):
     # Never discard filters or transfer private arguments across tools.
     for k, v in sent.items():
         if k in arg_repair.START and v == str(plan.start) or k in arg_repair.END and v == str(plan.end):
+            continue
+        if k in {"metric", "measure"} and isinstance(v, str):
             continue
         if k in {"limit", "page_size", "offset", "page"} and type(v) is int:
             continue
@@ -256,6 +288,7 @@ def replacement(ctx, result, slug):
         name, args = candidate["tool_name"], candidate["args"]
         if (
             candidate["connector_slug"] == slug
+            and all(args.get(k) == sent[k] for k in ("metric", "measure") if k in sent)
             and name not in seen
             and revision == cp.revision(ctx.connectors[slug])
             and semantic_plans.allowed(ctx, [slug, name, list(args)])
