@@ -24,16 +24,20 @@ SCOPE = (
     "does not mention it: with none named, cover everything the source has, up to the date it has now. A standing "
     "preference the user stated as a rule still holds; say so in the reply when it narrows the answer. "
 )
-ANSWER = SCOPE + (
+# Seen live: three guessed account names, then a question to the user, while the same connector listed its accounts and had
+# a tool that needed none.
+VALUES = (
+    "When a tool rejects a value or needs one you don't have, don't guess names and don't ask the user yet: read the "
+    "valid ones from the same connector's list, options or overview tool, or use another of its tools that needs no such "
+    "value. A question that names nobody in particular means all of them. Ask only for what no tool can tell you. "
+)
+ANSWER = SCOPE + VALUES + (
     "Lead with the figures and rows the sources returned, listed by what was asked. Mention a real gap (missing days, "
     "missing pages, a measure not available) once, in one short sentence after them. Never reply only that something "
     "cannot be verified while a read returned relevant rows, and don't list checks the user didn't ask about. Once a "
     "read covers the question, reply: no further reads, schema lookups or code to double-check it or to add detail "
     "nobody asked for, and never run code just to convert a date or time. "
-    "When a tool rejects a value and lists the valid ones, call it again with the one that means the same. When it "
-    "rejects a value or needs one and lists none, don't guess names and don't ask the user yet: read the valid ones from "
-    "the same connector's list, options or overview tool, or use another of its tools that needs no such value. A "
-    "question that names nobody in particular means all of them. When a read "
+    "When a tool rejects a value and lists the valid ones, call it again with the one that means the same. When a read "
     "comes back empty, try another tool that covers the same thing before saying there is nothing. Read a connected "
     "source now instead of repeating figures from an earlier chat. Asked which one is top, best or worst: rows often "
     "split one item into variants, so add them up by the item's name first (aggregate_result group_by, or "

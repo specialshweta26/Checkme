@@ -200,7 +200,9 @@ def prompt_hint(plan: TurnPlan, *, detailed: bool = False) -> str:
     if plan.kind == QUICK_WEB:
         when = f" Use recency=\"{plan.recency}\"." if plan.recency else ""
         return (
-            "\n\nFAST ANSWER: this is a quick web question. Call web_search once" + when + " Its results already include "
+            "\n\nFAST ANSWER: a guess from the wording says this needs current public facts. Judge it by meaning: when it is "
+            "about the user's own work, accounts, customers or anything a connected source may hold, read that source "
+            "with its tools and ignore the rest of this paragraph. Otherwise call web_search once" + when + " Its results already include "
             "each top page's text and a short answer, so answer straight from them. Only if that is not enough, read up "
             "to 3 more pages with ONE web_read call (parallel). Do not use browser_* or computer tools, research_crawl, "
             "write_todos or start_background_task for this, unless a page you truly need requires login or clicking. "
@@ -209,7 +211,8 @@ def prompt_hint(plan: TurnPlan, *, detailed: bool = False) -> str:
     if plan.kind == DIRECT:
         return (
             f"\n\nFAST ANSWER: answer directly and {manner}. Only use a tool if the request really needs one; "
-            "for current facts use web_search (it returns page text), not the browser."
+            "for current public facts use web_search (it returns page text), not the browser; for anything a connected "
+            "source may hold, read that source."
         )
     return ""
 
