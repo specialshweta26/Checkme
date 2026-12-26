@@ -139,7 +139,7 @@ def present(ctx, g, out):
         metric = None
     totals = ", ".join(f"{v} {k}" for k, v in out["totals"].items())
     if metric and len(out["totals"]) == 1:
-        totals += f" ({metric})"
+        totals = f"{next(iter(out['totals'].values()))} {metric}"
     lines = [
         f"**{totals}** across {out['matched']} matched rows for {plan.start} through {plan.end}.",
         "",

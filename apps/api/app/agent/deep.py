@@ -6224,8 +6224,8 @@ Discover datasets inside a connector via its dataset catalog when summary tools 
         timer.mark("read_history", _catalog_start)
         _discover_start = _time.monotonic()
         scoped_hint=prior_hint or plan_hint or shared or await multiplan.prepare(ctx)
-        if shared and prior_hint:
-            scoped_hint += "\n" + shared
+        if prior_hint and (plan_hint or shared):
+            scoped_hint += "\n" + (plan_hint or shared)
         timer.mark("discovery", _discover_start)
         ctx.turn_context += scoped_hint
         if (interactive and fast_analysis.standalone(ctx) and ctx.routing.get("read_rules")

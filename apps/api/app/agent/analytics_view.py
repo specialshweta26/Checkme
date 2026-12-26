@@ -53,6 +53,16 @@ def row_gap(data):
     return type(count) is int and count > len(data["rows"])
 
 
+def matching_count(data):
+    """An explicit count equal to the length of the primary axis, with no continuation."""
+    if not column_key(data) or not data["rows"] or coverage.incomplete(data):
+        return False
+    if data.get("sampled") or data.get("args_ignored") or data.get("is_sample"):
+        return False
+    count = data.get("total")
+    return type(count) is int and count == len(data["rows"])
+
+
 def axes(data):
     """Expose each independently labelled axis, without guessing which one the user meant."""
     header = column_key(data)
@@ -104,6 +114,9 @@ def describe(ctx, record):
             column_coverage=analytical_routes.scope_notes(data),
             sent_bounds={k: v for k, v in args.items() if k in (*arg_repair.START, *arg_repair.END)},
             reported_total=data.get("total"),
+            row_coverage="All reported rows returned. Column visibility is separate."
+            if matching_count(data)
+            else "Only returned rows established",
             row_gap=row_gap(data),
             filters={k: v for k, v in arg_repair.echoes(data).items() if k in (*arg_repair.START, *arg_repair.END)},
             measures={k: v for k, v in args.items() if k in ("metric", "measure")},
@@ -111,6 +124,7 @@ def describe(ctx, record):
         )
         if not row_gap(data) and fits(info, 3800) and not injection.scan(info):
             ctx.routing["matrix_view"] = True
+            ctx.routing["matched_axis"] = matching_count(data)
             ctx.routing["view_ready"] = rid
             return json.dumps(info, ensure_ascii=False)
         return None

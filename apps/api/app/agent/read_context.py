@@ -188,6 +188,8 @@ class ReadContext(AgentMiddleware):
                 and not ctx.derived and not ctx.routing.get("period_expanded") and not coverage.unresolved(ctx)):
             # Concentrate the next call on local grouping. Expansion restores every authorized fallback.
             wanted = {"group_records", "inspect_result", EXPAND, "ask_user", "report_incomplete"}
+            if ctx.routing.get("matched_axis"):
+                wanted.discard("inspect_result")
             if remaining() > 10000 and calls < 2 and not ctx.routing.get("matrix_view"):
                 wanted.add("aggregate_result")
             local = [t for t in request.tools if tool_scope._tool_name(t) in wanted]

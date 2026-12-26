@@ -396,3 +396,19 @@ def test_recover_from_wrong_time_grain_preserves_measure():
     assert fast_analysis.replacement(c, r, "src") is None
     candidate["args"]["metric"] = "duration"
     assert fast_analysis.replacement(c, r, "src") == ("get_daily", candidate["args"])
+
+
+def test_matrix_profile_preserves_count_without_inventing_date_echo():
+    from app.agent import analytics_view as view, profiling
+    c, p, r = fixture()
+    r["data"] = dict(rows=r["data"]["rows"], headers=[{"account": str(i)} for i in range(5)], total=2)
+    assert view.matching_count(r["data"])
+    profile = profiling.profile(r["data"])
+    assert profile["pagination"] == "all reported rows" and profile["returned"] == 2
+    ar.remember(c, r, ["district"], ["visits"], None)
+    assert c.routing["semantic"]["verified_group"]["dimensions"] == ["district"]
+    out = ap.compute(c, ap.Group(result_id="r1", dimensions=["district"], measures=["visits"]))
+    assert "unconfirmed" in out["date_evidence"]
+    r["data"]["hasMore"] = True
+    assert not view.matching_count(r["data"])
+    assert profiling.profile(r["data"])["pagination"] == "partial"

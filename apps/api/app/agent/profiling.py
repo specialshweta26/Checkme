@@ -17,7 +17,9 @@ def profile(value, previous=()):
             value.get(k) for k in ("error", "errors", "saved_to_computer_dir", "big_table")
         ):
             return None
-        rows = tables.find_rows(value)
+        from app.agent.analytics_view import column_key, matching_count
+        matrix = column_key(value)
+        rows = value["rows"] if matrix else tables.find_rows(value)
         if not rows or not all(isinstance(r, (list, dict)) for r in rows[:500]):
             return None
         sample = rows[:500]
@@ -41,8 +43,10 @@ def profile(value, previous=()):
         if isinstance(value, dict):
             partial = partial or bool(value.get("next_cursor") or value.get("nextCursor") or value.get("offset"))
 
+        if matrix and matching_count(value):
+            total = len(rows)
         result = dict(
-            scope="largest returned table",
+            scope="primary row axis" if matrix else "largest returned table",
             returned=len(rows),
             examined=n,
             partial=partial or n < len(rows),

@@ -100,7 +100,8 @@ def remember(ctx, row, dimensions, measures, where):
         return
     if not all(isinstance(x, str) and re.fullmatch(r"[A-Za-z_][\w .-]{0,79}", x) for x in [*dimensions, *measures]):
         return
-    recs = tables.find_rows(row["data"])
+    from app.agent.analytics_view import column_key, matching_count
+    recs = row["data"]["rows"] if column_key(row["data"]) else tables.find_rows(row["data"])
     if (
         not recs
         or len(recs) > 10000
@@ -116,15 +117,16 @@ def remember(ctx, row, dimensions, measures, where):
     if check_dates(plan, args, row["data"]):
         return
     echo = arg_repair.echoes(row["data"])
-    if (
-        not plan.start
-        or not plan.end
-        or not all(
-            any(echo.get(k, "")[:10] == str(day) for k in keys)
-            for keys, day in ((arg_repair.START, plan.start), (arg_repair.END, plan.end))
-        )
-    ):
+    if not plan.start or not plan.end:
         return
+    dates = ((arg_repair.START, plan.start), (arg_repair.END, plan.end))
+    confirmed = all(any(echo.get(k, "")[:10] == str(day) for k in keys) for keys,day in dates)
+    if not confirmed:
+        # The reusable hint contains column names only. Do not treat an argument as a date echo.
+        if not matching_count(row["data"]) or not all(any(args.get(k)==str(day) for k in keys) for keys,day in dates):
+            return
+        if not plan.entity or not any(isinstance(v,str) and normalize(v)==normalize(plan.entity) for v in args.values()):
+            return
     shape = dict(dimensions=dimensions, measures=measures)
     state["group_shape"] = shape
     state["verified_group"] = shape
