@@ -149,15 +149,14 @@ async def test_compare_tool(monkeypatch):
     assert result["status"] == "observed agreement"
 
 
-def test_smaller_model_preview():
+def test_an_analysis_question_sees_as_many_rows_as_any_other():
     from app.agent import multiplan
 
     ctx, _ = fixture()
-    data = {"rows": [{"id": i, "description": "item" * 30} for i in range(80)]}
-    short = multiplan.analytics(ctx, data, "facts")
-    ctx.routing.clear()
-    assert len(str(short)) < len(str(multiplan.analytics(ctx, data, "facts")))
-    assert len(data["rows"]) == 80
+    data = {"rows": [{"id": i, "units": i} for i in range(30)]}  # a 30-row answer used to be cut to 6 rows here
+    shown = multiplan.analytics(ctx, data, "facts")
+    assert not shown.get("partial") and len(shown["rows"]["rows"]) == 30
+    assert len(data["rows"]) == 30
 
 
 def test_compare_beyond_display_limit():

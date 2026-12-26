@@ -18,7 +18,9 @@ MAX_SECONDS = 150
 ANSWER = (
     "Lead with the figures and rows the sources returned, listed by what was asked. Mention a real gap (missing days, "
     "missing pages, a measure not available) once, in one short sentence after them. Never reply only that something "
-    "cannot be verified while a read returned relevant rows, and don't list checks the user didn't ask about."
+    "cannot be verified while a read returned relevant rows, and don't list checks the user didn't ask about. Once a "
+    "read covers the question, reply: no further reads, schema lookups or code to double-check it or to add detail "
+    "nobody asked for, and never run code just to convert a date or time."
 )
 READ_TOOLS = frozenset(
     {

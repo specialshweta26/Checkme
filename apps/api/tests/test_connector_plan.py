@@ -1,4 +1,5 @@
 import asyncio
+import asyncio
 from types import SimpleNamespace as Obj
 from unittest.mock import AsyncMock
 
@@ -53,6 +54,9 @@ async def test_rank_permissions_shadow_and_scope(isolate):
     short = await cp.shortlist(ctx, "list calendar events", rows)
     assert len(short) == 5 and short[0]["connector_slug"] == "gmail"
     assert "parameters" not in short[2] and short[4]["more_tools"] == 6
+    from app.agent import multiplan
+
+    await asyncio.gather(*list(multiplan._RUNNING))  # it runs beside the reply, which never waits for it
     cp.decisions.evaluate.assert_awaited_once()
     await cp.completed(ctx, "outlook", "list_events", {"events": []})
     key = isolate.set.await_args.args[0]

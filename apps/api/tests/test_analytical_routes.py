@@ -268,7 +268,10 @@ def test_shared_table_view(data):
     r["data"] = {**r["args"], **data}
     p.standalone_connector_read = True
     c.routing["fast_context"] = "test"
-    msg = ToolMessage(content=json.dumps(dict(result_id="r1", source_data=data)), tool_call_id="test", name="call_tool")
+    full = ToolMessage(content=json.dumps(dict(result_id="r1", source_data=data)), tool_call_id="test", name="call_tool")
+    assert view.compact(c, [full]) == [full]  # every row is in view: the model answers from the rows themselves
+    cut = dict(result_id="r1", source_data={**data, "left_out_items": 9})
+    msg = ToolMessage(content=json.dumps(cut), tool_call_id="test", name="call_tool")
     result = view.compact(c, [msg])[0]
     assert result.tool_call_id == "test" and json.loads(result.content)["row_count"] == 3
     g = ap.Group(result_id="r1", dimensions=["district"], measures=["visits"], finish=True)
@@ -279,6 +282,17 @@ def test_shared_table_view(data):
     assert view.compact(c, [msg]) == [msg]
     with pytest.raises(ValueError):
         ap.compute(c, g)
+
+
+def test_only_a_complete_answer_is_called_whole():
+    from app.agent import analytics_view as view
+
+    rows = {"rows": [{"a": 1}]}
+    assert view.whole(rows, rows)
+    for flag in ("big_table", "partial", "left_out_items", "error"):
+        assert not view.whole({**rows, flag: 1}, rows)
+    for flag in ("hasMore", "is_sample", "big_table"):
+        assert not view.whole(rows, {**rows, flag: True})
 
 
 def test_ambiguous_table_axes_and_budget():

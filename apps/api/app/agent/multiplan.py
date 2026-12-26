@@ -65,6 +65,26 @@ def observe(ctx, slug, name):
         plan["matched"] = sorted(set(plan["used"]) & set(plan["suggested"]))
 
 
+_RUNNING: set = set()
+
+
+def compare_later(ctx, *args, done=None, **kwargs):
+    """Compare only: nothing in the reply uses the result, so the reply never waits for it."""
+
+    async def run():
+        try:
+            pick = await compare(ctx, *args, **kwargs)
+            if done and pick:
+                await done(pick)
+        except Exception as exc:  # noqa: BLE001 - optional telemetry
+            logging.getLogger(__name__).info("comparison skipped: %s", type(exc).__name__)
+
+    task = asyncio.create_task(run())
+    _RUNNING.add(task)
+    task.add_done_callback(_RUNNING.discard)
+    return task
+
+
 async def compare(ctx, q, pool, order, scores, *, broad=False, hit=False, readonly=False):
     from app.agent.connector_plan import record, terms, provider
 
@@ -288,14 +308,14 @@ def analytics(ctx, value, rid):
         k in value for k in ("big_table", "parameters", "partial", "error", "errors", "too_large")
     ):
         return deep.fit_payload(value, deep.CONNECTOR_RESULT_CHARS)
-    budget = 4500 if getattr(ctx,"routing",{}).get("analysis") else 12000
+    budget = 12000  # a table this small is shown whole: hiding rows costs more model rounds than it saves
     original = deep.fit_payload(value, budget)
     if not fits(value, 1500000):
         return original
     table = deep.tabulate(value)
     if table == value:
         return original
-    small, dropped = deep._cap_lists(table, 6 if budget < 12000 else 40)
+    small, dropped = deep._cap_lists(table, 40)
     if not fits(small, budget):
         return original
     if isinstance(small, dict) and "result_id" not in small:

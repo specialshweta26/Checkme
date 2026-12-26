@@ -258,13 +258,19 @@ async def shortlist(ctx, query, rows, *, broad=False, readonly=False, offset=0):
         output[-1]["expand_with"] = {"broad": True, "offset": next_index if broad else 0}
     from app.agent import multiplan
     candidates = [k for k in selected if safe(pool[k])]
-    prediction = await multiplan.compare(ctx,q,pool,order,scores,broad=broad,hit=hit,readonly=readonly)
-    if readonly and prediction and selected:
-        await record(ctx, catalog_compared=1, catalog_agreed=prediction == selected[0])
+
+    async def compared(pick):
+        if readonly and selected:
+            await record(ctx, catalog_compared=1, catalog_agreed=pick == selected[0])
+        last = ctx.routing.get("last")
+        if last and last[0] == cache_key:
+            ctx.routing["last"] = (*last[:2], pick, last[3])
+
+    multiplan.compare_later(ctx,q,pool,order,scores,broad=broad,hit=hit,readonly=readonly,done=compared)
     if broad:
         ctx.routing.pop("last", None)
     if not readonly and not broad:
-        ctx.routing["last"] = (cache_key, set(candidates), prediction, selected[:1])
+        ctx.routing["last"] = (cache_key, set(candidates), None, selected[:1])
     await record(
         ctx,
         searches=1,

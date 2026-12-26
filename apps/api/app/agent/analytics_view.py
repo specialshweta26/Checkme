@@ -196,6 +196,19 @@ def describe(ctx, record):
     return json.dumps(info, ensure_ascii=False, separators=(",", ":"))
 
 
+_CUT = ("partial", "too_large", "left_out_items", "big_table", "saved_to_computer", "error", "errors")
+
+
+def whole(shown, data):
+    """Every row of the source's answer is in front of the model: Lumio cut nothing for size, and the source says no
+    more pages, sample or outline."""
+    if not isinstance(shown, (dict, list)) or coverage.incomplete(data):
+        return False
+    if isinstance(data, dict) and any(data.get(k) for k in ("sampled", "is_sample", *_CUT)):
+        return False
+    return not (isinstance(shown, dict) and any(shown.get(k) for k in _CUT))
+
+
 def compact(ctx, messages):
     start = time.monotonic()
     try:
@@ -221,6 +234,8 @@ def compact(ctx, messages):
         record = ctx.results[-1]
         if payload.get("result_id") != record.get("result_id") or not record.get("analytics_read"):
             return messages
+        if whole(payload["source_data"], record.get("data")):
+            return messages  # every row is already in view: the model reads them and answers
         view = describe(ctx, record)
         if view:
             return [*messages[:-1], last.model_copy(update={"content": view})]

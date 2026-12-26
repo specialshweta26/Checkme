@@ -76,6 +76,7 @@ async def test_indexed_read_plan(monkeypatch):
     monkeypatch.setattr(deep, "search_tools", AsyncMock(return_value=hits))
     result = await mp.prepare(ctx)
     assert "a__get_sales" in result and "b__get_inventory" in result and "delete_sales" not in result
+    await asyncio.gather(*list(mp._RUNNING))  # it runs beside the reply, which never waits for it
     mp.decisions.evaluate.assert_awaited_once()
     del ctx.connectors["gateway"]
     assert await mp.prepare(ctx) == ""
@@ -116,3 +117,26 @@ async def test_period_preflight_uses_capabilities_only(monkeypatch):
     assert await mp.prepare(ctx) == ""
     search.assert_awaited_once()
     await ctx.db.close()
+
+
+@pytest.mark.asyncio
+async def test_a_slow_comparison_never_holds_up_the_search(monkeypatch):
+    from app.agent import deep
+
+    release = asyncio.Event()
+
+    async def slow(*a, **k):
+        await release.wait()
+        return {}
+
+    redis = AsyncMock()
+    redis.get.return_value = None
+    monkeypatch.setattr(cp, "get_redis", lambda: redis)
+    monkeypatch.setattr(cp, "record", AsyncMock())
+    monkeypatch.setattr(mp.decisions, "evaluate", slow)
+    ctx = deep.RunContext(db=None, user=SimpleNamespace(id="u"), query="sales today", connectors={"gw": SimpleNamespace(provider="mcp")})
+    rows = [dict(connector_slug="gw", tool_name=n, read_only=True) for n in ("get_sales", "get_daily_sales")]
+    got = await asyncio.wait_for(cp.shortlist(ctx, "sales today", rows), 2)
+    assert {r["tool_name"] for r in got} == {"get_sales", "get_daily_sales"}
+    release.set()
+    await asyncio.gather(*list(mp._RUNNING))
