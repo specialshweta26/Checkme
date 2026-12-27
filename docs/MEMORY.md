@@ -158,8 +158,8 @@ the original messages are kept too. How it is done, and how it stays safe:
 
 ## Reset
 
-On 27 Dec 2026 the user had every user's memory deleted, to start fresh while Lumio is still being built (`_reset_memory`
-in `app/db.py`, run once per database). It can't be undone.
+On 27 Dec 2026 the user had every user's memory deleted, to start fresh while Lumio is still being built. The code that did
+it ran once and was removed (PR 428 has it). It can't be undone.
 
 - **Deleted:** facts, notes, writing style and preferences, people and how they relate, past experiences, the change log,
   and copies in Memoryx.
