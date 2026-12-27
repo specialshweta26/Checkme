@@ -1,11 +1,15 @@
 """The one-time memory reset (app/db.py): everything remembered goes, for every user, once; chats stay but are no longer
 a source of memory. Needs a real Postgres."""
 
+import os
+
 import pytest
 from sqlalchemy import func, select, text
 
 from tests.test_memoryx_sync_db import _learn, _user_with_agents
 from tests.test_standing_memory_db import _chat, factory  # noqa: F401
+
+pytestmark = pytest.mark.skipif(not URL, reason="CHECKME_TEST_DATABASE_URL not set")
 
 
 async def _reset(db):
