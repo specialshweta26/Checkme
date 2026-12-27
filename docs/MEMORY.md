@@ -156,6 +156,17 @@ the original messages are kept too. How it is done, and how it stays safe:
   phase 2. Those memories can differ from Lumio's; Memoryx's own page shows them.
 - The agent's name is sent inside `metadata`. As the `agentId` field it would file the memory under that agent.
 
+## Reset
+
+On 27 Dec 2026 the user had every user's memory deleted, to start fresh while Lumio is still being built (`_reset_memory`
+in `app/db.py`, run once per database). It can't be undone.
+
+- **Deleted:** facts, notes, writing style and preferences, people and how they relate, past experiences, the change log,
+  and copies in Memoryx.
+- **Kept:** chats, goals, commitments, tasks, skills, meetings and settings.
+- Agents don't search chats from before `users.memory_reset_at`. A chat that is still open keeps its own recent messages.
+- Mail and calendar already learned from are not read again. Writing style is learned anew from sent mail.
+
 ## Phases, one PR each
 
 1. **User-level memory in Lumio.** Points 1 to 6, the `learned` migration, corrected docs. Nothing new leaves Lumio.

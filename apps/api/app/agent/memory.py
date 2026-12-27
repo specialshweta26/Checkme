@@ -4,6 +4,7 @@ import logging
 import re
 import time
 import uuid
+from datetime import datetime, timezone
 
 import httpx
 from sqlalchemy import and_, delete, desc, func, or_, select, text
@@ -685,6 +686,10 @@ async def _search_history(db: AsyncSession, user_id, agent_id, query: str, limit
                 ChatMessage.user_id == user_id,
                 ChatSession.user_id == user_id,
                 ChatMessage.role.in_(("user", "assistant")),
+                # Chats from before a memory reset stay readable, but are no longer a source of memory.
+                ChatMessage.created_at > func.coalesce(
+                    select(User.memory_reset_at).where(User.id == user_id).scalar_subquery(), datetime(1970, 1, 1, tzinfo=timezone.utc)
+                ),
             )
             .order_by(ChatMessage.id.desc())
             .limit(24)
