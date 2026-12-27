@@ -1596,8 +1596,9 @@ class MemorySync(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     knowledge_base_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("knowledge_bases.id", ondelete="CASCADE"))
     target: Mapped[str] = mapped_column(String(620))  # "<address>|<project>" the ids belong to
-    kind: Mapped[str] = mapped_column(String(10))  # fact | episode
-    source_id: Mapped[int] = mapped_column(BigInteger)
+    kind: Mapped[str] = mapped_column(String(10))  # fact | episode | chat (one turn)
+    source_id: Mapped[int] = mapped_column(BigInteger)  # for a chat turn, the reply's message id
+    written_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)  # for a chat turn, who replied
     part: Mapped[int] = mapped_column(Integer, default=0)  # a long memory is sent in pieces
     agent_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     remote_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)

@@ -380,8 +380,9 @@ function MemoryProviders({ knowledge }: { knowledge: KB[] }) {
         <div className={`kb-provider ${p.default !== "lumio" ? "on" : ""}`}>
           <strong>Memoryx</strong>
           <span className="faint">
-            Also keeps a long-term copy of your saved memories, meeting notes and short summaries of past work in a Memoryx project, and recalls them
-            before every reply. Whole conversations are not sent.
+            Also keeps your saved memories, meeting notes, summaries of past work and finished conversations in a Memoryx project, and recalls them
+            before every reply. What you say is just for one agent is left out of the conversations. Admins of that Memoryx organisation can see them
+            under Agent activity.
           </span>
           {usable.length ? null : <span className="faint">Link a knowledge base below first.</span>}
         </div>

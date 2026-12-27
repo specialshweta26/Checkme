@@ -8,6 +8,11 @@ memory is covered, and so are the memories a user already had when they turned M
 Two levels, two identities. Memoryx returns an agent's memories to any search for their user, so its ``agentId`` can't
 keep a note to one agent. What every agent may read is stored under ``userId = <user>``, and an agent's own notes under
 ``userId = <user>:agent:<agent>``. Only a service key can name them; with a personal key those notes stay in Lumio.
+
+Finished chat turns are sent too, so Memoryx can find details no saved memory holds and its Agent activity shows each
+conversation. Left out: a turn that told or repeated something kept for one agent, one that forgot something, one with a
+password or key in it, and one still waiting for approval (agent/memory_extract.py decides). Each message carries an id
+of ours, so deleting the chat or forgetting what it said removes it, with the memories Memoryx drew from it.
 """
 
 from __future__ import annotations
@@ -20,7 +25,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import and_, case, delete, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 
-from app.models import KnowledgeBase, MemoryEpisode, MemoryErasure, MemoryPassage, MemoryProvider, MemorySync, User, WorkspaceAgent
+from app.models import ChatMessage, KnowledgeBase, MemoryEpisode, MemoryErasure, MemoryPassage, MemoryProvider, MemorySync, User, WorkspaceAgent
 from app.org_knowledge import agent_memory, service
 
 log = logging.getLogger(__name__)
@@ -35,7 +40,9 @@ LONG_WAIT_S = 3600  # a wait longer than this ends early when the link is edited
 PART_CHARS = 950  # Memoryx cuts a memory at 1,000 characters
 ERASE_DELAY_S = 60  # lets a save that is already on its way land before the erase
 ERASE_KEEP_DAYS = 30
-FACT, EPISODE = "fact", "episode"
+FACT, EPISODE, CHAT = "fact", "episode", "chat"
+MESSAGE_CHARS = 4000  # what Memoryx keeps of one message
+SETTLE_S = 120  # Memoryx reads a chat in the background; removing it sooner could miss what it is still drawing from it
 SAVE, DELETE = "save", "delete"
 PENDING, DONE, SKIPPED = "pending", "done", "skipped"
 _SHARED = ("user", "user_shared")
@@ -156,6 +163,132 @@ def _body(kind: str, row) -> str:
     return episode_text(row) if kind == EPISODE else (row.text or "")
 
 
+async def _agent_name(db, agent_id) -> str:
+    agent = await db.get(WorkspaceAgent, agent_id) if agent_id is not None else None
+    return " ".join((agent.name or "").split())[:60] if agent is not None else ""
+
+
+def _label(name: str) -> dict:
+    """The agent's name for Memoryx's activity log. Inside ``metadata`` it only labels the call; as a field of its own it
+    would file the memory under that agent and hide the others' from a search."""
+    return {"agentId": name} if name else {}
+
+
+# --- Conversations --------------------------------------------------------------------------------------------------
+
+
+def message_ids(reply_id: int) -> list[str]:
+    """Our ids for a turn's two messages in Memoryx, known from the reply's id even after the chat is deleted."""
+    return [f"lumio-{reply_id}-said", f"lumio-{reply_id}-reply"]
+
+
+async def _turn(db, reply) -> tuple[str, str]:
+    said = await db.scalar(
+        select(ChatMessage.content)
+        .where(ChatMessage.user_id == reply.user_id, ChatMessage.session_id == reply.session_id, ChatMessage.role == "user",
+               ChatMessage.request_id == reply.request_id, ChatMessage.id < reply.id)
+        .order_by(ChatMessage.id.desc()).limit(1)
+    )  # fmt: skip
+    return said or "", reply.content or ""
+
+
+async def queue_chat(db, user, agent, request_id: str) -> bool:
+    """Queue one finished turn, already known to be fit to share. Not committed here."""
+    choices = await Choices.load(db, user)
+    kb = choices.kbs.get(choices.kb_for(agent.id))
+    if kb is None or not request_id:
+        return False
+    replies = (
+        await db.execute(select(ChatMessage).where(ChatMessage.user_id == user.id, ChatMessage.request_id == request_id,
+                                                   ChatMessage.role == "assistant").order_by(ChatMessage.id.desc()))
+    ).scalars().all()  # fmt: skip
+    # In a group chat several agents answer one message: each one's own reply is its turn.
+    reply = next((r for r in replies if not (r.meta or {}).get("in_progress")
+                  and str((r.meta or {}).get("agent_id") or agent.id) == str(agent.id)), None)  # fmt: skip
+    if reply is None:
+        return False
+    await db.execute(
+        insert(MemorySync)
+        .values(user_id=user.id, knowledge_base_id=kb.id, target=target_of(kb), kind=CHAT, source_id=reply.id, part=0, op=SAVE,
+                status=PENDING, written_by=agent.id)
+        .on_conflict_do_nothing(constraint="uq_memory_sync_source")
+    )  # fmt: skip
+    return True
+
+
+async def forget_chats(db, user, needle: str) -> int:
+    """Take sent turns that say this out of Memoryx. The chat itself stays in Lumio. Not committed here."""
+    from app.memory_engine import standing
+
+    low = " ".join((needle or "").lower().split())
+    words = standing._telling(low)
+    if len(low) < 3:
+        return 0
+    rows = (
+        await db.execute(select(MemorySync, ChatMessage).join(ChatMessage, ChatMessage.id == MemorySync.source_id)
+                         .where(MemorySync.user_id == user.id, MemorySync.kind == CHAT, MemorySync.op == SAVE))
+    ).all()  # fmt: skip
+    gone = 0
+    for row, reply in rows:
+        told = " ".join(" ".join(await _turn(db, reply)).lower().split())
+        if low in told or (words and standing.gives_away(told, [words])):
+            _drop_chat(row)
+            gone += 1
+    return gone
+
+
+def _drop_chat(row) -> None:
+    row.op, row.next_at, row.error = DELETE, max(row.next_at, (row.updated_at or _now()) + timedelta(seconds=SETTLE_S)), ""
+    if row.status != PENDING:
+        row.status, row.attempts = PENDING, 0
+
+
+async def _send_chat(db, row, kb, user, *, transport=None) -> None:
+    from app.memory_engine import standing
+
+    row_id, writer = row.id, row.written_by
+    reply = await db.get(ChatMessage, row.source_id)
+    choices = await Choices.load(db, user)
+    said, answer = await _turn(db, reply) if reply is not None else ("", "")
+    notes = (await standing.private_notes(db, user, [writer])).get(writer) if writer is not None else None
+    # Looked at again: the note this turn gives away may have been made private after it was queued.
+    private = standing.gives_away(f"{said} {answer}", notes)
+    if not said.strip() or not answer.strip() or private or choices.kb_for(writer) != kb.id:
+        if row.attempts <= 1:
+            await db.delete(row)
+        else:
+            _drop_chat(row)
+        await db.commit()
+        return
+    said_id, reply_id = message_ids(reply.id)
+    name = await _agent_name(db, writer)
+    body = {
+        "messages": [{"role": "user", "content": said[:MESSAGE_CHARS], "id": said_id},
+                     {"role": "assistant", "content": answer[:MESSAGE_CHARS], "id": reply_id}],
+        # Memoryx keeps messages as written only when it also extracts from them. "assistant" keeps the reply too.
+        "infer": True, "assistant": True, "async": True,
+        "sessionId": str(reply.session_id), "conversationId": str(reply.session_id),
+        "timestamp": reply.created_at.isoformat(), "metadata": {"source": "lumio", "type": CHAT, **_label(name)},
+    }  # fmt: skip
+    await db.commit()
+    who = await _named(kb, user, None, transport=transport)
+    await service.call(kb, "POST", f"/projects/{kb.project_id}/memories", {**who, **body}, transport=transport)
+    await db.execute(
+        update(MemorySync).where(MemorySync.id == row_id).values(
+            error="", attempts=0, status=case((MemorySync.op == SAVE, DONE), else_=PENDING), next_at=_now() + timedelta(seconds=SETTLE_S))
+    )  # fmt: skip
+    await db.commit()
+
+
+async def _forget_chat(db, row, kb, user, *, transport=None) -> None:
+    row_id, ids = row.id, message_ids(row.source_id)
+    await db.commit()
+    who = await _named(kb, user, None, transport=transport)
+    await service.call(kb, "POST", f"/projects/{kb.project_id}/memories/forget-messages", {**who, "ids": ids}, transport=transport)
+    await db.execute(delete(MemorySync).where(MemorySync.id == row_id))
+    await db.commit()
+
+
 # --- What needs to change -------------------------------------------------------------------------------------------
 
 
@@ -192,6 +325,14 @@ async def plan(db, user) -> int:
                     .execution_options(synchronize_session=False)
                 )
             ).rowcount or 0  # fmt: skip
+        # A chat deleted in Lumio.
+        for row in (
+            await db.execute(select(MemorySync).where(MemorySync.user_id == user.id, MemorySync.kind == CHAT, MemorySync.op == SAVE,
+                                                      ~exists().where(ChatMessage.id == MemorySync.source_id)))
+        ).scalars().all():  # fmt: skip
+            _drop_chat(row)
+            queued += 1
+        await db.flush()
     choices = await Choices.load(db, user)
     for kb_id in choices.in_use():
         kb, writers = choices.kbs[kb_id], choices.writers(kb_id)
@@ -242,7 +383,7 @@ async def claim(factory, limit: int = BATCH) -> list[tuple]:
     says nearly the same as one it has into the old one, which would keep the wording that was just corrected."""
     other = MemorySync.__table__.alias("other")
     waiting = exists().where(other.c.user_id == MemorySync.user_id, other.c.knowledge_base_id == MemorySync.knowledge_base_id,
-                             other.c.op == DELETE, other.c.status == PENDING, other.c.attempts < 3,
+                             other.c.op == DELETE, other.c.status == PENDING, other.c.attempts < 3, other.c.kind != CHAT,
                              other.c.next_at <= _now() + timedelta(seconds=LEASE_S))  # fmt: skip
     async with factory() as db:
         rows = (
@@ -308,7 +449,7 @@ async def _save_one(db, row, kb, user, *, transport=None) -> None:
         await db.commit()
         return
     row_id, level, body, created = row.id, _level(row.kind, source), pieces[row.part], source.created_at
-    meta = {"source": "lumio", "type": row.kind}
+    meta = {"source": "lumio", "type": row.kind, **_label(await _agent_name(db, _writer(row.kind, source)))}
     await db.commit()  # nothing stays open in Postgres while Memoryx answers
     who = await _named(kb, user, level, transport=transport)
     sent = {**who, "content": body, "infer": False, "metadata": meta}
@@ -367,7 +508,11 @@ async def _run_one(factory, row_id: int, *, transport=None) -> bool:
                 raise service.KnowledgeError("the link changed")  # the next plan clears it
             if not kb.enabled or not kb.key_enc:
                 raise Held("This knowledge base is turned off.")
-            await (_delete_one if row.op == DELETE else _save_one)(db, row, kb, user, transport=transport)
+            if row.kind == CHAT:
+                run = _forget_chat if row.op == DELETE else _send_chat
+            else:
+                run = _delete_one if row.op == DELETE else _save_one
+            await run(db, row, kb, user, transport=transport)
             return True
         except Exception as exc:  # noqa: BLE001 - Lumio's own copy is what replies use; this one is tried again
             await db.rollback()
@@ -502,13 +647,14 @@ async def recall(db, user, agent_id, query: str, local: str = "", *, transport=N
     has_own = await db.scalar(select(exists().where(
         MemorySync.user_id == user.id, MemorySync.knowledge_base_id == kb.id, MemorySync.agent_id == agent_id,
         MemorySync.remote_id.is_not(None)))) if agent_id is not None else False  # fmt: skip
+    label = _label(await _agent_name(db, agent_id))
 
     async def ask(level) -> dict:
         async def run():
             who = await identity(kb, user, level, transport=transport)
             if who is None:
                 return {}
-            body = {**who, "query": q, "maxTokens": agent_memory.RECALL_TOKENS if level is None else 300}
+            body = {**who, "query": q, "maxTokens": agent_memory.RECALL_TOKENS if level is None else 300, "metadata": label}
             if level is not None:
                 body["include"] = ["memories"]
             return await service.call(kb, "POST", f"/projects/{kb.project_id}/context", body, transport=transport)
@@ -529,6 +675,10 @@ async def recall(db, user, agent_id, query: str, local: str = "", *, transport=N
     said = _plain(local)
     drop = {body for body in found.values() if body and body in said}
     drop |= {found[i] for i in await _gone(db, user, kb, list(found)) if found[i]}
+    if any(result.get("messages") for result in results):
+        for text in await _dropped_messages(db, user, kb):
+            drop.add(_plain(text)[:300])
+        drop.discard("")
     lines = []
     for result in results:
         for line in str(result.get("context") or "").strip()[:6000].splitlines():
@@ -536,6 +686,16 @@ async def recall(db, user, agent_id, query: str, local: str = "", *, transport=N
             if line.strip() and line not in lines and not any(body in plain for body in drop):
                 lines.append(line)
     return agent_memory.merge(local, "\n".join(lines), kb.name)
+
+
+async def _dropped_messages(db, user, kb) -> list[str]:
+    """What was said in chats that are being taken out of Memoryx, until it confirms."""
+    replies = (
+        await db.execute(select(ChatMessage).join(MemorySync, MemorySync.source_id == ChatMessage.id)
+                         .where(MemorySync.user_id == user.id, MemorySync.knowledge_base_id == kb.id, MemorySync.kind == CHAT,
+                                MemorySync.op == DELETE).limit(50))
+    ).scalars().all()  # fmt: skip
+    return [text for reply in replies for text in await _turn(db, reply)]
 
 
 async def _gone(db, user, kb, remote_ids: list[int]) -> set[int]:
@@ -564,7 +724,8 @@ async def status(db, user) -> dict:
         await db.execute(select(MemorySync.error, func.count()).where(MemorySync.user_id == user.id, MemorySync.status == PENDING, MemorySync.error != "")
                          .group_by(MemorySync.error).order_by(func.count().desc()).limit(5))
     ).all()  # fmt: skip
-    return {"on": bool(choices.in_use()), "saved": counts.get(DONE, 0), "waiting": counts.get(PENDING, 0),
+    chats = await db.scalar(select(func.count()).where(MemorySync.user_id == user.id, MemorySync.kind == CHAT, MemorySync.status == DONE))
+    return {"on": bool(choices.in_use()), "saved": counts.get(DONE, 0) - chats, "conversation_turns": chats, "waiting": counts.get(PENDING, 0),
             "problems": [{"why": error, "count": count} for error, count in why]}  # fmt: skip
 
 
