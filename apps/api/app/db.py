@@ -123,6 +123,7 @@ async def _migrate() -> None:
         columns, indexes = await _existing_schema(raw)
         conn = _GuardedConn(raw, columns, indexes)
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMPTZ"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS memory_reset_at TIMESTAMPTZ"))
         await conn.execute(text("ALTER TABLE model_choices ADD COLUMN IF NOT EXISTS tier VARCHAR(20) DEFAULT ''"))
         # Reasoning per choice, also for Lumio's own model (a choice without a key) (docs/LLD.md "Reasoning").
         await conn.execute(text("ALTER TABLE model_choices ADD COLUMN IF NOT EXISTS reasoning VARCHAR(20) DEFAULT ''"))
@@ -502,6 +503,27 @@ async def _migrate_user_memory(conn) -> None:
     ))
     await _notes_to_facts(conn)
     await conn.execute(text("ALTER TABLE memory_sync ADD COLUMN IF NOT EXISTS written_by UUID"))
+    if await _once(conn, "memory_reset_2026_12_27"):
+        await _reset_memory(conn)
+
+
+async def _reset_memory(conn) -> None:
+    """Wipe what every user's agents remember (docs/MEMORY.md "Reset"). Chats, goals, tasks, skills and meetings stay.
+
+    memory_seen and memory_learner_state stay too: they hold no memories, and without them the mail and calendar
+    learners would read the old messages again and bring the people straight back."""
+    # Copies in Memoryx: what may have arrived is deleted by the worker. The rest never left Lumio, because the key was
+    # not accepted, so there is nothing to delete there.
+    await conn.execute(text(
+        "DELETE FROM memory_sync WHERE remote_id IS NULL AND status <> 'done' "
+        "AND (attempts = 0 OR status = 'skipped' OR error ILIKE '%Memoryx%key%')"
+    ))
+    await conn.execute(text("UPDATE memory_sync SET op = 'delete', status = 'pending', attempts = 0, error = '', next_at = now()"))
+    for table in ("memory_extract_jobs", "memory_changes", "memory_relations", "memory_entity_aliases", "memory_passages",
+                  "memory_entities", "memory_episodes", "memory_blocks"):  # fmt: skip
+        gone = await conn.execute(text(f"DELETE FROM {table}"))
+        log.warning("memory reset: %s rows deleted from %s", gone.rowcount, table)
+    await conn.execute(text("UPDATE users SET memory_reset_at = now()"))
 
 
 async def _notes_to_facts(conn) -> int:

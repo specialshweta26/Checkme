@@ -58,6 +58,8 @@ class User(Base):
     # chats run on the computer while its desktop app is online.
     computer_prefs: Mapped[dict] = mapped_column(JSONB, default=dict)
     assistant_prefs: Mapped[dict] = mapped_column(JSONB, default=dict)
+    # Memory was wiped at this moment: agents no longer look things up in chats from before it.
+    memory_reset_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class BrowserProfile(Base):
