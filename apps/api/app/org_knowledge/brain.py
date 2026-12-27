@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 from app.models import KnowledgeBase, User
 from app.org_knowledge import service
-from app.org_knowledge.service import KnowledgeError, _text
+from app.org_knowledge.service import PERSONAL, PERSONAL_TEAM_KEY, KnowledgeError, _text
 
 MAX_MEMORIES = 100
 SEED_TOPICS = 5
@@ -68,12 +68,24 @@ def seed_topics(memories: list[dict], fallback: str) -> list[str]:
     return topics
 
 
+async def _who(row: KnowledgeBase, user: User, transport=None) -> str:
+    """The query naming this user to Memoryx ("" on their own account); refuses a key that would reach someone else's."""
+    who = await service.acts_as(row, user, transport=transport)
+    if who is None:
+        raise KnowledgeError("Couldn't confirm this key keeps your memories apart. Link it with a Memoryx service key.")
+    return f"userId={quote(who['userId'])}&" if who else ""
+
+
 async def brain(row: KnowledgeBase, user: User, query: str = "", *, transport=None) -> dict:
     p = f"/projects/{row.project_id}"
     out: dict[str, Any] = {"source": row.name, "query": _text(query, 300), "topics": [], "memories": [], "facts": [],
                            "wiki": [], "errors": []}  # fmt: skip
+    if row.team_id is not None and await service.key_kind(row, transport=transport) == PERSONAL:
+        out["errors"].append(PERSONAL_TEAM_KEY)
+        return out
     try:
-        data = await service.call(row, "GET", f"{p}/memories?userId={quote(str(user.id))}&limit={MAX_MEMORIES}", transport=transport)
+        who = await _who(row, user, transport)
+        data = await service.call(row, "GET", f"{p}/memories?{who}limit={MAX_MEMORIES}", transport=transport)
         out["memories"] = _memories(data)
     except KnowledgeError as exc:
         out["errors"].append(f"memories: {exc}")
@@ -108,4 +120,5 @@ async def delete_memory(row: KnowledgeBase, user: User, memory_id: str, *, trans
     mid = str(memory_id or "").strip()
     if not mid.isdigit():
         raise KnowledgeError("No such memory.")
-    await service.call(row, "DELETE", f"/projects/{row.project_id}/memories/{mid}?userId={quote(str(user.id))}", transport=transport)
+    who = (await _who(row, user, transport)).rstrip("&")
+    await service.call(row, "DELETE", f"/projects/{row.project_id}/memories/{mid}{f'?{who}' if who else ''}", transport=transport)

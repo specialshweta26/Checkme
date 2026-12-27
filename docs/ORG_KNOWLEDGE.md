@@ -28,6 +28,14 @@ box shows exactly what agents would get.
 | Team member / viewer | — | their agents search it |
 | Anyone else | nothing (404) | nothing (404) |
 
+**Team links need a service key.** A personal Memoryx key always acts as the person who made it, whatever user is named,
+so every member would read, change and erase that person's memories. Lumio asks Memoryx what kind of key it is
+(`GET /api/v1/auth/me`): it refuses a personal key on a team link, and one linked before this check stops working until
+it is replaced. On an *Only me* link a personal key is fine: it is your own Memoryx account.
+
+**One Memoryx organisation per company.** Organisation memory in Memoryx is read by the users of every key of that
+Memoryx organisation. Never link two companies' teams with keys from the same one.
+
 The key is encrypted (`app.security.encrypt`) and never sent back to the page. Unlinking deletes nothing in Memoryx.
 
 ## How agents use it
@@ -72,11 +80,12 @@ Lumio's own memory is **always** kept as well, so nothing depends on Memoryx bei
 | After each finished turn | the user's message and the reply (`messages`, `infer`, `async`), so Memoryx extracts facts, preferences and commitments. Sent before Lumio's own extraction and only once per turn, so a failed or retried extraction never keeps it from Memoryx. | `agent/memory_extract.py` `process_job` |
 | "Remember …" (chat or *What I know*) | the text, stored as said (`infer: false`) | `learn_for_agent` (the chat's `remember_for_me`), `remember_fact`, `POST /api/memory/facts` |
 | "Forget …" (chat or *What I know*) | memories containing that text are found and deleted, even when Lumio had no copy | `forget_memory`, `DELETE /api/memory/facts/{id}` |
-| Account deleted | `DELETE …/memories?userId=` in every Memoryx project used as a provider | `account/routes.py` |
+| Account deleted | `DELETE …/memories?userId=` in every Memoryx project used as a provider, only through a service key | `account/routes.py` |
 
 - Memories are the user's: `userId` is the Lumio user id, and agents that use the same knowledge base share them, as
   in Lumio. A team's knowledge base keeps members apart only with a Memoryx **service key** (a personal key stores
   everything as its owner), so link team knowledge bases with a service key that has *Write memory*.
+- If Memoryx can't say what kind of key it is, that user's memory there is left alone and the reply uses Lumio's.
 - Writes run in the background and never delay or fail a reply. A knowledge base that is turned off, unlinked or no
   longer readable falls back to Lumio only.
 

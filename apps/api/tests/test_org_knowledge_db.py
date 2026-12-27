@@ -49,6 +49,12 @@ async def env(monkeypatch):
     async def fake_search(db, row, query, *, limit=5, transport=None):
         return {"source": row.name, "passages": [{"title": "Leave", "path": "hr/leave.pdf", "snippet": query}], "wiki": [], "facts": [], "errors": []}
 
+    kinds = {"kind": "service"}
+
+    async def fake_kind(row, *, transport=None):
+        return kinds["kind"]
+
+    monkeypatch.setattr(service, "key_kind", fake_kind)
     monkeypatch.setattr(service, "test", fake_test)
     monkeypatch.setattr(service, "search", fake_search)
 
@@ -64,7 +70,7 @@ async def env(monkeypatch):
         app.dependency_overrides[get_db] = db
         app.dependency_overrides[current_user] = (lambda p: (lambda: p))(person)
         clients[name] = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
-    yield {"c": clients, "people": people, "team": team, "factory": factory}
+    yield {"c": clients, "people": people, "team": team, "factory": factory, "kinds": kinds}
     for c in clients.values():
         await c.aclose()
     async with factory() as ses:
@@ -105,6 +111,18 @@ async def test_personal_and_team_knowledge_bases(env):
 
     renamed = await ana.patch(f"/api/knowledge-bases/{kb}", json={"name": "Ops handbook", "enabled": False})
     assert renamed.json()["name"] == "Ops handbook" and renamed.json()["enabled"] is False
+
+
+async def test_a_team_link_refuses_a_personal_key_and_keeps_the_old_one(env):
+    ana, team_id = env["c"]["ana"], str(env["team"].id)
+    good = (await ana.post("/api/knowledge-bases", json={**BODY, "team_id": team_id})).json()
+    env["kinds"]["kind"] = "personal"
+    refused = await ana.post("/api/knowledge-bases", json={**BODY, "name": "Mine", "team_id": team_id})
+    assert refused.status_code == 400 and "service key" in refused.text
+    assert (await ana.patch(f"/api/knowledge-bases/{good['id']}", json={"api_key": "lwk_other", "name": "Changed"})).status_code == 400
+    listed = (await ana.get("/api/knowledge-bases")).json()["knowledge_bases"]
+    assert [k["name"] for k in listed] == ["Company handbook"]  # nothing was saved
+    assert (await ana.post("/api/knowledge-bases", json={**BODY, "name": "Only me"})).status_code == 200
 
 
 async def test_agents_get_only_enabled_bases_they_may_read(env):
