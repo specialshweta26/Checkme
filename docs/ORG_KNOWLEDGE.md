@@ -74,6 +74,8 @@ Lumio's own memory is **always** kept as well, so nothing depends on Memoryx bei
 | "Forget …" (chat or *What I know*) | memories containing that text are found and deleted, even when Lumio had no copy | `forget_memory`, `DELETE /api/memory/facts/{id}` |
 | Account deleted | `DELETE …/memories?userId=` in every Memoryx project used as a provider | `account/routes.py` |
 
+- Not sent: what the user keeps for one agent only ("just for you"), and the turn they said it in. Memoryx has no agent
+  level in Lumio yet (docs/MEMORY.md).
 - Memories are the user's: `userId` is the Lumio user id, and agents that use the same knowledge base share them, as
   in Lumio. A team's knowledge base keeps members apart only with a Memoryx **service key** (a personal key stores
   everything as its owner), so link team knowledge bases with a service key that has *Write memory*.

@@ -161,13 +161,22 @@ def serialize(m, full: bool = True) -> dict:
 
 
 async def _recall(db, user_id, query: str) -> str:
+    """The user's saved facts (earlier meetings' notes are among them), then past conversations and documents. Never a
+    note kept for one agent."""
+    parts = []
+    try:
+        from app.memory_engine.standing import user_facts
+
+        parts.append("\n".join(await user_facts(db, user_id, query))[:3500])
+    except Exception as exc:  # noqa: BLE001
+        log.info("meeting facts skipped: %s", type(exc).__name__)
     try:
         from app.memory_engine.recall import recall_block
 
-        return (await recall_block(db, user_id, None, query))[:3000]
+        parts.append((await recall_block(db, user_id, None, query))[:3000])
     except Exception as exc:  # noqa: BLE001
         log.info("meeting recall skipped: %s", type(exc).__name__)
-        return ""
+    return "\n\n".join(p for p in parts if p)
 
 
 async def _complete(system: str, user: str, *, max_tokens: int, json_mode: bool = False) -> str:

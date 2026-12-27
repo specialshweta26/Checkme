@@ -257,7 +257,7 @@ If a tool 401s, the connector is marked `auth_expired` and the user reconnects f
 | `inbox_items` | Triage cards (`to_header`, `cc_header`, `recipient_role`) |
 | `workspace_agents` | Named agents. Chief is `kind=default`. Each has its own Letta id when Letta is on |
 | `scheduled_tasks`, `automations` | Later work, owned by the agent that created them |
-| `memory_blocks`, `memory_passages` | Per-agent voice + episodic fallback if Letta is off |
+| `memory_blocks`, `memory_passages` | The user's memory, shared by their agents, plus notes for one agent only (LLD §11) |
 | `commitments`, `admin_items` | Staff extractions |
 | Redis | Session + rate limit |
 | Object storage | Attachment bytes |

@@ -199,7 +199,7 @@ async def test_load_memory_injects_history_on_past_questions(monkeypatch):
     async def fake_hist(*_args, **_kwargs):
         return ["2026-09-01: we chose Postgres for Checkme"]
 
-    monkeypatch.setattr(memory, "_search_agent_history", fake_hist)
+    monkeypatch.setattr(memory, "_search_history", fake_hist)
     text = await memory.load_memory(db, user, "what did we decide last month", home)
     assert "Postgres" in text and "From earlier chats" in text
 

@@ -1,0 +1,151 @@
+# Lumio memory: one memory per user, with MemoryX for the long term
+
+Status: approved 27 Dec 2026 with the recommended choice for both decisions. **Phase 1 is built** (docs/LLD.md section 11);
+phases 2 and 3 are not. "Where Lumio is today" describes the state before phase 1, whose points 1 to 6 it fixes, except
+that notes on how to answer (`voice`, `prefs`) reach the What I know page in phase 3.
+
+## The two names
+
+- **Muse** is taken to be Meta's personal AI agent (muse.ai). It has one editable memory about the user.
+- **MemoryX** is the separate Memoryx service Lumio already links to (docs/ORG_KNOWLEDGE.md), read at version 0.6.13.
+
+## What Muse does that we want
+
+| Muse | Source | In Lumio |
+| --- | --- | --- |
+| One memory of the user, used in every conversation | Press, citing Meta's help pages | One user memory that every agent reads |
+| A readable memory document the user can open and edit | Press, citing Meta's help pages | "About you" on the What I know page |
+| Its own identity kept apart from what it knows about the user | Press, citing Meta's help pages | Agent-only notes, kept apart |
+| Pages about the people in the user's life, backed by evidence | Press only | Exists as people cards; show the source chat |
+| "Forget…" by asking | Meta newsroom | Exists; must also reach every MemoryX copy |
+| Download and reset | Press, citing Meta's help pages | Download exists for the whole account; add both for memory |
+
+Meta's own help page did not load, so its wording was not checked directly.
+
+## Where Lumio is today
+
+Most facts are already shared by all of a user's agents and kept apart between users. These parts still are not right:
+
+1. **"Remember that…" is missing from What I know.** `remember_for_me` writes to the `learned` note
+   (`agent/memory.py` `learn_for_agent`). The page lists only `memory_passages`. The user sees that note only inside
+   an agent's settings, under "What this agent remembers".
+2. **The agent page says the opposite of what happens.** `AgentsNav.tsx`: "This memory belongs to {agent}; teammates
+   keep separate memories." `docs/LLD.md` section 11 also says "Memory is per workspace agent, not per user."
+3. **An agent's own note can replace a user fact.** `_same_claim` looks for the same kind of fact without comparing
+   scope, so an agent-only "prefers…" can retire the user-level one for every agent. Reproduced by a test on the old code.
+4. **Looking back at earlier chats covers one agent only** (`_search_agent_history`).
+5. **Meetings do not read saved facts.** `meetings/service.py` `_recall` uses `recall_block`, which returns episodes
+   and documents, not `memory_passages`. Saved meeting notes are in `memory_passages`, so meetings miss those too.
+6. **The user cannot ask for an agent-only memory.** Only the background extractor can create one.
+7. **MemoryX has no agent level in Lumio.** All writes go under the user. Whole turns are sent, so something meant for
+   one agent can become a user memory there and reach the others.
+8. **MemoryX copies drift.** Correcting a fact, forgetting a person and saving meeting notes do not reach MemoryX.
+   Failed writes are logged and dropped. Account deletion covers only the projects currently chosen as provider, and
+   goes ahead even if MemoryX's erase fails. The account export leaves out what MemoryX holds.
+
+## Design
+
+### Two levels
+
+| Level | Holds | Read by |
+| --- | --- | --- |
+| **User** (default) | Facts, preferences, people, work, meeting notes, what happened in past chats | All of the user's agents |
+| **Agent only** | How one agent should work, or anything the user says is only for that agent | That agent |
+
+Every saved memory becomes one row with an id, a source and a history. The lines in the `learned` note become such
+rows, marked "always include", so they stay in every prompt up to a size limit and can be seen, edited and undone.
+
+### What is stored where
+
+- **Postgres stays the master copy.** It is what the page shows and what recall falls back to.
+- **MemoryX is the long-term copy**: every active user fact, agent-only note, meeting note and episode summary.
+- **Stays in Postgres only:** people learned from mail and calendar, mail counts, voice samples, the current task and
+  the change log. Passwords, keys and codes are never saved in either.
+
+### Keeping the levels apart in MemoryX
+
+MemoryX's `agentId` is not enough. A search with a user but no agent returns that user's agent memories as well
+(`read_filter` in `memory.rs` skips an empty agent). So each agent gets its own separate identity:
+
+- user memory: `userId = <user id>` (as now, so existing MemoryX memories stay valid)
+- agent-only memory: `userId = <user id>:agent:<agent id>`
+
+A reply asks MemoryX for the user's memory and that agent's, and nothing else.
+
+This separation needs a MemoryX **service key**. A personal key ignores `userId` and puts everyone in one pile. Lumio
+will check this when MemoryX is switched on for memory, using a throwaway memory it then deletes, and refuse a
+personal key.
+
+### Saving
+
+1. Save to Postgres, and in the same transaction add a row to a new `memory_sync` table.
+2. A worker sends it to MemoryX and stores the id MemoryX gives it. Failures are retried with growing waits.
+3. Edits, replacements and deletions follow the same route, using that id.
+
+### Recall
+
+1. Postgres and MemoryX are asked at the same time. MemoryX still gets at most 2.5 s.
+2. Results are merged by id, then by near-identical text. The Postgres version wins, and anything deleted or replaced
+   there is dropped.
+3. Quick turns that skip memory search today still skip it.
+
+### When MemoryX is down
+
+Replies use Postgres. Writes wait in `memory_sync` and go out when it is back. The page shows "Long-term copy: up to
+date" or how many are waiting.
+
+### Seeing, editing, deleting, exporting
+
+- **What I know** becomes the one place for memory: About you, How I like answers, People, Meetings, and Only for one
+  agent. Each item shows where it came from and can be edited, deleted or moved between the levels.
+- The agent page keeps a short "Only for this agent" list and links to What I know.
+- **Forget** removes the Postgres copy at once and queues the MemoryX one.
+- **Deleting an agent** removes its agent-only memory in both places. User memory stays.
+- **Deleting the account** erases every MemoryX identity the user ever had, retried until MemoryX confirms.
+- **Download my memory** gives one readable file. **Reset memory** clears both places after a confirmation.
+
+### Moving existing data
+
+- `learned` lines become user facts. The old note is kept until the new rows are checked. Running it twice is safe.
+- Existing facts are sent to MemoryX in small batches, only for users who have it on.
+- Memories MemoryX extracted from earlier chats stay there, and are listed on the page so the user can delete them.
+
+### Cost
+
+- No new service or subscription: MemoryX is already running.
+- Each saved memory costs one embedding on MemoryX's model key.
+- Each full reply makes two short MemoryX calls instead of one, at the same time.
+- Sending facts instead of whole chats removes MemoryX's extraction model call per turn.
+
+## Decisions (both recommended choices were approved)
+
+**A. Who gets MemoryX?**
+- *Recommended:* only users who link and choose it, as now. Nobody's data moves without their action.
+- *Alternative:* everyone, through one Lumio-wide project. Memory then works the same for all, but every user's
+  personal facts go to the MemoryX server, so the privacy text has to say so. It needs one service key, added in
+  Render by the owner.
+
+**B. What is sent?**
+- *Recommended:* saved memories and episode summaries, not whole chats. This keeps the page and MemoryX in agreement
+  and keeps agent-only notes private. It changes PR 370, which sends every finished turn.
+- *Alternative:* keep sending whole turns. MemoryX then also finds its own memories and tracks promises, but it can
+  hold things Lumio does not show, and points 7 and 8 above are only partly solved.
+
+## Phases, one PR each
+
+1. **User-level memory in Lumio.** Points 1 to 6, the `learned` migration, corrected docs. Nothing new leaves Lumio.
+2. **MemoryX at both levels.** `memory_sync`, separate agent identities, the service-key check, edits, forgetting and
+   deletion, sending existing facts.
+3. **The What I know page.** Sections, moving between levels, sync status, download and reset.
+
+`app/org_knowledge` is not edited. The new code goes in `app/memory_engine` and calls its existing client; the callers
+in `agent/memory.py`, `agent/memory_extract.py`, `memory_engine/routes.py` and `account/routes.py` switch to it.
+
+## How it will be checked
+
+- Tests against a real Postgres: shared between agents, agent-only stays put, nothing crosses users, MemoryX down,
+  forget and delete reach both.
+- On production, with two test accounts: tell agent A a fact and ask agent B; give A an agent-only note and ask B;
+  ask from the second account.
+- `/api/health` on production currently returns an empty `commit`, so the deployed version has to be confirmed
+  another way until that is fixed.

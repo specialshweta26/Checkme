@@ -1070,7 +1070,7 @@ class MemoryPassage(Base):
     kind: Mapped[str] = mapped_column(String(20))  # archival | episodic
     text: Mapped[str] = mapped_column(Text)
     embedding = mapped_column(Vector(DIMS), nullable=True)
-    scope: Mapped[str] = mapped_column(String(20), default="agent")  # agent | user_shared
+    scope: Mapped[str] = mapped_column(String(20), default="agent")  # agent | user | user_shared (old name for user)
     status: Mapped[str] = mapped_column(String(20), default="active")  # active | superseded | deleted
     source_session_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     source_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
@@ -1087,6 +1087,8 @@ class MemoryPassage(Base):
     valid_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     valid_to: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The user asked for this to be remembered: it is in every prompt, not only when a search finds it.
+    pinned: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     search_tsv = mapped_column(TSVECTOR, Computed("to_tsvector('simple', coalesce(text, ''))", persisted=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
