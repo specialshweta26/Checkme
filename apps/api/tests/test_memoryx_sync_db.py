@@ -144,7 +144,7 @@ async def test_each_level_has_its_own_identity_and_users_stay_apart(setup):
         assert "haiku" in for_dev and "Fridays" in for_dev
         assert "Fridays" in for_home and "haiku" not in for_home and "peanuts" not in for_home
         assert "peanuts" in for_ben and "Fridays" not in for_ben and "haiku" not in for_ben
-        assert await memoryx.status(db, ana) == {"on": True, "saved": 2, "waiting": 0, "problem": ""}
+        assert await memoryx.status(db, ana) == {"on": True, "saved": 2, "waiting": 0, "problems": []}
     before = len(s.remote.seen)
     await s.run()
     assert len(s.remote.seen) == before  # nothing is sent twice
@@ -344,7 +344,7 @@ async def test_a_personal_key_keeps_agent_notes_in_lumio(setup):
     assert "Fridays" in said and "haiku" not in said
     async with s.factory() as db:
         now = await memoryx.status(db, user)
-        assert now["waiting"] == 1 and "service key" in now["problem"]
+        assert now["waiting"] == 1 and "service key" in now["problems"][0]["why"]
         assert "Fridays" in await memoryx.recall(db, user, dev.id, "reports", transport=s.transport)
 
 
@@ -443,3 +443,54 @@ def test_long_text_is_split_without_losing_words():
     assert len(pieces) > 2 and all(len(p) <= 950 for p in pieces)
     assert " ".join([pieces[0], *(p.split("(continued): ")[1] for p in pieces[1:])]).endswith(words)
     assert parts("  ") == [] and parts("short") == ["short"]
+
+
+async def test_not_knowing_the_kind_of_key_for_a_moment_holds_nothing_for_long(setup):
+    """Found live: Memoryx didn't say what kind of key it was at first, and every memory was put off for six hours."""
+    from datetime import datetime, timedelta, timezone
+
+    from app.memory_engine import memoryx
+
+    s = setup
+    user, (_c, home) = await _user_with_agents(s.factory, "Home")
+    await s.link(user)
+    async with s.factory() as db:
+        await _learn(db, user, home, "Prefers trains")
+    s.remote.kind = ""
+    await s.run(rounds=1)
+    row = (await s.rows(user))[0]
+    assert row.next_at < datetime.now(timezone.utc) + timedelta(minutes=5) and "service key" not in row.error
+    async with s.factory() as db:
+        assert (await memoryx.status(db, user))["problems"] == [{"why": row.error, "count": 1}]
+    s.remote.kind = "service"
+    await s.run()
+    assert "trains" in s.remote.held(user.id)[0]
+
+
+async def test_a_note_the_key_cant_keep_apart_never_blocks_the_rest(setup):
+    from app.agent import memory
+    from app.models import KnowledgeBase
+    from app.org_knowledge import service
+
+    s = setup
+    s.remote.kind = "personal"
+    user, (_c, dev) = await _user_with_agents(s.factory, "Dev")
+    kb = await s.link(user)
+    async with s.factory() as db:
+        await _learn(db, user, dev, "Answer in haiku", only_this_agent=True)
+        await _learn(db, user, dev, "Sign off with a pun", only_this_agent=True)
+    await s.run(rounds=2, due=False)
+    async with s.factory() as db:  # one is forgotten while it is on hold: it was never sent, so there is nothing to delete
+        await memory.forget_memory(SimpleNamespace(db=db, user=user, agent=dev, session_id=None), text="haiku")
+        await _learn(db, user, dev, "Reports go out on Fridays")
+    await s.run(rounds=2, due=False)
+    assert [m["content"] for m in s.remote.memories.values()] and "Fridays" in str(s.remote.memories)
+    assert len(await s.rows(user)) == 2
+    # Linked again with a service key: what was on hold goes without waiting out the six hours.
+    s.remote.kind = "service"
+    service._KEYS.clear()
+    async with s.factory() as db:
+        await db.execute(update(KnowledgeBase).where(KnowledgeBase.id == kb.id).values(updated_at=func.now()))
+        await db.commit()
+    await s.run(rounds=2, due=False)
+    assert "pun" in " ".join(s.remote.held(f"{user.id}:agent:{dev.id}"))
