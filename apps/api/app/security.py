@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -13,6 +14,8 @@ from cryptography.fernet import Fernet, InvalidToken
 from itsdangerous import BadData, URLSafeTimedSerializer
 
 from app.config import get_settings
+
+log = logging.getLogger(__name__)
 
 SESSION_COOKIE = "pa_session"
 OAUTH_COOKIE = "pa_oauth"
@@ -28,6 +31,19 @@ def _fernet() -> Fernet:
         return Fernet(base64.urlsafe_b64encode(hashlib.sha256(key.encode()).digest()))
 
 
+def check_secrets(role: str) -> None:
+    """Refuse to start a server of a split deployment that lacks the shared secrets.
+
+    Found live: the worker had neither, so it fell back to the development key, couldn't unlock any saved sign-in or key,
+    and called other services without one. Nothing said so."""
+    s = get_settings()
+    if role != "all" and not s.token_encryption_key and s.session_secret == type(s).model_fields["session_secret"].default:
+        raise RuntimeError(
+            f"TOKEN_ENCRYPTION_KEY and SESSION_SECRET are not set on this {role} server, so it can't unlock saved sign-ins and keys. "
+            "Give it the same values as the API (on Render: link the API's environment group to it)."
+        )
+
+
 def encrypt(value: str | dict) -> str:
     raw = value if isinstance(value, str) else json.dumps(value)
     return _fernet().encrypt(raw.encode()).decode()
@@ -39,6 +55,7 @@ def decrypt(token: str | None) -> str | None:
     try:
         return _fernet().decrypt(token.encode()).decode()
     except InvalidToken:
+        log.warning("a saved secret can't be unlocked: is TOKEN_ENCRYPTION_KEY the same on every server?")
         return None
 
 

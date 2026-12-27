@@ -5,7 +5,9 @@
 Keep the existing API on `PROCESS_ROLE=web` and the existing background worker on
 `PROCESS_ROLE=worker`. Both use the same application image, Postgres, Redis, credentials
 and encryption settings. Render manages the worker separately from the blueprint. Update
-the worker environment too. No additional VM is required.
+the worker environment too, including the API's environment group: a worker without the same
+`TOKEN_ENCRYPTION_KEY` and `SESSION_SECRET` can't unlock saved sign-ins, so it refuses to start.
+No additional VM is required.
 
 For E2B on demand, set the following on the API and worker, with the E2B API key supplied
 through secrets. The numbers below are example limits. Choose them to fit the provider

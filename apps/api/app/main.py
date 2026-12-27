@@ -131,6 +131,7 @@ async def lifespan(_app: FastAPI):
     except Exception as vis_exc:  # noqa: BLE001
         log.warning("object storage not ready: %s", vis_exc)
     from app.agent.memory_worker import start_memory_worker
+    from app.security import check_secrets
     from app.memory_engine.learn import start_memory_learner
     from app.memory_engine.consolidate import start_memory_consolidator
     from app.memory_engine.memoryx import start_memoryx_sync
@@ -153,6 +154,7 @@ async def lifespan(_app: FastAPI):
     # "worker" retains the combined deployment. Split installations run scheduler,
     # executor and services independently so adding job capacity never duplicates pollers.
     role = (get_settings().process_role or "all").strip().lower()
+    check_secrets(role)
     workers = [
         asyncio.create_task(watch_loop(), name="loop-watch"),
         await start_usage_flusher(),
