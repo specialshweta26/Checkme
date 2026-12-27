@@ -117,8 +117,8 @@ erDiagram
 | `inbox_items` | Unique `(user_id, message_id)`. `to_header`, `cc_header`, `recipient_role` (`to`\|`cc`\|`bcc`). `classification` reply\|respond\|discard, `status` pending\|sent\|discarded |
 | `scheduled_tasks` | Index `(status, next_run_at)`. `agent_id` is the workspace agent that owns and runs the routine |
 | `thread_summaries` | Cache for `summarize_thread` until `last_message_id` changes |
-| `memory_blocks` | PK `(user_id, agent_id, label)`. Fallback core memory for that agent |
-| `memory_passages` | Fallback episodic/archival rows, filtered by `agent_id` |
+| `memory_blocks` | PK `(user_id, agent_id, label)`. Core notes: the user's (`voice`, `prefs`) on their default agent, `coding` per agent (§11) |
+| `memory_passages` | One row per fact. `scope` `user` (all the user's agents) or `agent` (one agent), `pinned` when the user asked for it (§11) |
 | `automations` | Staff routines. `agent_id` is the agent that created the automation |
 | `commitments` / `admin_items` | Staff extractions. Still per user (not per agent) |
 | `tool_usage` / `tool_edges` | Routing feedback |
@@ -693,23 +693,45 @@ Inside a job (never in chat) the agent gets `delegate(role, task, agent_name?, t
 
 ## 11. Memory
 
-Memory is per workspace agent, not per user. Chief is the default agent (`ensure_default_agent`).
+Memory belongs to the **user**. All of a user's agents read the same memory, and it never crosses to another user: every
+query filters on `user_id`. The design, and what comes next (Memoryx at both levels, the What I know page), is in
+[MEMORY.md](MEMORY.md).
 
-If `LETTA_BASE_URL` is set, each workspace agent has its own Letta agent (`workspace_agents.letta_agent_id`). Chief reuses the legacy `users.letta_agent_id` when that was the only id. A custom agent never reads or writes Chief’s Letta agent. `load_memory` reads that Letta agent and merges this agent’s fallback rows so backfilled notes still show. `remember` / `upsert_core` write both the Letta agent and the fallback tables.
+| Level | Holds | Read by | Stored |
+| --- | --- | --- | --- |
+| User (`scope = 'user'`, the default) | facts, preferences, people, work, meeting notes | all of the user's agents, and meetings | `memory_passages` on the user's default agent, so deleting another agent keeps it |
+| Agent only (`scope = 'agent'`) | what the user said is just for one agent, or how that agent should work | that agent | `memory_passages` on that agent, deleted with it |
 
-When Letta is unset or unreachable:
+**"Remember that…"** (`remember_for_me`, `remember`, `save_memory`) saves one row per fact through
+`memory_engine/standing.py` `keep`, marked `pinned`: it is in every prompt, light turns included, newest first up to
+`PINNED_CHARS`; anything past that is still found by search. What I know lists it with every other user-level fact. One
+small model call finds saved facts the new one contradicts. They are kept as history (`superseded`), and a part that
+still holds is saved again in the fact's own words. `only_this_agent=true`, when the user says "just for you", saves an
+agent-only note instead.
 
-- `memory_blocks` label `voice` and any other core labels, keyed by `agent_id`
-- `memory_passages` kind `episodic` / `archival` with embeddings, filtered by `agent_id`
-- Each chat turn `remember`s a clipped Q/A onto the speaking agent
+**Levels don't mix.** An agent's own note never replaces a user-level fact, nor the other way round (`_same_claim`,
+`remember`). A turn that saved an agent-only note is marked `remember_agent_only` in its `used_tools`. That turn is not
+extracted, not kept as an episode, not sent to Memoryx, and not found by other agents looking back at earlier chats. The
+mark covers that turn only: repeating the note in a later message is an ordinary turn.
 
-**Group chats.** The lead and each teammate call `run_deep_agent` with their own `WorkspaceAgent`. Each speaker loads and writes only that agent’s memory. The lead’s episodic note is the user question plus the lead’s combined answer. A teammate’s note is the delegated prompt plus their reply. A routine created while speaking belongs to the speaker, not the group.
+**Notes that are still blocks** (`memory_blocks`): `voice`, `prefs` and the inbox voices are one copy per user, on the
+default agent. `coding` is per agent. What I know does not list these yet.
 
-**Inbox voice.** Triage drafts read Chief’s `voice` block only. `learn_voice` in another agent’s chat updates that agent’s block and does not change Chief.
+**Old notes.** `learned`, `people` and `work` were free-text blocks. At each start `db._notes_to_facts` turns every line
+into a pinned fact (the nightly pass adds the embeddings) and moves the note to `<label>_old`, a safety copy no prompt reads. It is safe to run again. Forgetting
+or removing a fact also removes its line there.
 
-**Deleting an agent.** Custom agents can be deleted; Chief cannot. Delete removes that agent’s memory blocks, passages, scheduled tasks, and automations (foreign keys cascade the same rows). The remote Letta agent is deleted when its id is not Chief’s shared user id; a Letta outage does not block the local delete. Chat sessions are left in place with the old `agent_id` so transcripts are not copied onto Chief.
+**Recall** (`load_memory`): the blocks, the pinned facts, the 8 other facts closest to the question, earlier chats with
+any agent when the question looks back (`_search_history`), people, episodes and documents, then Memoryx if chosen.
 
-Staff `learn_voice` updates the speaking agent’s voice block from sent mail.
+**Meetings** read the user-level facts too (`standing.user_facts`), which include earlier meetings' notes.
+
+**Letta** (optional, `LETTA_BASE_URL`): each workspace agent has its own Letta agent, and Chief reuses the legacy
+`users.letta_agent_id`. Postgres is the master copy; Letta gets a copy of what is written.
+
+**Deleting an agent.** Custom agents can be deleted; Chief cannot. Delete removes that agent's own notes, blocks,
+scheduled tasks and automations. User-level memory stays. The remote Letta agent is deleted when its id is not Chief's
+shared id; a Letta outage does not block the local delete. Chat sessions stay with the old `agent_id`.
 
 ## 12. Frontend behavior that matches the API
 

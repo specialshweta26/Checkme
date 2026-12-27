@@ -17,6 +17,7 @@ from app.db import get_db
 from app.deps import current_user
 from app.memory_engine import entities as ent
 from app.memory_engine.consolidate import effective_confidence, record
+from app.memory_engine.standing import scrub_old_notes
 from app.models import MemoryChange, MemoryEntity, MemoryEntityAlias, MemoryPassage, MemoryRelation, User
 
 router = APIRouter(prefix="/memory", tags=["memory"])
@@ -44,7 +45,7 @@ def _fact(row: MemoryPassage) -> dict:
         "unsure": row.trust != "user_said" and effective_confidence(row) < 0.45,
         "confidence": effective_confidence(row), "reinforced": row.reinforced,
         "valid_from": _iso(row.valid_from or row.created_at), "valid_to": _iso(row.valid_to),
-        "subject_id": row.subject_entity_id,
+        "subject_id": row.subject_entity_id, "pinned": bool(row.pinned),
     }
 
 
@@ -234,6 +235,7 @@ async def delete_fact(fact_id: int, user: User = Depends(current_user), db: Asyn
     # Logged copies of a deleted fact's text go with it; the log keeps only that something was deleted.
     await db.execute(MemoryChange.__table__.delete().where(MemoryChange.user_id == user.id, MemoryChange.target == f"fact:{row.id}"))
     await record(db, user.id, "forget", f"fact:{row.id}", "", "", "you deleted a fact")
+    await scrub_old_notes(db, user.id, row.text or "")
     await db.commit()
     try:
         from app.org_knowledge import agent_memory

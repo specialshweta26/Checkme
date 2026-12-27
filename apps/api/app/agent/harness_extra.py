@@ -288,6 +288,7 @@ class RememberInput(BaseModel):
     text: str = Field(description="The fact or preference to keep.")
     label: str = Field(default="", description="Optional core label: prefs, people, voice, work, coding.")
     shared: bool = Field(default=True, description="Ignored: memory is shared by all of the user's agents.")
+    only_this_agent: bool = Field(default=False, description="True only when the user says this is just for you, not their other agents.")
 
 
 class RecallInput(BaseModel):
@@ -819,20 +820,25 @@ def extra_harness_tools(ctx) -> list[StructuredTool]:
         ctx.used_tools.append("generate_video")
         return _dumps(await make_video(ctx, prompt, seconds))
 
-    async def remember(text: str, label: str = "", shared: bool = False) -> str:
+    async def _save(name: str, text: str, label: str, shared: bool, only_this_agent: bool) -> str:
+        from app.memory_engine.standing import AGENT_ONLY_MARK
+
+        ctx.used_tools.append(name)
+        if only_this_agent:
+            ctx.used_tools.append(AGENT_ONLY_MARK)
+        return _dumps(await remember_fact(ctx, text, label, shared, only_this_agent))
+
+    async def remember(text: str, label: str = "", shared: bool = False, only_this_agent: bool = False) -> str:
         """Save a lasting fact or preference about the user. All of the user's agents read it. Use label prefs|people|voice|work for standing notes, coding for this agent's own coding notes. Only call when the user asked to remember, or the fact is clearly a preference."""
-        ctx.used_tools.append("remember")
-        return _dumps(await remember_fact(ctx, text, label, shared))
+        return await _save("remember", text, label, shared, only_this_agent)
 
-    async def save_memory(text: str, label: str = "", shared: bool = False) -> str:
+    async def save_memory(text: str, label: str = "", shared: bool = False, only_this_agent: bool = False) -> str:
         """Same as remember: save a fact about the user for all their agents."""
-        ctx.used_tools.append("save_memory")
-        return _dumps(await remember_fact(ctx, text, label, shared))
+        return await _save("save_memory", text, label, shared, only_this_agent)
 
-    async def save_shared_memory(text: str, label: str = "", shared: bool = True) -> str:
+    async def save_shared_memory(text: str, label: str = "", shared: bool = True, only_this_agent: bool = False) -> str:
         """Same as remember (memory is already shared by all the user's agents)."""
-        ctx.used_tools.append("save_shared_memory")
-        return _dumps(await remember_fact(ctx, text, label, True))
+        return await _save("save_shared_memory", text, label, True, only_this_agent)
 
     async def recall(query: str = "", label: str = "") -> str:
         """Look up saved memory for this agent. Pass query or a label (prefs, people, voice, work, coding)."""

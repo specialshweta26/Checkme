@@ -29,6 +29,7 @@ PARALLEL_USERS = 3
 USERS_PER_TICK = 50
 HALF_LIFE_DAYS = 90.0
 FADE_BELOW = 0.2  # a guess (inferred / third party) below this effective confidence is retired
+EMBED_PER_RUN = 100
 CARDS_PER_RUN = 15
 CARD_MAX_CHARS = 400
 CARD_FACTS = 12
@@ -272,6 +273,26 @@ async def rewrite_cards(db: AsyncSession, user_id, limit: int = CARDS_PER_RUN, o
     return written
 
 
+async def embed_missing(db: AsyncSession, user_id, limit: int = EMBED_PER_RUN) -> int:
+    """Facts saved without an embedding (converted from old notes, or while the embedding service was down) get one, so
+    a search by meaning finds them too. Stops at the first failure; the next pass goes on."""
+    from app.llm import embed_one
+
+    rows = (await db.execute(
+        select(MemoryPassage).where(MemoryPassage.user_id == user_id, MemoryPassage.status == "active",
+                                    MemoryPassage.embedding.is_(None)).order_by(MemoryPassage.id.desc()).limit(limit)
+    )).scalars().all()
+    done = 0
+    for row in rows:
+        try:
+            row.embedding = await embed_one(row.text or "")
+        except Exception:  # noqa: BLE001
+            log.info("fact embedding skipped", exc_info=True)
+            break
+        done += 1
+    return done
+
+
 async def consolidate_user(db: AsyncSession, user_id) -> dict:
     done = {
         "superseded": await retire_replaced(db, user_id),
@@ -281,7 +302,9 @@ async def consolidate_user(db: AsyncSession, user_id) -> dict:
     await db.commit()
     from app.agent.meter import over_budget
 
-    done["cards"] = 0 if await over_budget(db, user_id) else await rewrite_cards(db, user_id)
+    over = await over_budget(db, user_id)
+    done["embedded"] = 0 if over else await embed_missing(db, user_id)
+    done["cards"] = 0 if over else await rewrite_cards(db, user_id)
     try:
         from app.browser_runs.runlog import tidy_screenshots
         from app.db import SessionLocal

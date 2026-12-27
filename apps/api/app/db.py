@@ -416,6 +416,7 @@ async def _migrate_user_memory(conn) -> None:
         "valid_from TIMESTAMPTZ",
         "valid_to TIMESTAMPTZ",
         "last_confirmed_at TIMESTAMPTZ",
+        "pinned BOOLEAN NOT NULL DEFAULT false",
     ):
         await conn.execute(text(f"ALTER TABLE memory_passages ADD COLUMN IF NOT EXISTS {ddl}"))
     for ddl in (
@@ -498,6 +499,44 @@ async def _migrate_user_memory(conn) -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_memory_passages_agent_note ON memory_passages (user_id, agent_id, md5(lower(text))) "
         "WHERE status = 'active' AND scope = 'agent'"
     ))
+    await _notes_to_facts(conn)
+
+
+async def _notes_to_facts(conn) -> int:
+    """What the user asked to remember, from free-text notes to one pinned fact per line (memory_engine/standing.py).
+
+    Runs at every start: a converted note moves to "<label>_old" in the same transaction, so a second run finds
+    nothing, and a note an older instance wrote during a deploy is picked up by the next start."""
+    from app.agent.integrity import blocked
+    from app.agent.memory import _SECRET_LANGUAGE, _block_note_lines
+    from app.memory_engine.standing import ROW_LABELS, note_line_text
+
+    notes = (await conn.execute(text(
+        "SELECT b.user_id, b.agent_id, b.label, b.value, b.updated_at FROM memory_blocks b "
+        "JOIN workspace_agents a ON a.id = b.agent_id AND a.kind = 'default' "
+        "WHERE b.label = ANY(:labels) AND btrim(coalesce(b.value, '')) <> '' ORDER BY b.user_id, b.label FOR UPDATE OF b"
+    ), {"labels": list(ROW_LABELS)})).all()
+    made = 0
+    for user_id, agent_id, label, value, at in notes:
+        for line in _block_note_lines(value):
+            body = note_line_text(line)
+            if not body or blocked(body) or _SECRET_LANGUAGE.search(body):
+                continue
+            await conn.execute(text(
+                "INSERT INTO memory_passages (user_id, agent_id, kind, text, scope, status, predicate, trust, confidence, "
+                "reinforced, pinned, valid_from, created_at) VALUES (:u, :a, 'archival', :t, 'user', 'active', '', "
+                "'user_said', 0.9, 1, true, coalesce(:at, now()), coalesce(:at, now())) "
+                "ON CONFLICT (user_id, md5(lower(text))) WHERE status = 'active' AND scope IN ('user', 'user_shared') "
+                "DO UPDATE SET pinned = true"
+            ), {"u": user_id, "a": agent_id, "t": body, "at": at})
+            made += 1
+        await conn.execute(text(
+            "INSERT INTO memory_blocks (user_id, agent_id, label, value, updated_at) VALUES (:u, :a, :l, :v, now()) "
+            "ON CONFLICT (user_id, agent_id, label) DO UPDATE SET value = memory_blocks.value || E'\\n' || EXCLUDED.value, updated_at = now()"
+        ), {"u": user_id, "a": agent_id, "l": f"{label}_old", "v": value})
+        await conn.execute(text("DELETE FROM memory_blocks WHERE user_id = :u AND agent_id = :a AND label = :l"),
+                           {"u": user_id, "a": agent_id, "l": label})
+    return made
 
 
 async def _migrate_tool_policy(conn) -> None:

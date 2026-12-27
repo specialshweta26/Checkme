@@ -23,6 +23,8 @@ from app.agent.memory import (
     read_core,
 )
 from app.llm import chat_complete, small_model
+from app.memory_engine import standing
+from app.memory_engine.standing import AGENT_ONLY_MARK
 from app.models import ChatMessage, MemoryExtractJob, User, WorkspaceAgent
 
 log = logging.getLogger(__name__)
@@ -134,20 +136,24 @@ def _skip_turn(user_text: str, assistant_text: str) -> bool:
 
 
 FORGET_TOOLS = {"forget_memory"}
+# A turn with one of these adds nothing of its own to memory: it forgot something, or it told one agent something the
+# others must not learn (already saved for that agent by the tool).
+QUIET_TOOLS = FORGET_TOOLS | {AGENT_ONLY_MARK}
 
 
 async def _turn_texts(db: AsyncSession, job: MemoryExtractJob) -> tuple[str, str]:
-    user_text, assistant_text, _pending, _forgot = await _turn_parts(db, job)
+    user_text, assistant_text, _pending, _quiet = await _turn_parts(db, job)
     return user_text, assistant_text
 
 
 async def _turn_parts(db: AsyncSession, job: MemoryExtractJob) -> tuple[str, str, bool, bool]:
-    """(user text, assistant text, whether the reply left an action waiting for approval, whether it forgot something)."""
+    """(user text, assistant text, whether the reply left an action waiting for approval, whether the turn is kept
+    out of memory: QUIET_TOOLS)."""
     payload = job.payload or {}
     user_text = str(payload.get("user_text") or "")
     assistant_text = str(payload.get("assistant_text") or "")
     pending = bool(payload.get("pending_confirms"))
-    forgot = bool(FORGET_TOOLS & set(payload.get("used_tools") or []))
+    quiet = bool(QUIET_TOOLS & set(payload.get("used_tools") or []))
     if job.request_id:
         rows = (
             await db.execute(
@@ -171,12 +177,12 @@ async def _turn_parts(db: AsyncSession, job: MemoryExtractJob) -> tuple[str, str
             elif row.role == "assistant":
                 assistants.append(row.content or "")
                 pending = bool(meta.get("pending_confirms"))
-                forgot = bool(FORGET_TOOLS & set(meta.get("used_tools") or []))
+                quiet = bool(QUIET_TOOLS & set(meta.get("used_tools") or []))
         if users:
             user_text = users[-1]
         if assistants:
             assistant_text = assistants[-1]
-    return user_text, assistant_text, pending, forgot
+    return user_text, assistant_text, pending, quiet
 
 
 KNOWN_FACTS = 12
@@ -370,10 +376,10 @@ async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
         job.status = "failed"
         job.last_error = "missing user or agent"
         return job.status
-    user_text, assistant_text, pending, forgot = await _turn_parts(db, job)
-    if forgot:
+    user_text, assistant_text, pending, quiet = await _turn_parts(db, job)
+    if quiet:
         # "Forget everything about Priya" mentions Priya: extracting from that turn saved "Priya Nair is a person"
-        # right after she was forgotten. A turn that forgot something adds nothing to memory.
+        # right after she was forgotten. An agent-only turn would become an episode every agent reads.
         job.status = "done"
         job.last_error = ""
         return job.status
@@ -393,9 +399,7 @@ async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
     known = await known_facts(db, user, agent, f"{user_text}\n{assistant_text}"[:2000])
     try:
         # What remember_for_me already saved this turn: the extractor must not store it a second time.
-        from app.agent.memory import _block_note_lines
-
-        saved_notes = _block_note_lines(await read_core(db, user, "learned", agent) or "")
+        saved_notes = [" ".join((row.text or "").split()) for row in standing.fit(await standing.pinned(db, user.id, agent.id))]
     except Exception:  # noqa: BLE001
         saved_notes = []
     payload = await _extract_json(user_text, assistant_text, known, saved_notes)

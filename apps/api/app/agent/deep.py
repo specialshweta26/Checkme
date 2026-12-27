@@ -3734,7 +3734,8 @@ class RememberCodingInput(BaseModel):
 
 class LearnAgentMemoryInput(BaseModel):
     category: str = Field(default="preference", description="Short label such as preference, routine, family, work, or project.")
-    fact: str = Field(description="One durable, non-sensitive preference or working detail to remember for this agent.")
+    fact: str = Field(description="One durable, non-sensitive preference or working detail to remember.")
+    only_this_agent: bool = Field(default=False, description="True only when the user says this is just for you, not their other agents.")
 
 
 async def set_agent_focus(ctx: RunContext, focus: str) -> dict:
@@ -3981,15 +3982,18 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         """Run a staff capability (briefing, inbox, commitments, schedules, webhook automations, or voice). For a webhook pass trigger_type='webhook', exact event name, action, optional condition and requires_approval (true by default)."""
         return dumps(await run_staff(ctx, name, args))
 
-    async def remember_for_me(category: str = "preference", fact: str = "") -> str:
-        """Remember a lasting, non-sensitive fact or preference about the user. It is saved to the user's memory, which all of their agents share."""
+    async def remember_for_me(category: str = "preference", fact: str = "", only_this_agent: bool = False) -> str:
+        """Remember a lasting, non-sensitive fact or preference about the user. It is saved to the user's memory, which all of their agents share. Set only_this_agent=true only when the user says it is just for you."""
         from app.agent.memory import learn_for_agent
+        from app.memory_engine.standing import AGENT_ONLY_MARK
 
         ctx.used_tools.append("remember_for_me")
-        return dumps(await learn_for_agent(ctx.db, ctx.user, ctx.agent, category, fact), 1500)
+        if only_this_agent:
+            ctx.used_tools.append(AGENT_ONLY_MARK)
+        return dumps(await learn_for_agent(ctx.db, ctx.user, ctx.agent, category, fact, only_this_agent=only_this_agent, session_id=ctx.session_id), 1500)
 
     async def ask_teammate(agent_id: str, prompt: str) -> str:
-        """Post a message to a teammate in this group thread. They reply as themselves in their own bubble. Their memory stays separate. Do not ask yourself or paste their reply into yours."""
+        """Post a message to a teammate in this group thread. They reply as themselves in their own bubble. They share the user's memory; notes kept for one agent only stay with it. Do not ask yourself or paste their reply into yours."""
         return dumps(await _ask_teammate(ctx, agent_id, prompt), 12000)
 
     async def work_together(task: str = "") -> str:
@@ -4858,7 +4862,7 @@ def system_prompt(
         "when the user asks to create, draw, change, run or check a workflow, workflow diagram, pipeline or multi-step automation, or to open the workflow canvas. Prefer a template "
         "that fits, adapt its steps to what the user said, and let the card do the confirming. "
         "When the user trains or customizes an agent by chat, use update_agent to revise its instructions or role; when they say 'remember this', "
-        "use remember_for_me so the fact is saved to your own private memory. "
+        "use remember_for_me so all of their agents know it (only_this_agent=true if they say it is just for you). "
         "Never search_tools, list_connectors, or call_tool for these, and never offer a third-party app's 'group' (LiveChat, Slack, Teams, CRM) for them. "
         f"A group has {GROUP_MEMBER_MIN} to {GROUP_MEMBER_MAX} agents; for 'all my agents' pass all_agents=true. "
         "One owner per stage is the kickoff rule; hand the next step with ask_teammate. "

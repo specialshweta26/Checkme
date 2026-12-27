@@ -41,7 +41,8 @@ says so.
     topic words;
   - **recent mail threads about it** (`related_mail`): one `search_messages` call per connected Gmail or Outlook
     mailbox, for the title's topic words or the attendees, from the last 90 days, at most 6 threads, one per thread;
-  - the user's memory.
+  - the user's memory: saved facts, earlier meetings' notes, past conversations and documents (never a note kept for one
+    agent only).
 
   Each source has its own time limit, and one that fails or finds nothing doesn't stop the brief. The brief has
   Purpose, Who's coming, Last time (decisions and open action items), From email, What to know, and Ask or decide.

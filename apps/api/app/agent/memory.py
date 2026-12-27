@@ -6,7 +6,7 @@ import time
 import uuid
 
 import httpx
-from sqlalchemy import delete, desc, func, or_, select, text
+from sqlalchemy import and_, delete, desc, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,6 +15,7 @@ from app.llm import embed_one
 from app.models import ChatMessage, ChatSession, MemoryBlock, MemoryPassage, User, WorkspaceAgent
 from connector_core.http import shared_client
 
+from app.memory_engine import standing  # noqa: E402
 from app.memory_engine.consolidate import effective_confidence  # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -423,7 +424,8 @@ async def _attach_subject_names(db: AsyncSession, user_id, rows: list) -> None:
             row.subject_name = names[sid]
 
 
-async def _newest_facts(db: AsyncSession, user_id, agent_id, limit: int) -> list:
+async def _newest_facts(db: AsyncSession, user_id, agent_id, limit: int, skip: set | None = None) -> list:
+    skip = skip or set()
     rows = (
         await db.execute(
             select(MemoryPassage)
@@ -433,18 +435,23 @@ async def _newest_facts(db: AsyncSession, user_id, agent_id, limit: int) -> list
                 or_(MemoryPassage.scope.in_(USER_SCOPES), MemoryPassage.agent_id == agent_id),
             )
             .order_by(MemoryPassage.id.desc())
-            .limit(limit)
+            .limit(limit + len(skip))
         )
     ).scalars().all()
-    return [row for row in rows if _visible_fact(row, user_id, agent_id)]
+    return [row for row in rows if row.id not in skip and _visible_fact(row, user_id, agent_id)][:limit]
 
 
-async def _ranked_facts(db: AsyncSession, user_id, agent_id, query: str, limit: int = 8) -> list:
-    """The active facts (this agent's and user-shared ones) most relevant to ``query``, best first.
+async def _ranked_facts(db: AsyncSession, user_id, agent_id, query: str, limit: int = 8, skip: set | None = None) -> list:
+    """The active facts (this agent's and user-shared ones) most relevant to ``query``, best first, without the ids in
+    ``skip`` (already in the prompt). With no ``agent_id``, user-level facts only.
 
     Postgres picks three bounded candidate pools: nearest by embedding, best full-text match on ``search_tsv``, and
     newest. Only those rows are loaded and blended: embedding rank first, then word overlap and recency."""
     params = {"uid": user_id, "aid": agent_id, "lim": FACT_POOL}
+    scope_sql = _FACT_SCOPE_SQL
+    if skip:
+        params["skip"] = list(skip)
+        scope_sql += " AND NOT (id = ANY(:skip))"
     q = (query or "").strip()
     vec_rank: dict[int, int] = {}
     try:
@@ -453,7 +460,7 @@ async def _ranked_facts(db: AsyncSession, user_id, agent_id, query: str, limit: 
         hits = (
             await db.execute(
                 text(
-                    f"SELECT id FROM memory_passages WHERE {_FACT_SCOPE_SQL} AND embedding IS NOT NULL "
+                    f"SELECT id FROM memory_passages WHERE {scope_sql} AND embedding IS NOT NULL "
                     "ORDER BY embedding <=> CAST(:vec AS vector) LIMIT :lim"
                 ),
                 {**params, "vec": vec_lit},
@@ -469,7 +476,7 @@ async def _ranked_facts(db: AsyncSession, user_id, agent_id, query: str, limit: 
             hits = (
                 await db.execute(
                     text(
-                        f"SELECT id FROM memory_passages WHERE {_FACT_SCOPE_SQL} "
+                        f"SELECT id FROM memory_passages WHERE {scope_sql} "
                         "AND search_tsv @@ to_tsquery('simple', :tsq) "
                         "ORDER BY ts_rank(search_tsv, to_tsquery('simple', :tsq)) DESC, id DESC LIMIT :lim"
                     ),
@@ -479,7 +486,7 @@ async def _ranked_facts(db: AsyncSession, user_id, agent_id, query: str, limit: 
             keyword_ids = [row[0] for row in hits]
         except Exception:  # noqa: BLE001
             log.info("memory keyword recall skipped", exc_info=True)
-    newest = await _newest_facts(db, user_id, agent_id, max(limit, 4))
+    newest = await _newest_facts(db, user_id, agent_id, max(limit, 4), skip)
     wanted = [i for i in dict.fromkeys([*vec_rank, *keyword_ids]) if i not in {r.id for r in newest}]
     rows = list(newest)
     if wanted:
@@ -497,8 +504,8 @@ async def _ranked_facts(db: AsyncSession, user_id, agent_id, query: str, limit: 
 
 
 # Core blocks are rewritten, never appended to: the newest note wins a conflict. (max_chars, max_lines) caps the
-# block's size; None means no cap. "learned" (what remember_for_me saves) is deliberately uncapped.
-BLOCK_LIMITS: dict[str, tuple[int | None, int | None]] = {"voice": (900, 10), "prefs": (900, 10), "learned": (None, None)}
+# block's size; None means no cap. What the user asks to remember is not a block: it is rows (memory_engine/standing.py).
+BLOCK_LIMITS: dict[str, tuple[int | None, int | None]] = {"voice": (900, 10), "prefs": (900, 10)}
 DEFAULT_BLOCK_LIMIT = (1500, 16)
 _BULLET = re.compile(r"^\s*(?:[-•*]|\d{1,2}[.)])\s*")
 
@@ -580,7 +587,7 @@ async def merge_block(label: str, prior: str, addition: str) -> tuple[str, bool]
 
 
 # How the user wants to be answered can land in any of these (the extractor files it as voice or prefs,
-# remember_for_me as learned), so a newer note in one must clear what it contradicts in the others.
+# remember_for_me as pinned facts, "learned"), so a newer note in one must clear what it contradicts in the others.
 RELATED_BLOCKS = ("voice", "prefs", "learned")
 
 
@@ -629,6 +636,10 @@ async def reconcile_related(db: AsyncSession, user: User, agent, changed: str, n
         if label == changed:
             continue
         try:
+            if label == "learned":
+                if await standing.drop_contradicted(db, user, newer):
+                    updated.append(label)
+                continue
             prior = (await read_core(db, user, label, agent) or "").strip()
             if not prior:
                 continue
@@ -641,7 +652,27 @@ async def reconcile_related(db: AsyncSession, user: User, agent, changed: str, n
     return updated
 
 
-async def _search_agent_history(db: AsyncSession, user_id, agent_id, query: str, limit: int = 3) -> list[str]:
+async def _agent_only_turns(db: AsyncSession, user_id, request_ids: set) -> set:
+    """Of these turns, the ones that saved something for one agent only."""
+    ids = {str(i) for i in request_ids if i}
+    if not ids:
+        return set()
+    return set(
+        (
+            await db.execute(
+                select(ChatMessage.request_id).where(
+                    ChatMessage.user_id == user_id,
+                    ChatMessage.request_id.in_(ids),
+                    ChatMessage.meta.contains({"used_tools": [standing.AGENT_ONLY_MARK]}),
+                )
+            )
+        ).scalars().all()
+    )
+
+
+async def _search_history(db: AsyncSession, user_id, agent_id, query: str, limit: int = 3) -> list[str]:
+    """Lines from the user's earlier chats with any of their agents. A turn that saved something for one agent only is
+    found by that agent alone."""
     q = " ".join((query or "").split())[:80]
     if not q:
         return []
@@ -653,7 +684,6 @@ async def _search_agent_history(db: AsyncSession, user_id, agent_id, query: str,
             .where(
                 ChatMessage.user_id == user_id,
                 ChatSession.user_id == user_id,
-                ChatSession.agent_id == agent_id,
                 ChatMessage.role.in_(("user", "assistant")),
             )
             .order_by(ChatMessage.id.desc())
@@ -662,6 +692,7 @@ async def _search_agent_history(db: AsyncSession, user_id, agent_id, query: str,
         if tokens:
             stmt = stmt.where(or_(*[ChatMessage.content.ilike(f"%{tok}%") for tok in tokens]))
         rows = (await db.execute(stmt)).all()
+        private = await _agent_only_turns(db, user_id, {m.request_id for m, sess in rows if sess.agent_id != agent_id})
     except Exception:  # noqa: BLE001
         return []
     out: list[str] = []
@@ -669,6 +700,9 @@ async def _search_agent_history(db: AsyncSession, user_id, agent_id, query: str,
     for message, sess in rows:
         meta = message.meta or {}
         if meta.get("in_progress") or meta.get("peer"):
+            continue
+        kept_private = message.request_id in private or standing.AGENT_ONLY_MARK in (meta.get("used_tools") or [])
+        if sess.agent_id != agent_id and kept_private:
             continue
         body = " ".join((message.content or "").split())[:220]
         if not body or body in seen:
@@ -720,7 +754,7 @@ def _assemble_memory_text(blocks: list, facts: list, history: list[str] | None =
 
 async def load_memory(db: AsyncSession, user: User, query: str, agent=None, task_key: str = "", light: bool = False) -> str:
     """Labeled persona + facts for one workspace agent. Fail-open: empty string on error. ``light`` keeps only the
-    persona blocks, skipping every search, for turns that don't need them."""
+    persona blocks and what the user asked to remember, skipping every search, for turns that don't need them."""
     try:
         owner = await _memory_agent(db, user, agent=agent)
     except Exception as exc:  # noqa: BLE001
@@ -731,17 +765,25 @@ async def load_memory(db: AsyncSession, user: User, query: str, agent=None, task
     except Exception as exc:  # noqa: BLE001
         log.warning("memory block load failed: %s", exc)
         blocks = []
-    if light:
-        return _assemble_memory(list(blocks), [], [])
     try:
-        facts = await _ranked_facts(db, user.id, owner.id, query, limit=8)
+        # What the user asked to remember is always there, on light turns too.
+        asked = standing.fit(await standing.pinned(db, user.id, owner.id))
+        await _attach_subject_names(db, user.id, asked)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("pinned memory load failed: %s", exc)
+        asked = []
+    if light:
+        return _assemble_memory(list(blocks), asked, [])
+    try:
+        facts = await _ranked_facts(db, user.id, owner.id, query, limit=8, skip={row.id for row in asked})
         await _attach_subject_names(db, user.id, facts)
     except Exception as vis_exc:  # noqa: BLE001
         log.warning("memory passage load failed: %s", vis_exc)
         facts = []
+    facts = [*asked, *facts]
     history: list[str] = []
     if historical_intent(query or ""):
-        history = await _search_agent_history(db, user.id, owner.id, query)
+        history = await _search_history(db, user.id, owner.id, query)
     assembled = _assemble_memory(list(blocks), facts, history)
     if getattr(owner, "letta_agent_id", None) and not _letta_down():
         letta_text = await _read_letta(owner, query)
@@ -815,7 +857,7 @@ async def _visible_blocks(db: AsyncSession, user: User, owner) -> list:
         row
         for row in rows
         if (row.label in USER_LABELS and row.agent_id == default.id)
-        or (row.label not in USER_LABELS and row.agent_id == owner.id)
+        or (row.label not in USER_LABELS + standing.OLD_LABELS and row.agent_id == owner.id)
     ]
 
 
@@ -863,8 +905,9 @@ async def _active_twin(db: AsyncSession, user_id, agent_id, text: str, scope: st
         return None
 
 
-async def _same_claim(db: AsyncSession, user_id, agent_id, subject_entity_id, predicate: str):
-    """The active fact this new one replaces: same subject (None = the user) and same predicate."""
+async def _same_claim(db: AsyncSession, user_id, agent_id, subject_entity_id, predicate: str, scope: str = SCOPE_USER):
+    """The active fact this new one replaces: same level, same subject (None = the user) and same predicate. An agent's
+    own note never replaces a fact all of the user's agents share, nor the other way round."""
     if not predicate:
         return None
     try:
@@ -873,13 +916,18 @@ async def _same_claim(db: AsyncSession, user_id, agent_id, subject_entity_id, pr
             if subject_entity_id is None
             else MemoryPassage.subject_entity_id == subject_entity_id
         )
+        level = (
+            and_(MemoryPassage.scope == SCOPE_AGENT, MemoryPassage.agent_id == agent_id)
+            if scope == SCOPE_AGENT
+            else MemoryPassage.scope.in_(USER_SCOPES)
+        )
         return (
             await db.execute(
                 select(MemoryPassage)
                 .where(
                     MemoryPassage.user_id == user_id,
                     MemoryPassage.status == STATUS_ACTIVE,
-                    or_(MemoryPassage.scope.in_(USER_SCOPES), MemoryPassage.agent_id == agent_id),
+                    level,
                     MemoryPassage.predicate == predicate,
                     subject,
                 )
@@ -891,10 +939,12 @@ async def _same_claim(db: AsyncSession, user_id, agent_id, subject_entity_id, pr
         return None
 
 
-async def _reinforce(db: AsyncSession, row, confidence: float) -> None:
+async def _reinforce(db: AsyncSession, row, confidence: float, pinned: bool = False) -> None:
     row.reinforced = int(getattr(row, "reinforced", None) or 1) + 1
     row.confidence = min(0.99, max(float(getattr(row, "confidence", None) or 0.0), confidence) + 0.05)
     row.last_confirmed_at = _now_utc()
+    if pinned:
+        row.pinned = True
     await db.commit()
 
 
@@ -913,11 +963,13 @@ async def remember(
     predicate: str = "",
     trust: str = "user_said",
     confidence: float | None = None,
+    pinned: bool = False,
 ) -> MemoryPassage | None:
     """Save one fact for this user. It is shared by all of the user's agents unless scope is "agent".
 
     Saying a known fact again reinforces it instead of storing a copy. A fact with the same subject and predicate as
-    an active one replaces it (the old one is kept as history with valid_to set). A rule to alter figures is never
+    an active one at the same level replaces it (the old one is kept as history with valid_to set). ``pinned``: the user
+    asked for it, so it is in every prompt; what replaces a pinned fact is pinned too. A rule to alter figures is never
     saved (agent/integrity.py)."""
     from app.agent.integrity import blocked
 
@@ -941,10 +993,10 @@ async def remember(
     predicate = re.sub(r"[^a-z0-9_]", "", (predicate or "").lower().replace(" ", "_"))[:80]
     twin = await _active_twin(db, user_id, owner.id, text, scope)
     if twin is not None:
-        await _reinforce(db, twin, confidence)
+        await _reinforce(db, twin, confidence, pinned)
         return twin
     if not supersedes_id:
-        same = await _same_claim(db, user_id, owner.id, subject_entity_id, predicate)
+        same = await _same_claim(db, user_id, owner.id, subject_entity_id, predicate, scope)
         supersedes_id = same.id if same is not None else None
     await _ensure_saved_letta(db, user, owner)
     vec = None
@@ -956,11 +1008,12 @@ async def remember(
     retired = None
     if supersedes_id:
         prior = await db.get(MemoryPassage, supersedes_id)
-        # Only a fact this agent can see may be replaced: a user-level fact, or this agent's own note.
-        if prior is not None and _visible_fact(prior, user_id, owner.id):
+        # Only a fact at the same level may be replaced: a user-level fact by one, or this agent's own note by its own.
+        if prior is not None and _visible_fact(prior, user_id, owner.id) and _user_scope(prior.scope) == scope:
             prior.status = STATUS_SUPERSEDED
             prior.valid_to = now
             retired = prior
+            pinned = pinned or bool(getattr(prior, "pinned", False))
         else:
             supersedes_id = None
     row = MemoryPassage(
@@ -980,6 +1033,7 @@ async def remember(
         confidence=confidence,
         reinforced=1,
         valid_from=now,
+        pinned=pinned,
     )
     try:
         # A clash undoes this insert only. Rolling the whole session back expired the turn's own objects (its user, its
@@ -992,7 +1046,7 @@ async def remember(
         # Another turn saved the same fact a moment ago (unique per user): count it as a confirmation instead.
         twin = await _active_twin(db, user_id, owner.id, text, scope)
         if twin is not None:
-            await _reinforce(db, twin, confidence)
+            await _reinforce(db, twin, confidence, pinned)
         return twin
     try:
         from app.memory_engine.consolidate import record
@@ -1054,7 +1108,7 @@ def _need_db(ctx) -> dict | None:
     return None
 
 
-async def remember_fact(ctx, text: str, label: str = "", shared: bool = False) -> dict:
+async def remember_fact(ctx, text: str, label: str = "", shared: bool = False, only_this_agent: bool = False) -> dict:
     missing = _need_db(ctx)
     if missing:
         return missing
@@ -1069,23 +1123,36 @@ async def remember_fact(ctx, text: str, label: str = "", shared: bool = False) -
         return {"error": "Not saved: a rule that changes, hides or invents figures can't be remembered. Figures are always reported as the data has them; tell the user so."}
     tag = (label or "").strip().lower()
     # Memory belongs to the user: every one of their agents reads what any of them saves. `shared` is kept for old
-    # callers; only the per-agent "coding" notes stay with this agent.
+    # callers; only the per-agent "coding" notes, and what the user says is for this agent only, stay with it.
     owner = ctx.agent
+    if only_this_agent:
+        return await _remember_for_agent_only(ctx.db, ctx.user, owner, body, ctx.session_id)
     try:
         from app.org_knowledge import agent_memory
 
         await agent_memory.save(ctx.db, ctx.user, getattr(owner, "id", None), body)
     except Exception:  # noqa: BLE001 - Lumio's own copy below is what counts
         log.info("memoryx save skipped", exc_info=True)
-    if tag in CORE_LABELS:
+    if tag in CORE_LABELS and tag not in standing.ROW_LABELS:
         existing = await read_core(ctx.db, ctx.user, tag, agent=owner)
         merged, changed = await merge_block(tag, existing, body)
         if changed:
             await upsert_core(ctx.db, ctx.user.id, tag, merged, getattr(owner, "id", None))
             await reconcile_related(ctx.db, ctx.user, owner, tag, body)
         return {"ok": True, "kind": "block", "label": tag, "shared": tag in USER_LABELS, "value": merged}
-    await remember(ctx.db, ctx.user.id, "archival", body, getattr(owner, "id", None), scope=SCOPE_USER, trust="user_said")
+    await standing.keep(ctx.db, ctx.user, owner, body, source_session_id=ctx.session_id)
+    await reconcile_related(ctx.db, ctx.user, owner, "learned", body)
     return {"ok": True, "kind": "passage", "shared": True, "text": body}
+
+
+async def _remember_for_agent_only(db: AsyncSession, user: User, agent, body: str, session_id=None) -> dict:
+    """Kept for one agent. It is not sent to Memoryx, which has no agent level in Lumio yet."""
+    if getattr(agent, "id", None) is None:
+        return {"error": "Choose one of your agents first."}
+    row = await standing.keep(db, user, agent, body, only_this_agent=True, source_session_id=session_id)
+    if row is None:
+        return {"error": "Not saved."}
+    return {"ok": True, "saved": True, "kind": "passage", "shared": False, "only_for": agent.name, "text": body}
 
 
 async def recall_memory(ctx, query: str = "", label: str = "") -> dict:
@@ -1097,12 +1164,16 @@ async def recall_memory(ctx, query: str = "", label: str = "") -> dict:
     blocks = await _visible_blocks(ctx.db, ctx.user, owner)
     if tag:
         blocks = [b for b in blocks if b.label == tag]
+    asked_for = tag in standing.ROW_LABELS
     block_rows = [{"kind": "block", "label": b.label, "text": b.value} for b in blocks if b.value]
     q = (query or "").strip()
     try:
-        rows = await _ranked_facts(ctx.db, ctx.user.id, owner.id, q, limit=6) if q else await _newest_facts(
-            ctx.db, ctx.user.id, owner.id, 6
-        )
+        if q:
+            rows = await _ranked_facts(ctx.db, ctx.user.id, owner.id, q, limit=6)
+        elif asked_for:
+            rows = standing.fit(await standing.pinned(ctx.db, ctx.user.id, owner.id))
+        else:
+            rows = await _newest_facts(ctx.db, ctx.user.id, owner.id, 6)
     except Exception:  # noqa: BLE001
         rows = []
     passages = [
@@ -1166,6 +1237,7 @@ async def _forget_everywhere(db: AsyncSession, user: User, owner, needle: str) -
         if len(kept) != len(lines):
             block.value = "\n".join(kept)
             removed.append(f"note:{block.label}")
+    await standing.scrub_old_notes(db, user.id, needle)
     episodes = (
         await db.execute(
             select(MemoryEpisode).where(
@@ -1233,6 +1305,15 @@ async def forget_memory(ctx, memory_id: str = "", label: str = "", text: str = "
             else:
                 await ctx.db.delete(row)
                 removed.append(f"block:{tag}")
+        if tag in standing.ROW_LABELS:
+            # These notes are rows now, no longer split by label: with text, the matching ones; without, "learned"
+            # (everything the user asked to remember) only.
+            low = " ".join((text or "").lower().split())
+            for fact in await standing.pinned(ctx.db, ctx.user.id, owner.id):
+                if (low and low in (fact.text or "").lower()) or (not low and tag == "learned"):
+                    fact.status = STATUS_DELETED
+                    removed.append(f"passage:{fact.id}")
+                    await standing.scrub_old_notes(ctx.db, ctx.user.id, fact.text or "")
     if memory_id:
         try:
             pid = int(str(memory_id).lstrip("#"))
@@ -1243,6 +1324,7 @@ async def forget_memory(ctx, memory_id: str = "", label: str = "", text: str = "
             if row is not None and _visible_fact(row, ctx.user.id, owner.id):
                 row.status = STATUS_DELETED
                 removed.append(f"passage:{pid}")
+                await standing.scrub_old_notes(ctx.db, ctx.user.id, row.text or "")
                 await _forget_letta_text(owner, row.text or "")
     snippet = (text or "").strip()
     if snippet and not memory_id and not tag:
@@ -1314,8 +1396,8 @@ async def read_history(ctx, limit: int = 8, message_id: int = 0) -> dict:
     }
 
 
-async def learn_for_agent(db: AsyncSession, user: User, agent, category: str, fact: str) -> dict:
-    """Store a short, durable preference or fact in the user's memory (the "learned" block, read by all their agents)."""
+async def learn_for_agent(db: AsyncSession, user: User, agent, category: str, fact: str, *, only_this_agent: bool = False, session_id=None) -> dict:
+    """Save what the user asked to remember as a pinned fact all their agents read, or this agent only."""
     if db is None or agent is None or getattr(agent, "user_id", None) != user.id:
         return {"saved": False, "error": "Choose one of your agents first."}
     clean_fact = " ".join((fact or "").split())[:400]
@@ -1328,6 +1410,9 @@ async def learn_for_agent(db: AsyncSession, user: User, agent, category: str, fa
 
     if blocked(clean_fact):
         return {"saved": False, "error": "Not saved: a rule that changes, hides or invents figures can't be remembered. Figures are always reported as the data has them; tell the user so."}
+    body = standing.fact_text(clean_category, clean_fact)
+    if only_this_agent:
+        return await _remember_for_agent_only(db, user, agent, body, session_id)
     try:
         from app.org_knowledge import agent_memory
 
@@ -1335,13 +1420,11 @@ async def learn_for_agent(db: AsyncSession, user: User, agent, category: str, fa
         await agent_memory.save(db, user, agent.id, clean_fact)
     except Exception:  # noqa: BLE001 - Lumio's own copy below is what counts
         log.info("memoryx save skipped", exc_info=True)
-    prior = await read_core(db, user, "learned", agent)
-    # Rewritten like the other core blocks: "moved to Pune" replaces "lives in Bangalore" instead of sitting next to it.
-    value, changed = await merge_block("learned", prior or "", f"{clean_category}: {clean_fact}")
-    if changed:
-        await upsert_core(db, user.id, "learned", value, agent.id)
-        await reconcile_related(db, user, agent, "learned", clean_fact)
-    return {"saved": True, "agent": agent.name, "memory": value}
+    row = await standing.keep(db, user, agent, body, source_session_id=session_id)
+    if row is None:
+        return {"saved": False, "error": "Not saved."}
+    await reconcile_related(db, user, agent, "learned", clean_fact)
+    return {"saved": True, "shared_with": "all of the user's agents", "memory": body}
 
 
 async def list_agent_memory(db: AsyncSession, user: User, agent_id: uuid.UUID) -> dict:

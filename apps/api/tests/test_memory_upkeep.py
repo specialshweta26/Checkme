@@ -143,6 +143,7 @@ async def test_remember_retires_the_replaced_fact_and_writes_no_second_copy(monk
     user = _user()
     agent = _agent(user)
     old = _fact(12, user, agent, "Lives in Bangalore")
+    old.scope = memory.SCOPE_USER
     forgotten = []
     _quiet_remember(monkeypatch, agent, forgotten)
 
@@ -356,41 +357,6 @@ async def test_knowledge_recall_skips_legacy_fact_copies(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_learned_block_replaces_an_outdated_line(monkeypatch):
-    """remember_for_me writes the 'learned' block: a move replaces the old city instead of being appended."""
-    user = _user()
-    agent = _agent(user)
-    saved = {}
-
-    async def read(*_a, **_k):
-        return "- work: Lives in Bangalore and works at Acme\n- routine: Gym on Tuesdays"
-
-    async def upsert(_db, _uid, label, value, _aid):
-        saved[label] = value
-
-    monkeypatch.setattr(memory, "read_core", read)
-    monkeypatch.setattr(memory, "upsert_core", upsert)
-    _llm_reply(monkeypatch, "work: Lives in Pune and works at Acme\nroutine: Gym on Tuesdays")
-    out = await memory.learn_for_agent(object(), user, agent, "work", "Moved to Pune, still at Acme")
-    assert out["saved"] is True
-    assert "Bangalore" not in saved["learned"] and "Pune" in saved["learned"]
-    assert "Gym on Tuesdays" in saved["learned"]
-
-
-@pytest.mark.asyncio
-async def test_learned_block_has_no_size_limit(monkeypatch):
-    """The learned block is uncapped: even with the model down, nothing is trimmed for length."""
-    assert memory.BLOCK_LIMITS["learned"] == (None, None)
-    _llm_reply(monkeypatch, error=RuntimeError("model down"))
-    prior = "\n".join(f"note {i} " + "x" * 80 for i in range(40))
-    value, changed = await memory.merge_block("learned", prior, "Newest note")
-    assert changed is True
-    assert len(value.splitlines()) == 41 and "note 0 " in value and value.endswith("Newest note")
-    long_first = "y" * 5000
-    assert await memory.merge_block("learned", "", long_first) == (long_first, True)
-
-
-@pytest.mark.asyncio
 async def test_a_newer_note_clears_what_it_contradicts_in_related_blocks(monkeypatch):
     """'detailed answers' saved to voice removes 'short one-line answers' from prefs; unrelated lines stay."""
     user = _user()
@@ -501,7 +467,7 @@ async def test_rewrite_prompts_keep_the_parts_of_a_note_that_still_hold(monkeypa
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Lives in Pune\nWorks at Acme"))])
 
     monkeypatch.setattr("app.llm.chat_complete", fake)
-    await memory.merge_block("learned", "Lives in Bangalore and works at Acme", "Lives in Pune now")
+    await memory.merge_block("prefs", "Lives in Bangalore and works at Acme", "Lives in Pune now")
     await memory._drop_contradicted("prefs", "Lives in Bangalore and works at Acme", "Lives in Pune now")
     assert "partly out of date" in prompts[0] and "not the job" in prompts[0]
     assert "only partly out of date" in prompts[1]
