@@ -1,0 +1,587 @@
+"""The user's long-term copy of their memory in Memoryx, for those who chose it (docs/MEMORY.md, docs/ORG_KNOWLEDGE.md).
+
+Postgres is the master copy. ``memory_sync`` records which saved memory is in which Memoryx project, and a worker makes
+Memoryx match: what is active here and missing there is sent, what is gone here is deleted there, and what failed is
+tried again with growing waits. Because it compares the two, every way of saving, correcting, forgetting or merging a
+memory is covered, and so are the memories a user already had when they turned Memoryx on.
+
+Two levels, two identities. Memoryx returns an agent's memories to any search for their user, so its ``agentId`` can't
+keep a note to one agent. What every agent may read is stored under ``userId = <user>``, and an agent's own notes under
+``userId = <user>:agent:<agent>``. Only a service key can name them; with a personal key those notes stay in Lumio.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import and_, case, delete, exists, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
+
+from app.models import KnowledgeBase, MemoryEpisode, MemoryErasure, MemoryPassage, MemoryProvider, MemorySync, User, WorkspaceAgent
+from app.org_knowledge import agent_memory, service
+
+log = logging.getLogger(__name__)
+
+POLL_S = 15
+PLAN_LIMIT = 200  # memories of one kind queued per user, project and pass
+BATCH = 24
+AT_ONCE = 4
+LEASE_S = 600  # a claimed row whose instance stopped is tried again after this
+MAX_WAIT_S = 6 * 3600
+PART_CHARS = 950  # Memoryx cuts a memory at 1,000 characters
+ERASE_DELAY_S = 60  # lets a save that is already on its way land before the erase
+ERASE_KEEP_DAYS = 30
+FACT, EPISODE = "fact", "episode"
+SAVE, DELETE = "save", "delete"
+PENDING, DONE, SKIPPED = "pending", "done", "skipped"
+_SHARED = ("user", "user_shared")
+
+
+class Held(Exception):
+    """It can't go to Memoryx with the key as it is; looked at again much later."""
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def wait_s(attempts: int) -> int:
+    return min(30 * 2 ** max(0, attempts - 1), MAX_WAIT_S)
+
+
+def target_of(kb) -> str:
+    """The project a memory id belongs to. A link edited to point elsewhere must never reuse the old ids there."""
+    return f"{kb.base_url}|{kb.project_id}"
+
+
+def agent_identity(user_id, agent_id) -> str:
+    return f"{user_id}:agent:{agent_id}"
+
+
+async def identity(kb, user, agent_id=None, *, transport=None) -> dict | None:
+    """Who to name to Memoryx for this level, or None when the key can't keep that level apart."""
+    who = await service.acts_as(kb, user, transport=transport)
+    if who is None or agent_id is None:
+        return who
+    return {"userId": agent_identity(user.id, agent_id)} if who else None
+
+
+def parts(text: str) -> list[str]:
+    """The text in pieces Memoryx keeps whole. Later pieces repeat how it starts, so each still says what it is about."""
+    body = " ".join((text or "").split())
+    if len(body) <= PART_CHARS:
+        return [body] if body else []
+    head = body[:120].split(": ")[0].strip()
+    lead = f"{head} (continued): "
+    out, rest = [], body
+    while rest:
+        room = PART_CHARS - (len(lead) if out else 0)
+        cut = len(rest) if len(rest) <= room else (rest.rfind(" ", 0, room) if rest.rfind(" ", 0, room) > 0 else room)
+        out.append((lead if out else "") + rest[:cut].strip())
+        rest = rest[cut:].strip()
+    return out
+
+
+def episode_text(row) -> str:
+    """One past experience as a sentence or two. The agent's reasoning ("thoughts") stays in Lumio."""
+    named = (("", row.observation), ("What was done: ", row.action), ("Result: ", row.result), ("Feedback: ", row.feedback))
+    return " ".join(f"{name}{' '.join(str(value).split()).rstrip('.')}." for name, value in named if str(value or "").strip())
+
+
+class Choices:
+    """Which Memoryx project each of a user's agents keeps memory in."""
+
+    def __init__(self, kbs: dict, default, agents: dict):
+        self.kbs, self.default, self.agents = kbs, default, agents  # agents: {agent id: kb id or None}
+
+    @classmethod
+    async def load(cls, db, user) -> "Choices":
+        rows = (await db.execute(select(MemoryProvider).where(MemoryProvider.user_id == user.id))).scalars().all()
+        if not any(r.provider == agent_memory.MEMORYX and r.knowledge_base_id for r in rows):
+            return cls({}, None, {})
+        kbs = {kb.id: kb for kb, _ in await service.visible(db, user) if kb.enabled and kb.key_enc}
+
+        def usable(row):
+            return row.knowledge_base_id if row.provider == agent_memory.MEMORYX and row.knowledge_base_id in kbs else None
+
+        default = next((usable(r) for r in rows if r.agent_id is None), None)
+        own = {r.agent_id: usable(r) for r in rows if r.agent_id is not None}
+        ids = (await db.execute(select(WorkspaceAgent.id).where(WorkspaceAgent.user_id == user.id))).scalars().all()
+        return cls(kbs, default, {i: own[i] if i in own else default for i in ids})
+
+    def in_use(self) -> set:
+        return {i for i in (self.default, *self.agents.values()) if i is not None}
+
+    def writers(self, kb_id) -> list:
+        return [agent for agent, kb in self.agents.items() if kb == kb_id]
+
+    def kb_for(self, agent_id):
+        """An agent set to "Lumio only" keeps what it learned in Lumio; so does one that no longer exists."""
+        return self.default if agent_id is None else self.agents.get(agent_id)
+
+
+def _writer(kind: str, row):
+    if kind == EPISODE or row.scope not in _SHARED:
+        return row.agent_id
+    return row.written_by  # shared facts are stored on the default agent, whoever wrote them
+
+
+def _level(kind: str, row):
+    """The agent whose own note this is, or None when all the user's agents may read it."""
+    return None if kind == EPISODE or row.scope in _SHARED else row.agent_id
+
+
+def _model(kind: str):
+    return MemoryEpisode if kind == EPISODE else MemoryPassage
+
+
+
+
+def _body(kind: str, row) -> str:
+    return episode_text(row) if kind == EPISODE else (row.text or "")
+
+
+# --- What needs to change -------------------------------------------------------------------------------------------
+
+
+async def plan(db, user) -> int:
+    """Queue what this user's Memoryx copy is missing and what it should no longer hold."""
+    from app.agent.memory import _SECRET_LANGUAGE
+
+    queued = 0
+    # A link that now points at another project: its ids mean nothing there, so start again.
+    synced = (await db.execute(select(MemorySync.knowledge_base_id).where(MemorySync.user_id == user.id).distinct())).scalars().all()
+    for kb in (await db.execute(select(KnowledgeBase).where(KnowledgeBase.id.in_(synced)))).scalars().all() if synced else []:
+        await db.execute(delete(MemorySync).where(MemorySync.user_id == user.id, MemorySync.knowledge_base_id == kb.id,
+                                                  MemorySync.target != target_of(kb)))  # fmt: skip
+    if synced:
+        for kind in (FACT, EPISODE):
+            model = _model(kind)
+            gone = and_(
+                MemorySync.user_id == user.id, MemorySync.kind == kind, MemorySync.op == SAVE,
+                ~exists().where(model.id == MemorySync.source_id, model.user_id == user.id, model.status == "active"),
+            )  # fmt: skip
+            await db.execute(delete(MemorySync).where(gone, MemorySync.remote_id.is_(None), MemorySync.attempts == 0))
+            queued += (
+                await db.execute(
+                    # A row that is being sent right now keeps its lease: the delete follows once that is over.
+                    update(MemorySync).where(gone).values(
+                        op=DELETE, status=PENDING, error="", next_at=case((MemorySync.status == PENDING, MemorySync.next_at), else_=_now()),
+                        attempts=case((MemorySync.status == PENDING, MemorySync.attempts), else_=0))
+                    .execution_options(synchronize_session=False)
+                )
+            ).rowcount or 0  # fmt: skip
+    choices = await Choices.load(db, user)
+    for kb_id in choices.in_use():
+        kb, writers = choices.kbs[kb_id], choices.writers(kb_id)
+        by_default = choices.default == kb_id
+        wanted = {
+            FACT: or_(
+                and_(MemoryPassage.scope.in_(_SHARED),
+                     or_(MemoryPassage.written_by.in_(writers), MemoryPassage.written_by.is_(None) if by_default else False)),
+                and_(MemoryPassage.scope.not_in(_SHARED), MemoryPassage.agent_id.in_(writers)),
+            ) & (MemoryPassage.trust != "third_party"),
+            EPISODE: or_(MemoryEpisode.agent_id.in_(writers), MemoryEpisode.agent_id.is_(None) if by_default else False)
+            & (MemoryEpisode.scope != "group"),
+        }  # fmt: skip
+        for kind, cond in wanted.items():
+            model = _model(kind)
+            known = exists().where(MemorySync.knowledge_base_id == kb_id, MemorySync.user_id == user.id,
+                                   MemorySync.kind == kind, MemorySync.source_id == model.id)  # fmt: skip
+            rows = (
+                await db.execute(select(model).where(model.user_id == user.id, model.status == "active", cond, ~known)
+                                 .order_by(model.id.desc()).limit(PLAN_LIMIT))
+            ).scalars().all()  # fmt: skip
+            for row in rows:
+                body = _body(kind, row)
+                pieces = [] if _SECRET_LANGUAGE.search(body) else parts(body)
+                values = {"user_id": user.id, "knowledge_base_id": kb_id, "target": target_of(kb), "kind": kind,
+                          "source_id": row.id, "agent_id": _level(kind, row), "op": SAVE}  # fmt: skip
+                for n in range(max(1, len(pieces))):
+                    queued += (
+                        await db.execute(
+                            insert(MemorySync).values(**values, part=n, status=PENDING if pieces else SKIPPED)
+                            .on_conflict_do_nothing(constraint="uq_memory_sync_source")
+                        )
+                    ).rowcount or 0  # fmt: skip
+    await db.commit()
+    return queued
+
+
+async def users_to_plan(db) -> list:
+    chosen = select(MemoryProvider.user_id).where(MemoryProvider.provider == agent_memory.MEMORYX, MemoryProvider.knowledge_base_id.is_not(None))
+    return list((await db.execute(chosen.union(select(MemorySync.user_id)))).scalars().all())
+
+
+# --- Making the change ----------------------------------------------------------------------------------------------
+
+
+async def claim(factory, limit: int = BATCH) -> list[tuple]:
+    """Take rows that are due, deletions first. A new memory waits for its user's deletions: Memoryx folds a memory that
+    says nearly the same as one it has into the old one, which would keep the wording that was just corrected."""
+    other = MemorySync.__table__.alias("other")
+    waiting = exists().where(other.c.user_id == MemorySync.user_id, other.c.knowledge_base_id == MemorySync.knowledge_base_id,
+                             other.c.op == DELETE, other.c.status == PENDING, other.c.attempts < 3)  # fmt: skip
+    async with factory() as db:
+        rows = (
+            await db.execute(
+                select(MemorySync)
+                .where(MemorySync.status == PENDING, MemorySync.next_at <= _now(), or_(MemorySync.op == DELETE, ~waiting))
+                .order_by(case((MemorySync.op == DELETE, 0), else_=1), MemorySync.next_at, MemorySync.id)
+                .with_for_update(skip_locked=True)
+                .limit(limit)
+            )
+        ).scalars().all()
+        for row in rows:
+            row.attempts, row.next_at = (row.attempts or 0) + 1, _now() + timedelta(seconds=LEASE_S)
+        out = [(row.id, row.op, row.knowledge_base_id) for row in rows]
+        await db.commit()
+        return out
+
+
+async def _remote_text_id(kb, who: dict, body: str, *, transport=None) -> int | None:
+    """The id of a memory whose save was sent but never confirmed, found by its exact words."""
+    found = await service.call(kb, "POST", f"/projects/{kb.project_id}/memories/search", {**who, "query": body[:500], "limit": 20},
+                               transport=transport)  # fmt: skip
+    result = found.get("result") if isinstance(found.get("result"), dict) else found
+    for m in result.get("memories") or []:
+        if isinstance(m, dict) and m.get("id") and " ".join(str(m.get("memory") or m.get("content") or "").split()) == body:
+            return int(m["id"])
+    return None
+
+
+async def _delete_remote(kb, who: dict, remote_id: int, *, transport=None) -> None:
+    query = f"?userId={who['userId']}" if who.get("userId") else ""
+    try:
+        await service.call(kb, "DELETE", f"/projects/{kb.project_id}/memories/{remote_id}{query}", transport=transport)
+    except service.KnowledgeError:
+        # Already gone there? Memoryx says 404 both for that and for a project the key can't open, so ask for the list.
+        listed = await service.call(kb, "GET", f"/projects/{kb.project_id}/memories{query or '?'}&limit=1", transport=transport)
+        if "memories" not in listed:
+            raise
+        one = None
+        try:
+            one = await service.call(kb, "GET", f"/projects/{kb.project_id}/memories/{remote_id}{query}", transport=transport)
+        except service.KnowledgeError as exc:
+            if "no such" not in str(exc):
+                raise
+        if one is not None:
+            raise
+
+
+async def _save_one(db, row, kb, user, *, transport=None) -> None:
+    source = await db.get(_model(row.kind), row.source_id)
+    choices = await Choices.load(db, user)
+    if source is None or source.status != "active" or choices.kb_for(_writer(row.kind, source)) != kb.id:
+        # Forgotten, or the user switched Memoryx off, while it waited. If an earlier try may have arrived, it is deleted.
+        if row.attempts <= 1:
+            await db.delete(row)
+        else:
+            row.op, row.status, row.next_at, row.attempts = DELETE, PENDING, _now(), 1
+        await db.commit()
+        return
+    pieces = parts(_body(row.kind, source))
+    if row.part >= len(pieces):
+        await db.delete(row)
+        await db.commit()
+        return
+    row_id, level, body, created = row.id, _level(row.kind, source), pieces[row.part], source.created_at
+    meta = {"source": "lumio", "type": row.kind}
+    await db.commit()  # nothing stays open in Postgres while Memoryx answers
+    who = await identity(kb, user, level, transport=transport)
+    if who is None:
+        raise Held("Memoryx needs a service key to keep this apart from other people's or agents' memories.")
+    sent = {**who, "content": body, "infer": False, "metadata": meta}
+    if created is not None:
+        sent["timestamp"] = created.isoformat()
+    data = await service.call(kb, "POST", f"/projects/{kb.project_id}/memories", sent, transport=transport)
+    results = data.get("results") if isinstance(data.get("results"), list) else []
+    remote = next((r.get("id") for r in results if isinstance(r, dict) and r.get("id")), None)
+    if remote is None:
+        raise service.KnowledgeError("Memoryx didn't say where it saved this.")
+    await db.execute(
+        update(MemorySync).where(MemorySync.id == row_id).values(
+            remote_id=int(remote), error="",
+            # Forgotten while it was being sent: the delete can now go, with the id.
+            status=case((MemorySync.op == SAVE, DONE), else_=PENDING),
+            next_at=_now(), attempts=0)
+    )  # fmt: skip
+    await db.commit()
+
+
+async def _delete_one(db, row, kb, user, *, transport=None) -> None:
+    row_id, remote, level = row.id, row.remote_id, row.agent_id
+    body = ""
+    if remote is None:
+        source = await db.get(_model(row.kind), row.source_id)
+        pieces = parts(_body(row.kind, source)) if source is not None else []
+        body = pieces[row.part] if row.part < len(pieces) else ""
+    await db.commit()
+    who = await identity(kb, user, level, transport=transport)
+    if who is None:
+        raise Held("Memoryx needs a service key to change this.")
+    if remote is None and body:
+        remote = await _remote_text_id(kb, who, body, transport=transport)
+    if remote is not None:
+        await _delete_remote(kb, who, remote, transport=transport)
+        # Two memories that say nearly the same are one in Memoryx. The one that stays is sent again in its own words.
+        await db.execute(
+            update(MemorySync)
+            .where(MemorySync.knowledge_base_id == kb.id, MemorySync.user_id == user.id, MemorySync.remote_id == remote,
+                   MemorySync.op == SAVE, MemorySync.id != row_id)
+            .values(remote_id=None, status=PENDING, attempts=0, next_at=_now())
+        )  # fmt: skip
+    await db.execute(delete(MemorySync).where(MemorySync.id == row_id))
+    await db.commit()
+
+
+async def _run_one(factory, row_id: int, *, transport=None) -> bool:
+    """Send one row. False when Memoryx didn't take it."""
+    async with factory() as db:
+        row = await db.get(MemorySync, row_id)
+        if row is None or row.status != PENDING:
+            return True
+        kb, user, attempts = await db.get(KnowledgeBase, row.knowledge_base_id), await db.get(User, row.user_id), row.attempts
+        if kb is None or user is None:
+            return True
+        try:
+            if row.target != target_of(kb):
+                raise service.KnowledgeError("the link changed")  # the next plan clears it
+            if not kb.enabled or not kb.key_enc:
+                raise Held("This knowledge base is turned off.")
+            await (_delete_one if row.op == DELETE else _save_one)(db, row, kb, user, transport=transport)
+            return True
+        except Exception as exc:  # noqa: BLE001 - Lumio's own copy is what replies use; this one is tried again
+            await db.rollback()
+            held = isinstance(exc, Held)
+            reason = str(exc) if held or isinstance(exc, service.KnowledgeError) else type(exc).__name__
+            log.warning("memoryx sync waits: %s", reason)
+            await db.execute(
+                update(MemorySync).where(MemorySync.id == row_id)
+                .values(error=reason[:300], next_at=_now() + timedelta(seconds=MAX_WAIT_S if held else wait_s(attempts)))
+            )  # fmt: skip
+            await db.commit()
+            return held
+
+
+async def send_due(factory, *, transport=None) -> int:
+    """One batch: deletions, then new memories, a few at a time. A project that fails is left alone for this batch."""
+    claimed = await claim(factory)
+    down: set = set()
+    gate = asyncio.Semaphore(AT_ONCE)
+
+    async def go(row_id, kb_id):
+        async with gate:
+            if kb_id in down:
+                async with factory() as db:  # not tried: due again soon, and not counted as a try
+                    await db.execute(update(MemorySync).where(MemorySync.id == row_id).values(
+                        next_at=_now() + timedelta(seconds=30), attempts=MemorySync.attempts - 1))  # fmt: skip
+                    await db.commit()
+                return
+            if not await _run_one(factory, row_id, transport=transport):
+                down.add(kb_id)
+
+    for op in (DELETE, SAVE):
+        await asyncio.gather(*(go(row_id, kb_id) for row_id, row_op, kb_id in claimed if row_op == op))
+    return len(claimed)
+
+
+# --- Erasing --------------------------------------------------------------------------------------------------------
+
+
+def _erasure(kb, who: str) -> MemoryErasure:
+    return MemoryErasure(base_url=kb.base_url, project_id=kb.project_id, key_enc=kb.key_enc, identity=who,
+                         next_at=_now() + timedelta(seconds=ERASE_DELAY_S))  # fmt: skip
+
+
+async def queue_erase_user(db, user) -> int:
+    """Before an account is deleted: queue erasing every identity the user has in every project that holds their memory.
+    The queue keeps its own copy of the encrypted key, because the link itself goes with the account. Not committed here."""
+    synced = (await db.execute(select(MemorySync.knowledge_base_id, MemorySync.agent_id).where(MemorySync.user_id == user.id).distinct())).all()
+    chosen = (await db.execute(select(MemoryProvider.knowledge_base_id).where(
+        MemoryProvider.user_id == user.id, MemoryProvider.knowledge_base_id.is_not(None)))).scalars().all()  # fmt: skip
+    levels = {(kb_id, agent_id) for kb_id, agent_id in synced} | {(kb_id, None) for kb_id in [*chosen, *(k for k, _ in synced)]}
+    kbs = {k.id: k for k in (await db.execute(select(KnowledgeBase).where(KnowledgeBase.id.in_({k for k, _ in levels})))).scalars()}
+    queued = 0
+    for kb_id, agent_id in levels:
+        kb = kbs.get(kb_id)
+        if kb is not None and kb.key_enc:
+            db.add(_erasure(kb, str(user.id) if agent_id is None else agent_identity(user.id, agent_id)))
+            queued += 1
+    return queued
+
+
+async def queue_erase_agent(db, user, agent_id) -> int:
+    """Before an agent is deleted: queue erasing its own notes. What it learned for the user stays. Not committed here."""
+    kb_ids = (await db.execute(select(MemorySync.knowledge_base_id).where(
+        MemorySync.user_id == user.id, MemorySync.agent_id == agent_id).distinct())).scalars().all()  # fmt: skip
+    if not kb_ids:
+        return 0
+    kbs = (await db.execute(select(KnowledgeBase).where(KnowledgeBase.id.in_(kb_ids)))).scalars().all()
+    usable = [kb for kb in kbs if kb.key_enc]
+    db.add_all([_erasure(kb, agent_identity(user.id, agent_id)) for kb in usable])
+    await db.execute(delete(MemorySync).where(MemorySync.user_id == user.id, MemorySync.agent_id == agent_id))
+    return len(usable)
+
+
+async def erase_due(factory, *, transport=None) -> int:
+    """Erase queued identities; retried until Memoryx confirms, or given up after ERASE_KEEP_DAYS."""
+    async with factory() as db:
+        rows = (
+            await db.execute(select(MemoryErasure).where(MemoryErasure.next_at <= _now()).order_by(MemoryErasure.id)
+                             .with_for_update(skip_locked=True).limit(BATCH))
+        ).scalars().all()  # fmt: skip
+        for row in rows:
+            row.attempts, row.next_at = (row.attempts or 0) + 1, _now() + timedelta(seconds=LEASE_S)
+        ids = [row.id for row in rows]
+        await db.commit()
+    erased = 0
+    for row_id in ids:
+        async with factory() as db:
+            row = await db.get(MemoryErasure, row_id)
+            if row is None:
+                continue
+            kb = KnowledgeBase(base_url=row.base_url, project_id=row.project_id, key_enc=row.key_enc)
+            who, attempts, created = row.identity, row.attempts, row.created_at
+            await db.commit()
+            error = ""
+            try:
+                kind = await service.key_kind(kb, transport=transport)
+                if kind == service.SERVICE:
+                    await service.call(kb, "DELETE", f"/projects/{kb.project_id}/memories?userId={who}", transport=transport)
+                    erased += 1
+                elif kind != service.PERSONAL:  # a personal key's memories are its owner's Memoryx account: left alone
+                    error = "Memoryx couldn't say what kind of key this is"
+            except Exception as exc:  # noqa: BLE001
+                error = str(exc) if isinstance(exc, service.KnowledgeError) else type(exc).__name__
+            if error and _now() - created < timedelta(days=ERASE_KEEP_DAYS):
+                await db.execute(update(MemoryErasure).where(MemoryErasure.id == row_id).values(
+                    error=error[:300], next_at=_now() + timedelta(seconds=wait_s(attempts))))  # fmt: skip
+            else:
+                if error:
+                    log.error("memoryx erase given up after %s days: %s", ERASE_KEEP_DAYS, error)
+                await db.execute(delete(MemoryErasure).where(MemoryErasure.id == row_id))
+            await db.commit()
+    return erased
+
+
+# --- Reading --------------------------------------------------------------------------------------------------------
+
+
+def _plain(text: str) -> str:
+    return " ".join(re.findall(r"\w+", (text or "").lower()))
+
+
+async def recall(db, user, agent_id, query: str, local: str = "", *, transport=None) -> str:
+    """``local`` (Lumio's memory) followed by what Memoryx adds for this user and this agent's own notes. Memoryx gets at
+    most RECALL_TIMEOUT_S; whichever level is slow or down is left out. What was forgotten or replaced in Lumio, and what
+    ``local`` already says, is dropped."""
+    kb = await agent_memory.provider_for(db, user, agent_id)
+    q = " ".join(str(query or "").split())[:1000]
+    if kb is None or not q:
+        return local
+    has_own = await db.scalar(select(exists().where(
+        MemorySync.user_id == user.id, MemorySync.knowledge_base_id == kb.id, MemorySync.agent_id == agent_id,
+        MemorySync.remote_id.is_not(None)))) if agent_id is not None else False  # fmt: skip
+
+    async def ask(level) -> dict:
+        async def run():
+            who = await identity(kb, user, level, transport=transport)
+            if who is None:
+                return {}
+            body = {**who, "query": q, "maxTokens": agent_memory.RECALL_TOKENS if level is None else 300}
+            if level is not None:
+                body["include"] = ["memories"]
+            return await service.call(kb, "POST", f"/projects/{kb.project_id}/context", body, transport=transport)
+
+        try:
+            data = await asyncio.wait_for(run(), agent_memory.RECALL_TIMEOUT_S)
+        except Exception as exc:  # noqa: BLE001 - answer with Lumio's memory alone
+            log.info("memoryx recall skipped: %s", type(exc).__name__)
+            return {}
+        return data.get("result") if isinstance(data.get("result"), dict) else {}
+
+    results = await asyncio.gather(*(ask(level) for level in ([None, agent_id] if has_own else [None])))
+    found = {}
+    for result in results:
+        for m in result.get("memories") or []:
+            if isinstance(m, dict) and str(m.get("id") or "").isdigit():
+                found[int(m["id"])] = _plain(str(m.get("content") or m.get("memory") or ""))
+    said = _plain(local)
+    drop = {body for body in found.values() if body and body in said}
+    drop |= {found[i] for i in await _gone(db, user, kb, list(found)) if found[i]}
+    lines = []
+    for result in results:
+        for line in str(result.get("context") or "").strip()[:6000].splitlines():
+            plain = _plain(line)
+            if line.strip() and line not in lines and not any(body in plain for body in drop):
+                lines.append(line)
+    return agent_memory.merge(local, "\n".join(lines), kb.name)
+
+
+async def _gone(db, user, kb, remote_ids: list[int]) -> set[int]:
+    """Which of these Memoryx memories were copies of something no longer active in Lumio."""
+    if not remote_ids:
+        return set()
+    rows = (
+        await db.execute(
+            select(MemorySync.remote_id, or_(
+                and_(MemorySync.kind == FACT, exists().where(MemoryPassage.id == MemorySync.source_id, MemoryPassage.status == "active")),
+                and_(MemorySync.kind == EPISODE, exists().where(MemoryEpisode.id == MemorySync.source_id, MemoryEpisode.status == "active")),
+            )).where(MemorySync.user_id == user.id, MemorySync.knowledge_base_id == kb.id, MemorySync.remote_id.in_(remote_ids))
+        )
+    ).all()  # fmt: skip
+    kept = {remote for remote, active in rows if active}
+    return {remote for remote, _ in rows} - kept
+
+
+async def status(db, user) -> dict:
+    """For the page: whether Memoryx is used, how much of the user's memory is there, and what is still waiting."""
+    choices = await Choices.load(db, user)
+    counts = dict(
+        (await db.execute(select(MemorySync.status, func.count()).where(MemorySync.user_id == user.id).group_by(MemorySync.status))).all()
+    )
+    error = await db.scalar(select(MemorySync.error).where(MemorySync.user_id == user.id, MemorySync.status == PENDING, MemorySync.error != "")
+                            .order_by(MemorySync.updated_at.desc()).limit(1))  # fmt: skip
+    return {"on": bool(choices.in_use()), "saved": counts.get(DONE, 0), "waiting": counts.get(PENDING, 0), "problem": error or ""}
+
+
+# --- Worker ---------------------------------------------------------------------------------------------------------
+
+
+async def sync_once(factory, *, transport=None) -> int:
+    async with factory() as db:
+        users = await users_to_plan(db)
+    for user_id in users:
+        async with factory() as db:
+            try:
+                user = await db.get(User, user_id)
+                if user is not None:
+                    await plan(db, user)
+            except Exception:  # noqa: BLE001 - one user's trouble must not stop the others
+                await db.rollback()
+                log.exception("memoryx plan failed")
+    await erase_due(factory, transport=transport)
+    return await send_due(factory, transport=transport)
+
+
+async def loop() -> None:
+    from app.db import SessionLocal
+
+    await asyncio.sleep(20)
+    while True:
+        busy = 0
+        try:
+            busy = await sync_once(SessionLocal)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.exception("memoryx sync tick failed")
+        await asyncio.sleep(1 if busy >= BATCH else POLL_S)
+
+
+async def start_memoryx_sync() -> asyncio.Task:
+    return asyncio.create_task(loop(), name="memoryx-sync")

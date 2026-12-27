@@ -694,7 +694,7 @@ Inside a job (never in chat) the agent gets `delegate(role, task, agent_name?, t
 ## 11. Memory
 
 Memory belongs to the **user**. All of a user's agents read the same memory, and it never crosses to another user: every
-query filters on `user_id`. The design, and what comes next (Memoryx at both levels, the What I know page), is in
+query filters on `user_id`. The design, and what comes next (the What I know page), is in
 [MEMORY.md](MEMORY.md).
 
 | Level | Holds | Read by | Stored |
@@ -711,7 +711,7 @@ agent-only note instead.
 
 **Levels don't mix.** An agent's own note never replaces a user-level fact, nor the other way round (`_same_claim`,
 `remember`). A turn that saved an agent-only note is marked `remember_agent_only` in its `used_tools`. That turn is not
-extracted, not kept as an episode, not sent to Memoryx, and not found by other agents looking back at earlier chats. The
+extracted, not kept as an episode, and not found by other agents looking back at earlier chats. The
 later turn that repeats the note (the agent is asked about it) is kept back the same way: `standing.gives_away` compares
 the turn's words with that agent's private notes, forgotten ones included. It is a word check, so a paraphrase that
 shares almost no words can still get through; when unsure it keeps the turn private.
@@ -724,7 +724,7 @@ into a pinned fact (the nightly pass adds the embeddings) and moves the note to 
 or removing a fact also removes its line there.
 
 **Recall** (`load_memory`): the blocks, the pinned facts, the 8 other facts closest to the question, earlier chats with
-any agent when the question looks back (`_search_history`), people, episodes and documents, then Memoryx if chosen.
+any agent when the question looks back (`_search_history`), people, episodes and documents, then Memoryx if chosen (`memory_engine/memoryx.py`, which also keeps Memoryx's copy in step: `memory_sync`, `memory_erasures`).
 
 **Meetings** read the user-level facts too (`standing.user_facts`), which include earlier meetings' notes.
 

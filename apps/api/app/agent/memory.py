@@ -829,13 +829,11 @@ async def load_memory(db: AsyncSession, user: User, query: str, agent=None, task
     except Exception:  # noqa: BLE001 - the new stores must not blank the memory already loaded
         log.info("memory engine recall failed", exc_info=True)
     try:
-        from app.org_knowledge import agent_memory
+        from app.memory_engine import memoryx
 
-        # An agent whose memory provider is Memoryx also reads it (docs/ORG_KNOWLEDGE.md "Memory provider"); slow or
+        # An agent whose memory provider is Memoryx also reads it: the user's memory and this agent's own notes. Slow or
         # down means Lumio's memory alone.
-        kb = await agent_memory.provider_for(db, user, owner.id)
-        if kb is not None:
-            assembled = agent_memory.merge(assembled, await agent_memory.recall(db, user, owner.id, query, kb=kb), kb.name)
+        assembled = await memoryx.recall(db, user, owner.id, query, assembled)
     except Exception:  # noqa: BLE001
         log.info("memoryx recall failed", exc_info=True)
     return assembled
@@ -1015,6 +1013,7 @@ async def remember(
     except Exception:  # noqa: BLE001
         pass
     now = _now_utc()
+    written_by = writer.id if agent_id is not None else None
     retired = None
     if supersedes_id:
         prior = await db.get(MemoryPassage, supersedes_id)
@@ -1024,6 +1023,7 @@ async def remember(
             prior.valid_to = now
             retired = prior
             pinned = pinned or bool(getattr(prior, "pinned", False))
+            written_by = written_by or prior.written_by  # a correction on the page stays that agent's
         else:
             supersedes_id = None
     row = MemoryPassage(
@@ -1044,6 +1044,7 @@ async def remember(
         reinforced=1,
         valid_from=now,
         pinned=pinned,
+        written_by=written_by,
     )
     try:
         # A clash undoes this insert only. Rolling the whole session back expired the turn's own objects (its user, its
@@ -1137,12 +1138,6 @@ async def remember_fact(ctx, text: str, label: str = "", shared: bool = False, o
     owner = ctx.agent
     if only_this_agent:
         return await _remember_for_agent_only(ctx.db, ctx.user, owner, body, ctx.session_id)
-    try:
-        from app.org_knowledge import agent_memory
-
-        await agent_memory.save(ctx.db, ctx.user, getattr(owner, "id", None), body)
-    except Exception:  # noqa: BLE001 - Lumio's own copy below is what counts
-        log.info("memoryx save skipped", exc_info=True)
     if tag in CORE_LABELS and tag not in standing.ROW_LABELS:
         existing = await read_core(ctx.db, ctx.user, tag, agent=owner)
         merged, changed = await merge_block(tag, existing, body)
@@ -1156,7 +1151,7 @@ async def remember_fact(ctx, text: str, label: str = "", shared: bool = False, o
 
 
 async def _remember_for_agent_only(db: AsyncSession, user: User, agent, body: str, session_id=None) -> dict:
-    """Kept for one agent. It is not sent to Memoryx, which has no agent level in Lumio yet."""
+    """Kept for one agent. In Memoryx it is stored under that agent's own identity (memory_engine/memoryx.py)."""
     if getattr(agent, "id", None) is None:
         return {"error": "Choose one of your agents first."}
     row = await standing.keep(db, user, agent, body, only_this_agent=True, source_session_id=session_id)
@@ -1342,7 +1337,8 @@ async def forget_memory(ctx, memory_id: str = "", label: str = "", text: str = "
     if removed:
         await ctx.db.commit()
     if snippet:
-        # Memoryx may hold it even when Lumio's copy is gone (it extracts its own memories from each conversation).
+        # Copies of what was removed above are deleted by memory_engine/memoryx.py. This finds what Memoryx extracted by
+        # itself, back when whole conversations were sent to it.
         try:
             from app.org_knowledge import agent_memory
 
@@ -1423,13 +1419,6 @@ async def learn_for_agent(db: AsyncSession, user: User, agent, category: str, fa
     body = standing.fact_text(clean_category, clean_fact)
     if only_this_agent:
         return await _remember_for_agent_only(db, user, agent, body, session_id)
-    try:
-        from app.org_knowledge import agent_memory
-
-        # "Remember that …" is the main way users add memory: an agent on Memoryx keeps a copy there too.
-        await agent_memory.save(db, user, agent.id, clean_fact)
-    except Exception:  # noqa: BLE001 - Lumio's own copy below is what counts
-        log.info("memoryx save skipped", exc_info=True)
     row = await standing.keep(db, user, agent, body, source_session_id=session_id)
     if row is None:
         return {"saved": False, "error": "Not saved."}

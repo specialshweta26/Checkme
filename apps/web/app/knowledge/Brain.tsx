@@ -282,7 +282,7 @@ export function Brain({ kbId, kbName, onClose }: { kbId: string; kbName: string;
             </div>
           ) : (
             <p className="muted">
-              Nothing to draw yet. Chat with an agent whose memory is on Memoryx, or build the knowledge graph for this project in Memoryx, then refresh.
+              Nothing to draw yet. Ask an agent whose memory is on Memoryx to remember something, or build the knowledge graph for this project in Memoryx, then refresh.
             </p>
           )}
         </>
@@ -305,7 +305,7 @@ export function Brain({ kbId, kbName, onClose }: { kbId: string; kbName: string;
             ))}
           </div>
         ) : (
-          <p className="muted">Memoryx has no memories about you in this project yet. They appear here after you chat with an agent whose memory is on Memoryx.</p>
+          <p className="muted">Memoryx has no memories about you in this project yet. What an agent on Memoryx remembers appears here within a minute.</p>
         )
       ) : null}
       {data && tab === "wiki" ? (

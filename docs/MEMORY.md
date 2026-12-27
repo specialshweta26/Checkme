@@ -1,7 +1,7 @@
 # Lumio memory: one memory per user, with MemoryX for the long term
 
-Status: approved 27 Dec 2026 with the recommended choice for both decisions. **Phase 1 is built** (docs/LLD.md section 11);
-phases 2 and 3 are not. "Where Lumio is today" describes the state before phase 1, whose points 1 to 6 it fixes, except
+Status: approved 27 Dec 2026 with the recommended choice for both decisions. **Phases 1 and 2 are built** (docs/LLD.md section 11);
+phase 3 is not. "Where Lumio is today" describes the state before phase 1, whose points 1 to 6 it fixes, except
 that notes on how to answer (`voice`, `prefs`) reach the What I know page in phase 3.
 
 ## The two names
@@ -73,14 +73,23 @@ MemoryX's `agentId` is not enough. A search with a user but no agent returns tha
 A reply asks MemoryX for the user's memory and that agent's, and nothing else.
 
 This separation needs a MemoryX **service key**. A personal key ignores `userId` and puts everyone in one pile. Lumio
-will check this when MemoryX is switched on for memory, using a throwaway memory it then deletes, and refuse a
-personal key.
+asks MemoryX which kind a key is (`service.key_kind`). Team links refuse a personal key. On a person's own link a personal
+key still works for the user level; agent-only notes then stay in Lumio, because that key cannot keep them apart.
 
 ### Saving
 
-1. Save to Postgres, and in the same transaction add a row to a new `memory_sync` table.
-2. A worker sends it to MemoryX and stores the id MemoryX gives it. Failures are retried with growing waits.
-3. Edits, replacements and deletions follow the same route, using that id.
+1. Save to Postgres. Nothing else happens in the request.
+2. Every 15 seconds a worker (`memory_engine/memoryx.py`) compares each opted-in user's active memories with
+   `memory_sync`, which records what is in MemoryX and under which id. What is missing there is sent; what is no longer
+   active here is deleted there. Failures are retried with growing waits, up to 6 hours apart.
+3. Because it compares, every way of saving, correcting, merging or forgetting is covered, and so are the memories a user
+   had before turning MemoryX on. (The first design had each of those places queue its own change.)
+4. Deletions go before additions: MemoryX folds a memory that says nearly the same as an existing one into it, which
+   would keep the wording that was just corrected.
+5. MemoryX cuts a memory at 1,000 characters, so long ones (meeting notes) are sent in pieces.
+
+An agent set to "Lumio only" sends nothing it learned. A shared fact records who learned it (`written_by`); facts older
+than that column follow the user's default. Turning MemoryX off leaves what is there, and forgetting still reaches it.
 
 ### Recall
 
@@ -108,6 +117,8 @@ date" or how many are waiting.
 
 - `learned` lines become user facts. The old note is kept until the new rows are checked. Running it twice is safe.
 - Existing facts are sent to MemoryX in small batches, only for users who have it on.
+- Notes on how to answer (`voice`, `prefs`) are not rows yet, so they are not sent until phase 3.
+- Promises Lumio found in sent mail are saved as facts about the user, so they are sent too.
 - Memories MemoryX extracted from earlier chats stay there, and are listed on the page so the user can delete them.
 
 ### Cost

@@ -252,26 +252,6 @@ async def test_an_agent_only_turn_leaves_no_shared_memory(factory, monkeypatch):
         assert await memory_extract.process_job(db, job) == "done"
 
 
-async def test_an_agent_only_note_is_not_sent_to_memoryx(factory, monkeypatch):  # noqa: F811
-    from app.agent import memory
-
-    sent = []
-
-    async def save(_db, _user, _agent_id, body):
-        sent.append(body)
-
-    monkeypatch.setattr("app.org_knowledge.agent_memory.save", save)
-    user, (_chief, dev) = await _user_with_agents(factory, "Dev")
-    ctx = SimpleNamespace(user=user, agent=dev, session_id=None)
-    async with factory() as db:
-        ctx.db = db
-        await memory.learn_for_agent(db, user, dev, "preference", "Only Dev knows this", only_this_agent=True)
-        await memory.remember_fact(ctx, "Only Dev knows this too", label="prefs", only_this_agent=True)
-        assert sent == []
-        await memory.learn_for_agent(db, user, dev, "preference", "Everyone knows this")
-        assert sent == ["Everyone knows this"]
-
-
 async def test_meetings_read_saved_facts_and_earlier_meeting_notes(factory):  # noqa: F811
     from app.agent import memory
     from app.meetings import service as meetings
