@@ -694,8 +694,7 @@ Inside a job (never in chat) the agent gets `delegate(role, task, agent_name?, t
 ## 11. Memory
 
 Memory belongs to the **user**. All of a user's agents read the same memory, and it never crosses to another user: every
-query filters on `user_id`. The design, and what comes next (the What I know page), is in
-[MEMORY.md](MEMORY.md).
+query filters on `user_id`. The design is in [MEMORY.md](MEMORY.md).
 
 | Level | Holds | Read by | Stored |
 | --- | --- | --- | --- |
@@ -717,7 +716,12 @@ the turn's words with that agent's private notes, forgotten ones included. It is
 shares almost no words can still get through; when unsure it keeps the turn private.
 
 **Notes that are still blocks** (`memory_blocks`): `voice`, `prefs` and the inbox voices are one copy per user, on the
-default agent. `coding` is per agent. What I know does not list these yet.
+default agent. `coding` is per agent. What I know edits the user's own under "How I like answers".
+
+**What I know** (`/memory`, `memory_engine/routes.py` and `know.py`): `GET /memory/facts?section=about|meetings|agent`,
+`POST /memory/facts/{id}/level` (one agent, or all), `GET|PUT /memory/style`, `GET /memory/download` (Markdown) and
+`POST /memory/reset` (`{"confirm": "RESET"}`). A meeting's notes are found by the `memory_id` in `meetings.notes`. A person's
+card and the meeting prep use shared facts only, because every agent reads them.
 
 **Old notes.** `learned`, `people` and `work` were free-text blocks. At each start `db._notes_to_facts` turns every line
 into a pinned fact (the nightly pass adds the embeddings) and moves the note to `<label>_old`, a safety copy no prompt reads. It is safe to run again. Forgetting

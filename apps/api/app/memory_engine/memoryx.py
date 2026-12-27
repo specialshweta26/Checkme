@@ -246,6 +246,18 @@ async def forget_chats(db, user, needle: str) -> int:
     return gone
 
 
+async def drop_chats(db, user) -> int:
+    """The user reset their memory: take every sent turn out of Memoryx, with what it drew from them. The chats stay in
+    Lumio. Not committed here."""
+    rows = (await db.execute(select(MemorySync).where(MemorySync.user_id == user.id, MemorySync.kind == CHAT, MemorySync.op == SAVE))).scalars().all()
+    for row in rows:
+        if row.status == PENDING and not row.attempts:
+            await db.delete(row)  # never sent
+        else:
+            _drop_chat(row)
+    return len(rows)
+
+
 def _drop_chat(row) -> None:
     row.op, row.next_at, row.error = DELETE, max(row.next_at, (row.updated_at or _now()) + timedelta(seconds=SETTLE_S)), ""
     if row.status != PENDING:

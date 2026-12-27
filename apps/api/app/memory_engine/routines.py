@@ -79,7 +79,8 @@ async def meeting_prep(db: AsyncSession, user, event: dict, now: datetime | None
         seen.add(e.id)
         facts = (await db.execute(
             select(MemoryPassage.text).where(MemoryPassage.user_id == user.id, MemoryPassage.status == "active",
-                                             MemoryPassage.subject_entity_id == e.id)
+                                             MemoryPassage.subject_entity_id == e.id,
+                                             MemoryPassage.scope.in_(("user", "user_shared")))
             .order_by(MemoryPassage.confidence.desc(), MemoryPassage.id.desc()).limit(PREP_FACTS)
         )).scalars().all()
         promises = [f for f in facts if f.lower().startswith("the user promised")]

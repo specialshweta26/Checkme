@@ -1206,6 +1206,9 @@ input.tasks-search { width: min(260px, 100%); }
 .status-dot.paused::before { background: var(--highlight); }
 .status-dot.completed::before, .status-dot.ok::before { background: var(--ok); }
 .task-actions { display: flex; align-items: flex-start; gap: 2px; }
+.memory-level { margin-top: 10px; font-size: var(--text-sm); }
+.memory-level select { width: auto; max-width: 100%; }
+.memory-reset { margin-bottom: var(--space-4); }
 .task-detail {
   grid-column: 1 / -1;
   padding-top: 8px;
