@@ -377,6 +377,10 @@ async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
         job.last_error = "missing user or agent"
         return job.status
     user_text, assistant_text, pending, quiet = await _turn_parts(db, job)
+    if not quiet:
+        # Asked about its own private note, an agent repeats it in an ordinary turn.
+        notes = (await standing.private_notes(db, user, [agent.id])).get(agent.id)
+        quiet = standing.gives_away(f"{user_text} {assistant_text}", notes)
     if quiet:
         # "Forget everything about Priya" mentions Priya: extracting from that turn saved "Priya Nair is a person"
         # right after she was forgotten. An agent-only turn would become an episode every agent reads.

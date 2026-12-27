@@ -308,3 +308,67 @@ def test_only_the_newest_pinned_facts_that_fit_go_in_the_prompt():
 
     rows = [SimpleNamespace(id=i, text="x" * 99) for i in range(10)]
     assert [r.id for r in fit(rows, max_chars=300)] == [7, 8, 9]
+
+
+async def test_a_later_turn_that_repeats_a_private_note_is_private_too(factory, monkeypatch):  # noqa: F811
+    """Found live: asked about its own note, the agent answered with it, and another agent found that answer."""
+    from app.agent import memory, memory_extract
+    from app.memory_engine import episodes
+    from app.models import MemoryEpisode, MemoryExtractJob
+
+    user, (_chief, home, dev) = await _user_with_agents(factory, "Home", "Dev")
+    ran = []
+
+    async def extract(user_text, *_a, **_k):
+        ran.append(user_text)
+        return {}
+
+    async def record(_db, _user, _agent, user_text, *_a, **_k):
+        ran.append(user_text)
+
+    async def capture(_db, _user, _agent, user_text, *_a, **_k):
+        ran.append(user_text)
+
+    monkeypatch.setattr(memory_extract, "_extract_json", extract)
+    monkeypatch.setattr("app.memory_engine.episodes.record_turn", record)
+    monkeypatch.setattr("app.org_knowledge.agent_memory.capture_turn", capture)
+    monkeypatch.setattr("app.db.SessionLocal", factory)
+    question = "what did I say last time about the garden bird, the finch"
+    async with factory() as db:
+        await memory.learn_for_agent(db, user, dev, "preference", "Test's favourite garden bird is the walnut finch", only_this_agent=True)
+
+        async def finished(agent, said, reply):
+            rid = await _chat(db, user, agent, said, reply)
+            job = MemoryExtractJob(user_id=user.id, agent_id=agent.id, request_id=rid, status="running", payload={})
+            db.add(job)
+            await db.commit()
+            assert await memory_extract.process_job(db, job) == "done"
+
+        await finished(dev, "What is my favourite garden bird?", "Your favourite garden bird is the walnut finch.")
+        await finished(dev, "Which one do I like?", "The walnut finch.")
+        assert ran == []
+        await finished(dev, "Where is the garden party?", "In Pune on Friday.")  # one shared word is not the note
+        assert set(ran) == {"Where is the garden party?"}
+        assert "walnut" not in " ".join(await memory._search_history(db, user.id, home.id, question, limit=9))
+        assert "garden party" in " ".join(await memory._search_history(db, user.id, home.id, question, limit=9))
+        assert "walnut" in " ".join(await memory._search_history(db, user.id, dev.id, question, limit=9))
+        # A finished task that repeats it is not kept for everyone either.
+        state = {"user_id": str(user.id), "agent_id": str(dev.id), "skill_name": "Birds", "result": "Ordered a walnut finch print"}
+        await episodes.save_outcome(state, ok=True)
+        assert (await db.execute(select(MemoryEpisode).where(MemoryEpisode.user_id == user.id))).scalars().all() == []
+        # Forgetting the note does not open up the old chat.
+        ctx = SimpleNamespace(db=db, user=user, agent=dev, session_id=None)
+        assert (await memory.forget_memory(ctx, text="walnut finch"))["ok"]
+        assert "walnut" not in " ".join(await memory._search_history(db, user.id, home.id, question, limit=9))
+        # Home hearing it from the user is Home's own chat.
+        await finished(home, "I love the walnut finch in my garden", "Lovely bird.")
+        assert "I love the walnut finch in my garden" in ran
+
+
+def test_what_gives_a_private_note_away():
+    from app.memory_engine.standing import _telling, gives_away
+
+    short, long = _telling("The codename is Falcon"), _telling("Send the Friday board report to Asha before noon")
+    assert gives_away("It's Falcon.", [short]) and not gives_away("It is on Friday", [short, long])
+    assert gives_away("Asha gets the board report", [long])
+    assert not gives_away("anything", None)

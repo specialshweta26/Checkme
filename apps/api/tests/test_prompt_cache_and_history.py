@@ -140,6 +140,7 @@ async def test_a_reply_waiting_for_approval_is_not_saved_as_an_episode(monkeypat
     monkeypatch.setattr(memory_extract, "known_facts", lambda *a, **k: _async([]))
     monkeypatch.setattr(memory_extract, "_extract_json", lambda *a, **k: _async({}))
     monkeypatch.setattr(memory_extract, "read_core", lambda *a, **k: _async(""))
+    monkeypatch.setattr("app.memory_engine.standing.private_notes", lambda *a, **k: _async({}))
 
     def db_with(rows):
         class Rows:

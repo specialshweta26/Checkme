@@ -244,4 +244,11 @@ async def save_outcome(state: dict, *, ok: bool) -> None:
                 sid = uuid.UUID(str(session_id))
             except (TypeError, ValueError):
                 sid = None
+        from app.memory_engine import standing
+        from app.models import User
+
+        user = await db.get(User, uid) if aid else None
+        kept = (await standing.private_notes(db, user, [aid])).get(aid) if user is not None else None
+        if standing.gives_away(" ".join(str(v) for v in episode.values()), kept):
+            return  # every agent reads episodes; this one repeats a note kept for one agent
         await save_episode(db, uid, aid, episode, session_id=sid)

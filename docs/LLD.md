@@ -712,7 +712,9 @@ agent-only note instead.
 **Levels don't mix.** An agent's own note never replaces a user-level fact, nor the other way round (`_same_claim`,
 `remember`). A turn that saved an agent-only note is marked `remember_agent_only` in its `used_tools`. That turn is not
 extracted, not kept as an episode, not sent to Memoryx, and not found by other agents looking back at earlier chats. The
-mark covers that turn only: repeating the note in a later message is an ordinary turn.
+later turn that repeats the note (the agent is asked about it) is kept back the same way: `standing.gives_away` compares
+the turn's words with that agent's private notes, forgotten ones included. It is a word check, so a paraphrase that
+shares almost no words can still get through; when unsure it keeps the turn private.
 
 **Notes that are still blocks** (`memory_blocks`): `voice`, `prefs` and the inbox voices are one copy per user, on the
 default agent. `coding` is per agent. What I know does not list these yet.
