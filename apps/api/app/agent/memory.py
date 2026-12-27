@@ -671,8 +671,8 @@ async def _agent_only_turns(db: AsyncSession, user_id, request_ids: set) -> set:
 
 
 async def _search_history(db: AsyncSession, user_id, agent_id, query: str, limit: int = 3) -> list[str]:
-    """Lines from the user's earlier chats with any of their agents. A turn that saved something for one agent only is
-    found by that agent alone."""
+    """Lines from the user's earlier chats with any of their agents. A turn that saved something for one agent only,
+    or repeats it, is found by that agent alone."""
     q = " ".join((query or "").split())[:80]
     if not q:
         return []
@@ -692,6 +692,9 @@ async def _search_history(db: AsyncSession, user_id, agent_id, query: str, limit
         if tokens:
             stmt = stmt.where(or_(*[ChatMessage.content.ilike(f"%{tok}%") for tok in tokens]))
         rows = (await db.execute(stmt)).all()
+        others = {sess.agent_id for _m, sess in rows if sess.agent_id != agent_id}
+        user = await db.get(User, user_id) if others else None
+        notes = await standing.private_notes(db, user, others) if user is not None else {}
         private = await _agent_only_turns(db, user_id, {m.request_id for m, sess in rows if sess.agent_id != agent_id})
     except Exception:  # noqa: BLE001
         return []
@@ -702,8 +705,11 @@ async def _search_history(db: AsyncSession, user_id, agent_id, query: str, limit
         if meta.get("in_progress") or meta.get("peer"):
             continue
         kept_private = message.request_id in private or standing.AGENT_ONLY_MARK in (meta.get("used_tools") or [])
-        if sess.agent_id != agent_id and kept_private:
-            continue
+        if sess.agent_id != agent_id:
+            # A later turn may repeat the note ("What's my codename?" "Falcon"), and so may the chat's title.
+            told = f"{getattr(sess, 'title', None) or ''} {message.content or ''}"
+            if kept_private or standing.gives_away(told, notes.get(sess.agent_id)):
+                continue
         body = " ".join((message.content or "").split())[:220]
         if not body or body in seen:
             continue
@@ -743,7 +749,11 @@ def _assemble_memory_text(blocks: list, facts: list, history: list[str] | None =
         parts.extend(f"{b.label}: {b.value.strip()}" for b in standing_blocks)
         for row in facts:
             about = getattr(row, "subject_name", "")
-            tag = f"about {about}" if about else ("agent note" if getattr(row, "scope", SCOPE_USER) == SCOPE_AGENT else "fact")
+            if getattr(row, "scope", SCOPE_USER) == SCOPE_AGENT and getattr(row, "pinned", False):
+                about, private = "", True
+            else:
+                private = False
+            tag = "just for you, don't tell other agents" if private else f"about {about}" if about else ("agent note" if getattr(row, "scope", SCOPE_USER) == SCOPE_AGENT else "fact")
             parts.append(f"- [{tag}] {row.text.strip()}")
     parts.extend(f"{b.label}: {b.value.strip()}" for b in other)
     if history:

@@ -73,6 +73,50 @@ def _words(text: str) -> set[str]:
     return set(re.findall(r"\w+", (text or "").lower()))
 
 
+_COMMON = set(
+    "the and for with that this from are was were has have had his her hers their them they you your our ours who what "
+    "when where which will would can could should may not but all any use uses used using user users user's name named "
+    "call called said says say tell told always never only just about into over than then also does did been being "
+    "favourite favorite prefer prefers preference like likes want wants my mine is it its in on at to of as by or an be".split()
+)
+
+
+def _telling(text: str) -> set[str]:
+    """The words of a note that give it away."""
+    return {w for w in _words(text) if w not in _COMMON and (len(w) > 2 or w.isdigit())}
+
+
+async def private_notes(db, user, agent_ids) -> dict:
+    """{agent id: the words that give away each note the user kept for that agent only}. Forgotten and replaced notes
+    count too: they were private when the chat about them happened."""
+    from app.agent.memory import SCOPE_AGENT
+
+    ids = [i for i in set(agent_ids) if i is not None]
+    if not ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(MemoryPassage.agent_id, MemoryPassage.text).where(
+                MemoryPassage.user_id == user.id, MemoryPassage.agent_id.in_(ids), MemoryPassage.scope == SCOPE_AGENT,
+                MemoryPassage.pinned.is_(True))
+        )
+    ).all()  # fmt: skip
+    own_name = _words(getattr(user, "display_name", "") or "")
+    out: dict = {}
+    for agent_id, body in rows:
+        words = _telling(body) - own_name
+        if words:
+            out.setdefault(agent_id, []).append(words)
+    return out
+
+
+def gives_away(text: str, notes: list | None) -> bool:
+    """Whether ``text`` repeats enough of a private note to give it away: a third of its telling words, and at least two
+    when it has four or more. It leans towards keeping a turn private; the cost is one turn the others don't learn from."""
+    said = _words(text)
+    return any(len(words & said) >= max(2 if len(words) > 3 else 1, -(-len(words) // 3)) for words in notes or [])
+
+
 async def _replaced_by(rows: list, newer: str) -> list[tuple[int, str]]:
     """(id, the part that still holds) for each row that ``newer`` makes out of date. An unclear answer replaces
     nothing, and a kept part may only use the row's own words."""
