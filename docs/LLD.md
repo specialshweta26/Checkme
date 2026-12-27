@@ -718,7 +718,7 @@ mark covers that turn only: repeating the note in a later message is an ordinary
 default agent. `coding` is per agent. What I know does not list these yet.
 
 **Old notes.** `learned`, `people` and `work` were free-text blocks. At each start `db._notes_to_facts` turns every line
-into a pinned fact and moves the note to `<label>_old`, a safety copy no prompt reads. It is safe to run again. Forgetting
+into a pinned fact (the nightly pass adds the embeddings) and moves the note to `<label>_old`, a safety copy no prompt reads. It is safe to run again. Forgetting
 or removing a fact also removes its line there.
 
 **Recall** (`load_memory`): the blocks, the pinned facts, the 8 other facts closest to the question, earlier chats with

@@ -185,6 +185,24 @@ async def test_old_notes_become_facts_once(factory):  # noqa: F811
         assert old == note + "\nVegetarian"
 
 
+async def test_converted_facts_become_searchable_by_meaning(factory):  # noqa: F811
+    from app import db as app_db
+    from app.memory_engine.consolidate import embed_missing
+    from app.models import MemoryBlock
+
+    user, (chief,) = await _user_with_agents(factory)
+    async with factory() as db:
+        db.add(MemoryBlock(user_id=user.id, agent_id=chief.id, label="learned", value="Likes tea\nLikes maps"))
+        await db.commit()
+    async with factory.kw["bind"].begin() as conn:
+        await app_db._migrate_user_memory(conn)
+    async with factory() as db:
+        assert await embed_missing(db, user.id) == 2
+        await db.commit()
+        assert all(r.embedding is not None for r in await _rows(db, user.id))
+        assert await embed_missing(db, user.id) == 0
+
+
 async def _chat(db, user, agent, said: str, reply: str, tools: list[str] | None = None) -> str:
     from app.models import ChatMessage, ChatSession
 
