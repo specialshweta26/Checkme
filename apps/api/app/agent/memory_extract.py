@@ -391,6 +391,17 @@ async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
         job.status = "done"
         job.last_error = ""
         return job.status
+    if not pending:
+        try:
+            from app.memory_engine import memoryx
+
+            # Before Lumio's own extraction, so a failed one never keeps the turn from Memoryx. A retry queues it once.
+            async with db.begin_nested():  # a failure undoes only this, not the job
+                queued = await memoryx.queue_chat(db, user, agent, job.request_id)
+            if queued:
+                await db.commit()
+        except Exception:  # noqa: BLE001 - a copy; the extract job still succeeds
+            log.warning("memoryx chat not queued", exc_info=True)
     known = await known_facts(db, user, agent, f"{user_text}\n{assistant_text}"[:2000])
     try:
         # What remember_for_me already saved this turn: the extractor must not store it a second time.

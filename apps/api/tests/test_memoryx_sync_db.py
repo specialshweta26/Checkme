@@ -13,7 +13,7 @@ import httpx
 import pytest
 from sqlalchemy import func, select, text, update
 
-from tests.test_standing_memory_db import model  # noqa: F401
+from tests.test_standing_memory_db import _chat, model  # noqa: F401
 from tests.test_user_memory_db import _user_with_agents, factory  # noqa: F401
 
 URL = os.environ.get("CHECKME_TEST_DATABASE_URL", "")
@@ -28,7 +28,7 @@ class FakeMemoryx:
     """One Memoryx server. ``kind`` is its key's kind; ``down`` makes it unreachable; ``lose_reply`` saves, then fails."""
 
     def __init__(self, kind="service"):
-        self.kind, self.down, self.lose_reply, self.memories, self.seen, self.next = kind, False, False, {}, [], 100
+        self.kind, self.down, self.lose_reply, self.memories, self.messages, self.seen, self.next = kind, False, False, {}, {}, [], 100
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         path, body = request.url.path, json.loads(request.content or b"{}")
@@ -41,6 +41,17 @@ class FakeMemoryx:
         who = (project, (body.get("userId") or request.url.params.get("userId") or "owner") if self.kind == "service" else "owner")
         mine = {i: m for i, m in self.memories.items() if m["who"] == who}
         tail = path.split(f"/projects/{project}")[1]
+        if tail == "/memories" and request.method == "POST" and body.get("messages"):
+            for m in body["messages"]:
+                self.messages[m["id"]] = {"who": who, "content": m["content"]}
+            self.next += 1  # and what it draws from them by itself
+            self.memories[self.next] = {"who": who, "content": "Drawn from: " + body["messages"][0]["content"], "from": body["messages"][0]["id"]}
+            return httpx.Response(200, json={"ok": True, "eventId": "e1", "status": "PENDING", "results": []})
+        if tail == "/memories/forget-messages":
+            for i in [i for i in body["ids"] if self.messages.get(i, {}).get("who") == who]:
+                del self.messages[i]
+                self.memories = {n: m for n, m in self.memories.items() if m.get("from") != i}
+            return httpx.Response(200, json={"ok": True})
         if tail == "/memories" and request.method == "POST":
             content = " ".join(body["content"].split())[:1000]
             same = next((i for i, m in mine.items() if _norm(m["content"])[:40] == _norm(content)[:40]), None)
@@ -54,12 +65,15 @@ class FakeMemoryx:
         if tail == "/memories" and request.method == "DELETE":
             for i in mine:
                 del self.memories[i]
+            self.messages = {i: m for i, m in self.messages.items() if m["who"] != who}
             return httpx.Response(200, json={"ok": True, "deleted": len(mine)})
         listed = [{"id": i, "content": m["content"]} for i, m in mine.items()]
         if tail in ("/memories", "/memories/search"):
             return httpx.Response(200, json={"ok": True, "memories": listed})
         if tail == "/context":
-            return httpx.Response(200, json={"ok": True, "result": {"context": "\n".join(f"- {m['content']}" for m in listed), "memories": listed}})
+            said = [{"content": m["content"]} for m in self.messages.values() if m["who"] == who]
+            return httpx.Response(200, json={"ok": True, "result": {
+                "context": "\n".join(f"- {m['content']}" for m in [*listed, *said]), "memories": listed, "messages": said}})  # fmt: skip
         one = int(tail.rsplit("/", 1)[1])
         if one not in self.memories or self.memories[one]["who"][0] != project:
             return httpx.Response(404, json={"error": "Unknown memory"})
@@ -144,7 +158,7 @@ async def test_each_level_has_its_own_identity_and_users_stay_apart(setup):
         assert "haiku" in for_dev and "Fridays" in for_dev
         assert "Fridays" in for_home and "haiku" not in for_home and "peanuts" not in for_home
         assert "peanuts" in for_ben and "Fridays" not in for_ben and "haiku" not in for_ben
-        assert await memoryx.status(db, ana) == {"on": True, "saved": 2, "waiting": 0, "problems": []}
+        assert await memoryx.status(db, ana) == {"on": True, "saved": 2, "conversation_turns": 0, "waiting": 0, "problems": []}
     before = len(s.remote.seen)
     await s.run()
     assert len(s.remote.seen) == before  # nothing is sent twice
@@ -248,21 +262,15 @@ async def test_a_save_whose_reply_was_lost_can_still_be_forgotten(setup):
     assert s.remote.held(user.id) == []
 
 
-async def test_meeting_notes_and_task_summaries_are_sent_and_chats_are_not(setup, monkeypatch):
-    from app.agent import memory_extract
+async def test_meeting_notes_and_task_summaries_are_sent(setup):
     from app.meetings import service as meetings
     from app.memory_engine import episodes
-    from app.models import Meeting, MemoryExtractJob
+    from app.models import Meeting
 
     s = setup
     user, (_c, home) = await _user_with_agents(s.factory, "Home")
     await s.link(user)
 
-    async def nothing(*_a, **_k):
-        return {}
-
-    monkeypatch.setattr(memory_extract, "_extract_json", nothing)
-    monkeypatch.setattr("app.memory_engine.episodes.record_turn", nothing)
     async with s.factory() as db:
         m = Meeting(user_id=user.id, title="Launch review", status="done", notes={"summary": "We agreed the launch plan. " * 45, "decisions": ["Ship on Monday"]})
         db.add(m)
@@ -270,18 +278,14 @@ async def test_meeting_notes_and_task_summaries_are_sent_and_chats_are_not(setup
         assert await meetings.remember_meeting(db, m)
         await episodes.save_episode(db, user.id, home.id, {"observation": "Asked for the stock report", "thoughts": "private reasoning", "result": "Sent to Asha"})
         await episodes.save_episode(db, user.id, home.id, {"observation": "Said in a group chat"}, scope="group")
-        db.add(job := MemoryExtractJob(user_id=user.id, agent_id=home.id, request_id="r", status="running",
-                                       payload={"user_text": "I had a long day at the harbour", "assistant_text": "Rest well."}))  # fmt: skip
         await db.commit()
-        assert await memory_extract.process_job(db, job) == "done"
     await s.run()
     held = s.remote.held(user.id)
     said = " ".join(held)
     assert "Ship on Monday" in said and any(h.startswith("Meeting “Launch review” on") and "(continued): " in h for h in held)
     assert max(map(len, held)) <= 1000
     assert "Asked for the stock report. Result: Sent to Asha." in held
-    assert "private reasoning" not in said and "group chat" not in said and "harbour" not in said
-    assert not any("messages" in body for _m, _p, body in s.remote.seen)
+    assert "private reasoning" not in said and "group chat" not in said
     # Rewritten notes replace every piece of the old ones.
     async with s.factory() as db:
         m = await db.get(Meeting, m.id)
@@ -494,3 +498,101 @@ async def test_a_note_the_key_cant_keep_apart_never_blocks_the_rest(setup):
         await db.commit()
     await s.run(rounds=2, due=False)
     assert "pun" in " ".join(s.remote.held(f"{user.id}:agent:{dev.id}"))
+
+
+@pytest.fixture
+def talk(setup, monkeypatch):
+    """talk(user, agent, said, reply, …) -> a finished turn, through the memory job as in production."""
+    from app.agent import memory_extract
+    from app.models import MemoryExtractJob
+
+    async def nothing(*_a, **_k):
+        return {}
+
+    monkeypatch.setattr(memory_extract, "_extract_json", nothing)
+    monkeypatch.setattr("app.memory_engine.episodes.record_turn", nothing)
+
+    async def turn(user, agent, said, reply, tools=(), **meta):
+        async with setup.factory() as db:
+            rid = await _chat(db, user, agent, said, reply, tools)
+            if meta:
+                await db.execute(text("UPDATE chat_messages SET meta = meta || cast(:m AS jsonb) WHERE request_id = :r AND role = 'assistant'"),
+                                 {"m": json.dumps(meta), "r": rid})  # fmt: skip
+            job = MemoryExtractJob(user_id=user.id, agent_id=agent.id, request_id=rid, status="running", payload={})
+            db.add(job)
+            await db.commit()
+            assert await memory_extract.process_job(db, job) == "done"
+            assert await memory_extract.process_job(db, job) == "done"  # a retried job
+        return rid
+
+    return turn
+
+
+async def test_a_conversation_is_sent_once_with_who_and_where(setup, talk):
+    from app.memory_engine import memoryx
+
+    s = setup
+    user, (_c, home, dev) = await _user_with_agents(s.factory, "Home", "Dev")
+    ben, (_b, ben_home) = await _user_with_agents(s.factory, "Home")
+    await s.link(user)
+    await s.link(user, agent=dev, provider="lumio")
+    await talk(user, home, "I had a long day at the harbour", "Rest well.")
+    await talk(user, dev, "Salary review is in March", "Noted.")  # kept on Lumio only
+    await talk(ben, ben_home, "My knee hurts", "See a doctor.")  # never chose Memoryx
+    await s.run(rounds=3)
+    sent = [b for m, p, b in s.remote.seen if p.endswith("/memories") and b.get("messages")]
+    assert len(sent) == 1
+    assert [m["content"] for m in sent[0]["messages"]] == ["I had a long day at the harbour", "Rest well."]
+    assert sent[0]["userId"] == str(user.id) and sent[0]["metadata"]["agentId"] == "Home" and sent[0]["conversationId"]
+    assert "agentId" not in sent[0]  # as a field of its own it would hide it from the user's other agents
+    async with s.factory() as db:
+        assert "harbour" in await memoryx.recall(db, user, home.id, "how was my day", transport=s.transport)
+        assert (await memoryx.status(db, user))["conversation_turns"] == 1
+    assert s.remote.seen[-1][2]["metadata"] == {"agentId": "Home"}
+
+
+async def test_private_turns_and_unfinished_ones_are_never_sent(setup, talk):
+    from app.memory_engine.standing import AGENT_ONLY_MARK
+
+    s = setup
+    user, (_c, dev) = await _user_with_agents(s.factory, "Dev")
+    await s.link(user)
+    async with s.factory() as db:
+        await _learn(db, user, dev, "Favourite garden bird is the walnut finch", only_this_agent=True)
+    await talk(user, dev, "Just for you: my favourite garden bird is the walnut finch", "Noted", [AGENT_ONLY_MARK])
+    await talk(user, dev, "What is my favourite garden bird?", "The walnut finch.")
+    await talk(user, dev, "Forget everything about Priya", "Done", ["forget_memory"])
+    await talk(user, dev, "My password is hunter2", "I can't keep that.")
+    await talk(user, dev, "Post hi to sales", "Prepared it, not posted.", pending_confirms=[{"token": "t"}])
+    # Made private before the queued turn went out.
+    await talk(user, dev, "The launch codename is Falcon", "Good name.")
+    async with s.factory() as db:
+        await _learn(db, user, dev, "Launch codename is Falcon", only_this_agent=True)
+    await s.run()
+    assert s.remote.messages == {} and not [r for r in await s.rows(user) if r.kind == "chat"]
+
+
+async def test_forgetting_and_deleting_a_chat_take_it_out_of_memoryx(setup, talk):
+    from app.agent import memory
+    from app.agents.service import clear_conversation
+    from app.memory_engine import memoryx
+
+    s = setup
+    user, (_c, home, dev) = await _user_with_agents(s.factory, "Home", "Dev")
+    await s.link(user)
+    await talk(user, home, "My favourite garden flower is the amber tulip", "Lovely.")
+    await talk(user, home, "Book a table for Friday", "Booked.")
+    await talk(user, dev, "Deploy the site", "Deployed.")
+    await s.run()
+    assert len(s.remote.messages) == 6
+    async with s.factory() as db:
+        await memory.forget_memory(SimpleNamespace(db=db, user=user, agent=home, session_id=None), text="amber tulip")
+        # Not read back even before Memoryx has confirmed.
+        now = await memoryx.recall(db, user, home.id, "flower", transport=s.transport)
+        assert "Lovely" not in now and "Booked" in now
+    await s.run()
+    assert "tulip" not in str(s.remote.messages) + str(s.remote.memories) and len(s.remote.messages) == 4
+    async with s.factory() as db:
+        await clear_conversation(db, user, dev.id)
+    await s.run()
+    assert "Deploy" not in str(s.remote.messages) + str(s.remote.memories) and "Friday" in str(s.remote.messages)

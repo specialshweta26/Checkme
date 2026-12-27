@@ -126,7 +126,7 @@ date" or how many are waiting.
 - No new service or subscription: MemoryX is already running.
 - Each saved memory costs one embedding on MemoryX's model key.
 - Each full reply makes two short MemoryX calls instead of one, at the same time.
-- Sending facts instead of whole chats removes MemoryX's extraction model call per turn.
+- Sending conversations costs one MemoryX extraction model call per turn (see decision B).
 
 ## Decisions (both recommended choices were approved)
 
@@ -141,6 +141,20 @@ date" or how many are waiting.
   and keeps agent-only notes private. It changes PR 370, which sends every finished turn.
 - *Alternative:* keep sending whole turns. MemoryX then also finds its own memories and tracks promises, but it can
   hold things Lumio does not show, and points 7 and 8 above are only partly solved.
+
+**B was changed on 27 Dec 2026, by the user: conversations are sent as well.** They want to see conversations per user
+and agent in Memoryx, and Memoryx's own test (its `evals/README.md`) scores 0.57 on extracted memories alone and 0.79 when
+the original messages are kept too. How it is done, and how it stays safe:
+
+- Each finished turn is sent once, with the user, the agent's name and the conversation id, so Memoryx's **Admin console →
+  Agent activity** shows it. Chats from before this change are not sent.
+- Not sent: turns that told or repeated a "just for you" note, asked to forget something, mention a password or key, or
+  still wait for an approval; and anything an agent set to "Lumio only" said or heard.
+- Forgetting something, or deleting a chat or its agent, takes the messages and what Memoryx drew from them out again, by
+  message id. For "forget", turns are matched by words, leaning towards removing one too many.
+- Memoryx keeps messages only when it also extracts memories from them: one model call per turn on its model key, as before
+  phase 2. Those memories can differ from Lumio's; Memoryx's own page shows them.
+- The agent's name is sent inside `metadata`. As the `agentId` field it would file the memory under that agent.
 
 ## Phases, one PR each
 

@@ -501,6 +501,7 @@ async def _migrate_user_memory(conn) -> None:
         "WHERE status = 'active' AND scope = 'agent'"
     ))
     await _notes_to_facts(conn)
+    await conn.execute(text("ALTER TABLE memory_sync ADD COLUMN IF NOT EXISTS written_by UUID"))
 
 
 async def _notes_to_facts(conn) -> int:

@@ -196,11 +196,14 @@ async def forget_person(entity_id: int, user: User = Depends(current_user), db: 
 
 
 async def _forget_extracted(db, user, text: str) -> None:
-    """Copies Lumio sent to Memoryx are deleted by id (memory_engine/memoryx.py). This looks for what Memoryx extracted by
-    itself, back when whole conversations were sent to it. Best effort."""
+    """Copies Lumio sent to Memoryx are deleted by id (memory_engine/memoryx.py). This takes out the chats
+    that say it, and what Memoryx extracted by itself. Best effort."""
     try:
+        from app.memory_engine import memoryx
         from app.org_knowledge import agent_memory
 
+        await memoryx.forget_chats(db, user, text)
+        await db.commit()
         await agent_memory.forget(db, user, None, text)
     except Exception:  # noqa: BLE001 - it is already gone from Lumio
         log.info("memoryx forget skipped", exc_info=True)

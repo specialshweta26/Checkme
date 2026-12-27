@@ -8,6 +8,8 @@ evidence.
 Memoryx runs as its own service. Lumio only calls its agent API (`/api/v1/agent`) over HTTPS with a service key, so no
 Memoryx code (GPLv3) is part of Lumio.
 
+Setting it up, step by step: [MEMORYX_SETUP.md](MEMORYX_SETUP.md).
+
 ## Linking one
 
 **Profile → Memory and knowledge → Link a knowledge base**:
@@ -77,9 +79,11 @@ Lumio's own memory is **always** kept as well, so nothing depends on Memoryx bei
 | When | What goes to Memoryx | Where in Lumio |
 | --- | --- | --- |
 | Before each reply | `POST /context` for the user and question, and for this agent's own notes if it has any there; what was forgotten in Lumio is dropped, and the lines Lumio's memory doesn't already have are added under *From <name> (Memoryx)*. At most 2.5 s, otherwise the reply uses Lumio's memory alone. | `memory_engine/memoryx.py` `recall` |
-| Within a minute of being saved | saved facts, meeting notes and short summaries of past work, stored as said (`infer: false`), including those from before Memoryx was turned on. Whole conversations are not sent. | `memory_engine/memoryx.py` |
+| Within a minute of being saved | saved facts, meeting notes and short summaries of past work, stored as said (`infer: false`), including those from before Memoryx was turned on. | `memory_engine/memoryx.py` |
+| Within a minute of a finished turn | the user's message and the reply (`messages`, `infer`, `assistant`, `async`), with the agent's name, the conversation id and an id of ours per message. Left out: private ("just for you") turns, ones that forget something, contain a password or key, or wait for approval. | `agent/memory_extract.py`, `memory_engine/memoryx.py` |
+| Chat deleted, or something it says forgotten | `POST …/memories/forget-messages` with those ids: the messages and what Memoryx drew from them | `memory_engine/memoryx.py` |
 | Corrected, merged or forgotten in Lumio | the copy is deleted by its id, and the new wording sent. Retried until Memoryx answers. | `memory_engine/memoryx.py` |
-| "Forget …" (chat or *What I know*) | as above; also any memory containing that text, for what Memoryx extracted itself when whole conversations were sent | `forget_memory`, `DELETE /api/memory/facts/{id}`, forgetting a person |
+| "Forget …" (chat or *What I know*) | as above; also any memory containing that text, for what Memoryx extracted itself | `forget_memory`, `DELETE /api/memory/facts/{id}`, forgetting a person |
 | Agent deleted | `DELETE …/memories?userId=<user>:agent:<agent>` | `agents/service.py` |
 | Account deleted | `DELETE …/memories?userId=` for the user and each of their agents, in every project that holds their memory. Only through a service key; queued in `memory_erasures` with the encrypted key and retried until confirmed, for up to 30 days | `account/routes.py` |
 

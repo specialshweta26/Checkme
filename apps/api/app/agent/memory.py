@@ -1288,6 +1288,7 @@ async def forget_memory(ctx, memory_id: str = "", label: str = "", text: str = "
     if missing:
         return missing
     owner = await _memory_agent(ctx.db, ctx.user, agent=ctx.agent)
+    forgotten: list[str] = []
     removed: list[str] = []
     tag = (label or "").strip().lower()
     if tag:
@@ -1317,6 +1318,7 @@ async def forget_memory(ctx, memory_id: str = "", label: str = "", text: str = "
             for fact in await standing.pinned(ctx.db, ctx.user.id, owner.id):
                 if (low and low in (fact.text or "").lower()) or (not low and tag == "learned"):
                     fact.status = STATUS_DELETED
+                    forgotten.append(fact.text or "")
                     removed.append(f"passage:{fact.id}")
                     await standing.scrub_old_notes(ctx.db, ctx.user.id, fact.text or "")
     if memory_id:
@@ -1328,17 +1330,29 @@ async def forget_memory(ctx, memory_id: str = "", label: str = "", text: str = "
             row = await ctx.db.get(MemoryPassage, pid)
             if row is not None and _visible_fact(row, ctx.user.id, owner.id):
                 row.status = STATUS_DELETED
+                forgotten.append(row.text or "")
                 removed.append(f"passage:{pid}")
                 await standing.scrub_old_notes(ctx.db, ctx.user.id, row.text or "")
                 await _forget_letta_text(owner, row.text or "")
     snippet = (text or "").strip()
     if snippet and not memory_id and not tag:
         removed += await _forget_everywhere(ctx.db, ctx.user, owner, snippet)
+        forgotten.append(snippet)
+    if forgotten:
+        # Chats that say it are taken out of Memoryx; memory_engine/memoryx.py deletes the copies of what was removed.
+        try:
+            from app.memory_engine import memoryx
+
+            async with ctx.db.begin_nested():
+                for said in forgotten[:20]:
+                    await memoryx.forget_chats(ctx.db, ctx.user, said)
+        except Exception:  # noqa: BLE001 - it is still forgotten in Lumio
+            log.warning("memoryx chats not forgotten", exc_info=True)
+        await ctx.db.commit()
     if removed:
         await ctx.db.commit()
     if snippet:
-        # Copies of what was removed above are deleted by memory_engine/memoryx.py. This finds what Memoryx extracted by
-        # itself, back when whole conversations were sent to it.
+        # What Memoryx extracted by itself from chats sent before they carried ids.
         try:
             from app.org_knowledge import agent_memory
 
