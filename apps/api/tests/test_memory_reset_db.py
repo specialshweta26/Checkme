@@ -9,6 +9,7 @@ from sqlalchemy import func, select, text
 from tests.test_memoryx_sync_db import _learn, _user_with_agents
 from tests.test_standing_memory_db import _chat, factory  # noqa: F401
 
+URL = os.environ.get("CHECKME_TEST_DATABASE_URL", "")
 pytestmark = pytest.mark.skipif(not URL, reason="CHECKME_TEST_DATABASE_URL not set")
 
 
