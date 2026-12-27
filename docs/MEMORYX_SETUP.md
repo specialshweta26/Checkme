@@ -85,14 +85,17 @@ memories.
 1. Tell an agent that uses Memoryx: *Remember that my test colour is teal.*
 2. Within a minute, open Memoryx → **Admin console → Agent activity**. You should see the memory and the chat, with the
    user, the agent's name and the conversation. Click any of them to filter.
-3. Signed in to Lumio, open `/api/memory/sync`:
+3. In Lumio, open **Profile → What I know**. The line under the title is the state of the copy, for example *Long-term copy
+   in Memoryx: up to date, 12 memories and 30 chat replies there.*
 
-| Field | Meaning |
+| It says | Meaning |
 | --- | --- |
-| `on` | At least one of your agents uses Memoryx |
-| `saved`, `conversation_turns` | Memories and chat turns that are there |
-| `waiting` | Still to be sent or removed. It should fall to 0 |
-| `problems` | Why something waits, and how many |
+| *up to date* | Everything that should be in Memoryx is there |
+| *3 waiting to be sent or removed* | Lumio is still working on them. Reload in a minute or two; it should reach *up to date* |
+| A reason after it | Why they wait. See "When something is wrong" |
+| No line at all | None of your agents uses Memoryx: do step 4 |
+
+For developers, `GET /api/memory/sync` returns the same as data.
 
 4. Say *Forget my test colour.* The memory and the chat turn disappear from Memoryx within a few minutes. The activity log
    keeps its own entry until it expires (90 days unless the server changes it).
@@ -107,7 +110,7 @@ memories.
 | "Memoryx needs a service key to keep this apart…" | The link has a personal key. Only "just for you" notes wait; the rest is sent |
 | "Couldn't check the Memoryx key: …" | The rest of the line is what Memoryx answered. Lumio tries again by itself; if it stays, make a new key |
 | "Memoryx didn't say what kind of key this is…" | That server is too old to say, or the key is of a new kind. Update Memoryx, or make a service key |
-| `waiting` doesn't fall | Read `problems`, fix it, then **Check connection**, which also ends long waits |
+| The number waiting doesn't fall | Read the reason on What I know, fix it, then **Check connection** on the link, which also ends long waits |
 
 ## Stopping, and deleting
 
