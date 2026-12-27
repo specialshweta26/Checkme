@@ -85,7 +85,16 @@ async def _named(kb, user, agent_id, *, transport=None) -> dict:
         return who
     if await service.key_kind(kb, transport=transport) == service.PERSONAL:
         raise Held("Memoryx needs a service key to keep this apart from other people's or agents' memories.")
-    raise service.KnowledgeError("Memoryx didn't say what kind of key this is.")
+    # key_kind() keeps its reason to itself. Ask once more, so the user sees what Memoryx really answered.
+    try:
+        data = await service.call(kb, "GET", service.ME_PATH, transport=transport, prefix="")
+    except service.KnowledgeError as exc:
+        raise service.KnowledgeError(f"Couldn't check the Memoryx key: {exc}") from exc
+    key = data.get("key")
+    kind = key.get("kind") if isinstance(key, dict) else None
+    if kind in (service.SERVICE, service.PERSONAL):
+        raise service.KnowledgeError("Memoryx was slow to say what kind of key this is; trying again.")
+    raise service.KnowledgeError(f"Memoryx didn't say what kind of key this is (key kind: {str(kind)[:40] if kind else 'missing'}).")
 
 
 def parts(text: str) -> list[str]:

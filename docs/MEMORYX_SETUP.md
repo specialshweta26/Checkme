@@ -105,7 +105,8 @@ memories.
 | "Give the key Write memory access" | Make a key with *Write memory* |
 | "The key works, but it can't open that project" | Check the project id, or the key's project limits |
 | "Memoryx needs a service key to keep this apart…" | The link has a personal key. Only "just for you" notes wait; the rest is sent |
-| "Memoryx didn't say what kind of key this is" | It was probably waking up. Lumio tries again by itself |
+| "Couldn't check the Memoryx key: …" | The rest of the line is what Memoryx answered. Lumio tries again by itself; if it stays, make a new key |
+| "Memoryx didn't say what kind of key this is…" | That server is too old to say, or the key is of a new kind. Update Memoryx, or make a service key |
 | `waiting` doesn't fall | Read `problems`, fix it, then **Check connection**, which also ends long waits |
 
 ## Stopping, and deleting

@@ -28,6 +28,7 @@ class FakeMemoryx:
     """One Memoryx server. ``kind`` is its key's kind; ``down`` makes it unreachable; ``lose_reply`` saves, then fails."""
 
     def __init__(self, kind="service"):
+        self.me_status = 200
         self.kind, self.down, self.lose_reply, self.memories, self.messages, self.seen, self.next = kind, False, False, {}, {}, [], 100
 
     def handle(self, request: httpx.Request) -> httpx.Response:
@@ -36,7 +37,7 @@ class FakeMemoryx:
         if self.down:
             raise httpx.ConnectError("down")
         if path == "/api/v1/auth/me":
-            return httpx.Response(200, json={"key": {"kind": self.kind}})
+            return httpx.Response(self.me_status, json={"key": {"kind": self.kind}} if self.me_status == 200 else {"error": "no"})
         project = path.split("/projects/")[1].split("/")[0]
         who = (project, (body.get("userId") or request.url.params.get("userId") or "owner") if self.kind == "service" else "owner")
         mine = {i: m for i, m in self.memories.items() if m["who"] == who}
@@ -596,3 +597,20 @@ async def test_forgetting_and_deleting_a_chat_take_it_out_of_memoryx(setup, talk
         await clear_conversation(db, user, dev.id)
     await s.run()
     assert "Deploy" not in str(s.remote.messages) + str(s.remote.memories) and "Friday" in str(s.remote.messages)
+
+
+@pytest.mark.parametrize("status, kind, why", [(429, "service", "limiting requests"), (503, "service", "HTTP 503"), (200, "", "key kind: missing"),
+                                               (200, "oauth", "key kind: oauth")])  # fmt: skip
+async def test_the_reason_a_key_cant_be_checked_is_shown(setup, status, kind, why):
+    from app.memory_engine import memoryx
+
+    s = setup
+    user, (_c, home) = await _user_with_agents(s.factory, "Home")
+    await s.link(user)
+    async with s.factory() as db:
+        await _learn(db, user, home, "Prefers trains")
+    s.remote.me_status, s.remote.kind = status, kind
+    await s.run(rounds=1)
+    async with s.factory() as db:
+        assert why in (await memoryx.status(db, user))["problems"][0]["why"]
+    assert s.remote.memories == {}
