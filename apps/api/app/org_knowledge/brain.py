@@ -121,4 +121,8 @@ async def delete_memory(row: KnowledgeBase, user: User, memory_id: str, *, trans
     if not mid.isdigit():
         raise KnowledgeError("No such memory.")
     who = (await _who(row, user, transport)).rstrip("&")
+    if who:  # Memoryx deletes any of the key's users' memories by number, so check whose this is first
+        from app.org_knowledge.shared import owned_memory
+
+        await owned_memory(row, str(user.id), mid, transport=transport)
     await service.call(row, "DELETE", f"/projects/{row.project_id}/memories/{mid}{f'?{who}' if who else ''}", transport=transport)

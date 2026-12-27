@@ -6,6 +6,7 @@ what happened in the team.
 ## What a team shares, and what it doesn't
 
 - **Shared:** skills a member chooses to share, the member list, and the team's activity log.
+- **Shared notes:** facts members add to a knowledge base linked to the team (docs/ORG_KNOWLEDGE.md "Shared memory").
 - **Not shared:** each person's mail, calendar, connectors, agents, memory, chats and sign-ins.
 - A shared skill is a **copy**:
   - It keeps the steps, instructions, flow and text files.
@@ -21,7 +22,7 @@ what happened in the team.
 | --- | --- |
 | owner (one) | everything, including making admins, transferring ownership and deleting the team |
 | admin | invite and remove members and viewers, change their roles, see and export the activity log |
-| member | share their skills, add shared skills, leave |
+| member | share their skills, add shared notes, add shared skills, leave |
 | viewer | add shared skills, leave |
 
 - The owner can't leave or be demoted. They transfer ownership first.

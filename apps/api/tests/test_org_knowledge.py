@@ -86,9 +86,9 @@ async def test_search_sends_the_key_and_shapes_citations():
     seen: list[httpx.Request] = []
     out = await service.search(None, _kb(), "parental leave", transport=_transport(seen))
     assert {r.url.path for r in seen} == {"/api/v1/agent/projects/ws_1/sources/search", "/api/v1/agent/projects/ws_1/search",
-                                          "/api/v1/agent/projects/ws_1/kg/search"}  # fmt: skip
+                                          "/api/v1/agent/projects/ws_1/kg/search", "/api/v1/auth/me"}  # fmt: skip
     assert all(r.headers["authorization"] == "Bearer lwk_test" for r in seen)
-    assert json.loads(seen[0].content)["query"] == "parental leave"
+    assert json.loads(next(r for r in seen if r.url.path.endswith("/sources/search")).content)["query"] == "parental leave"
     assert out["passages"][0]["path"] == "hr/leave.pdf"
     assert out["wiki"][0]["summary"] == "26 weeks, paid."
     assert out["facts"][0]["sources"] == ["hr/leave.pdf p. 3"]
@@ -108,7 +108,7 @@ async def test_repeated_questions_are_cached_briefly():
     t = _transport(seen)
     await service.search(None, _kb(), "Leave", transport=t)
     await service.search(None, _kb(), "leave", transport=t)
-    assert len(seen) == 3
+    assert len([r for r in seen if r.url.path.endswith("/search")]) == 3
 
 
 async def test_test_checks_the_project_is_reachable_with_the_key():
@@ -185,6 +185,8 @@ def _brain_transport(seen, *, memories=(MEMORY,), write_status=200, kind="servic
         seen.append(request)
         if path.endswith("/memories") and request.method == "GET":
             return httpx.Response(200, json={"ok": True, "memories": list(memories)})
+        if path.endswith("/memories/11") and request.method == "GET":
+            return httpx.Response(200, json={"memory": {"id": 11, "content": "x", "userId": "eu:usr_1:u-1"}})
         if "/memories" in path and request.method in ("POST", "DELETE"):
             return httpx.Response(write_status, json={"error": "key lacks memory:write"} if write_status != 200 else {"ok": True})
         if path.endswith("/kg/search"):
@@ -226,7 +228,11 @@ async def test_deleting_a_memory_is_scoped_to_the_user_and_checks_the_id():
 
     seen: list[httpx.Request] = []
     await brain.delete_memory(_kb(), SimpleNamespace(id="u-1"), "11", transport=_brain_transport(seen))
-    assert seen[0].method == "DELETE" and seen[0].url.path.endswith("/projects/ws_1/memories/11") and seen[0].url.params["userId"] == "u-1"
+    assert [r.method for r in seen] == ["GET", "DELETE"]  # whose it is comes first: Memoryx deletes any user's by number
+    assert seen[1].url.path.endswith("/projects/ws_1/memories/11") and seen[1].url.params["userId"] == "u-1"
+    with pytest.raises(service.KnowledgeError):
+        await brain.delete_memory(_kb(), SimpleNamespace(id="u-2"), "11", transport=_brain_transport(seen))
+    assert [r.method for r in seen].count("DELETE") == 1
     with pytest.raises(service.KnowledgeError):
         await brain.delete_memory(_kb(), SimpleNamespace(id="u-1"), "../projects", transport=_brain_transport(seen))
 

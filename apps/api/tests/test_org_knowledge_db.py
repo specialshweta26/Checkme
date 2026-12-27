@@ -239,6 +239,8 @@ async def test_the_brain_view_is_the_users_own(env, monkeypatch):
     kb = (await ana.post("/api/knowledge-bases", json=BODY)).json()
 
     async def fake_call(row, method, path, body=None, *, transport=None):
+        if method == "GET" and "/memories/5?" in path:
+            return {"memory": {"id": 5, "content": "x", "userId": f"eu:usr_1:{env['people']['ana'].id}"}}
         return {"projects": [{"id": BODY["project_id"], "name": "x"}]} if path.endswith("/projects") else {"ok": True}
 
     monkeypatch.setattr(service, "call", fake_call)

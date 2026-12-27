@@ -5608,6 +5608,10 @@ button.wf-card:hover { border-color: var(--line-strong); background: var(--lift)
 .kb-results { display: grid; gap: 8px; margin-top: 8px; font-size: 0.875rem; overflow-wrap: anywhere; }
 .kb-results p { margin: 0; padding: 8px 10px; border-radius: calc(8px * var(--radius-k, 1)); background: var(--surface-2, rgba(127,127,127,.08)); }
 .kb-h2 { font-size: 1.0625rem; margin: 18px 0 4px; }
+.kb-search .api-test-path { flex: 1 1 220px; min-width: 220px; }
+.kb-share { margin-top: 12px; }
+.kb-share .api-test-path { flex: 1 1 100%; }
+.kb-share select { flex: 0 1 auto; width: auto; }
 .kb-providers { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 10px 0; }
 .kb-provider { display: grid; gap: 4px; padding: 12px; border: 1px solid var(--line, rgba(127,127,127,.25)); border-radius: calc(10px * var(--radius-k, 1)); }
 .kb-provider.on { border-color: var(--accent, #3b6cff); box-shadow: 0 0 0 1px var(--accent, #3b6cff) inset; }

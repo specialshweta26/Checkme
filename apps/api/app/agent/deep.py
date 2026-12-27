@@ -6256,6 +6256,7 @@ async def _run_deep_agent(
     from langchain_core.messages import HumanMessage
 
     from app.agent import approval as _approval
+    from app.org_knowledge import shared as shared_memory
     from app.workflows import chat_tools as wf_chat
 
     approved: list = []  # approved actions' results, sent after the user's message
@@ -6282,6 +6283,10 @@ async def _run_deep_agent(
             result = await wf_chat.run_confirmed(ctx, tool, payload.get("args") or {})
             ctx.used_tools.append(tool)
             limit_chars, note = 2000, "Tell the user what happened, with the workflow's link."
+        elif slug == shared_memory.SLUG:
+            result = await shared_memory.run_confirmed(ctx, tool, payload.get("args") or {})
+            ctx.used_tools.append(tool)
+            limit_chars, note = 2000, "Tell the user what happened. A company fact is only proposed: an administrator still has to approve it."
         elif slug == chat_connect.CONNECTORS_SLUG:
             result = await chat_connect.run_confirmed(ctx, tool, payload.get("args") or {})
             ctx.used_tools.append(tool)

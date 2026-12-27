@@ -128,7 +128,10 @@ async def rename(team_id: uuid.UUID, body: TeamIn, request: Request, user: User 
 @router.delete("/{team_id}")
 async def delete_team(team_id: uuid.UUID, request: Request, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     team, _ = await _membership(db, team_id, user, "owner")
+    from app.org_knowledge.shared import queue_erase_team
+
     _log(db, "deleted", team, user, team.name, request)
+    await queue_erase_team(db, team.id)
     await db.delete(team)
     await db.commit()
     return {"ok": True}
