@@ -8,6 +8,9 @@ memory is covered, and so are the memories a user already had when they turned M
 Two levels, two identities. Memoryx returns an agent's memories to any search for their user, so its ``agentId`` can't
 keep a note to one agent. What every agent may read is stored under ``userId = <user>``, and an agent's own notes under
 ``userId = <user>:agent:<agent>``. Only a service key can name them; with a personal key those notes stay in Lumio.
+
+Each save also names the agent that learned it as ``agentId``, so Memoryx can show who a memory came from. That is a
+label only: reads and deletes never send it, because Memoryx would then hide what the user's other agents learned.
 """
 
 from __future__ import annotations
@@ -308,10 +311,13 @@ async def _save_one(db, row, kb, user, *, transport=None) -> None:
         await db.commit()
         return
     row_id, level, body, created = row.id, _level(row.kind, source), pieces[row.part], source.created_at
+    writer = _writer(row.kind, source)
     meta = {"source": "lumio", "type": row.kind}
     await db.commit()  # nothing stays open in Postgres while Memoryx answers
     who = await _named(kb, user, level, transport=transport)
     sent = {**who, "content": body, "infer": False, "metadata": meta}
+    if writer is not None:
+        sent["agentId"] = str(writer)
     if created is not None:
         sent["timestamp"] = created.isoformat()
     data = await service.call(kb, "POST", f"/projects/{kb.project_id}/memories", sent, transport=transport)

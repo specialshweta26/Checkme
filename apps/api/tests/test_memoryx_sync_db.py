@@ -1,5 +1,5 @@
 """The long-term copy in Memoryx, against a real Postgres and a small stand-in for Memoryx that keeps memories per
-identity, folds near-identical ones together and answers 404 for what it doesn't have, as the real one does."""
+identity, folds near-identical ones from one agent together and answers 404 for what it doesn't have, as the real one does."""
 
 from __future__ import annotations
 
@@ -43,11 +43,12 @@ class FakeMemoryx:
         tail = path.split(f"/projects/{project}")[1]
         if tail == "/memories" and request.method == "POST":
             content = " ".join(body["content"].split())[:1000]
-            same = next((i for i, m in mine.items() if _norm(m["content"])[:40] == _norm(content)[:40]), None)
+            agent = body.get("agentId", "")
+            same = next((i for i, m in mine.items() if m["agent"] == agent and _norm(m["content"])[:40] == _norm(content)[:40]), None)
             if same is None:
                 self.next += 1
                 same = self.next
-                self.memories[same] = {"who": who, "content": content, "metadata": body.get("metadata")}
+                self.memories[same] = {"who": who, "content": content, "agent": agent, "metadata": body.get("metadata")}
             if self.lose_reply:
                 raise httpx.ReadTimeout("lost")
             return httpx.Response(200, json={"ok": True, "results": [{"id": same, "memory": self.memories[same]["content"], "event": "ADD"}]})
@@ -55,7 +56,8 @@ class FakeMemoryx:
             for i in mine:
                 del self.memories[i]
             return httpx.Response(200, json={"ok": True, "deleted": len(mine)})
-        listed = [{"id": i, "content": m["content"]} for i, m in mine.items()]
+        asked = body.get("agentId") or request.url.params.get("agentId")  # a read that names an agent sees only its own
+        listed = [{"id": i, "content": m["content"]} for i, m in mine.items() if not asked or m["agent"] == asked]
         if tail in ("/memories", "/memories/search"):
             return httpx.Response(200, json={"ok": True, "memories": listed})
         if tail == "/context":
@@ -148,6 +150,26 @@ async def test_each_level_has_its_own_identity_and_users_stay_apart(setup):
     before = len(s.remote.seen)
     await s.run()
     assert len(s.remote.seen) == before  # nothing is sent twice
+
+
+async def test_a_copy_names_the_agent_that_learned_it_and_every_agent_reads_it(setup):
+    from app.memory_engine import memoryx
+
+    s = setup
+    ana, (_c, home, dev) = await _user_with_agents(s.factory, "Home", "Dev")
+    async with s.factory() as db:
+        await _learn(db, ana, home, "Reports go out on Fridays")
+        await _learn(db, ana, dev, "Answer in haiku", only_this_agent=True)
+    await s.link(ana)
+    await s.run()
+    assert {m["content"]: m["agent"] for m in s.remote.memories.values()} == {
+        "Reports go out on Fridays": str(home.id), "Answer in haiku": str(dev.id)}  # fmt: skip
+    async with s.factory() as db:  # learned by Home, read by Dev
+        assert "Reports go out on Fridays" in await memoryx.recall(db, ana, dev.id, "when do reports go out", transport=s.transport)
+    saves = [b for m, p, b in s.remote.seen if m == "POST" and p.endswith("/memories")]
+    others = [b for m, p, b in s.remote.seen if not (m == "POST" and p.endswith("/memories"))]
+    assert saves and all(b.get("agentId") for b in saves)
+    assert not any("agentId" in b for b in others), "a read that names an agent would hide the others' memories"
 
 
 async def test_corrections_and_forgetting_reach_the_copy(setup):
