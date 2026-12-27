@@ -102,6 +102,35 @@ API: `GET /api/memory-providers` (default, per-agent choices, agents, options) a
 
 A key without *Write memory* is reported as such in the API log ("Memoryx refused to change memory with this key").
 
+## Shared memory
+
+**Shared memory** on a knowledge base holds what people chose to share (`app/org_knowledge/shared.py`,
+`apps/web/app/knowledge/SharedMemory.tsx`). Nothing gets there by itself.
+
+| | Team notes | Company facts |
+| --- | --- | --- |
+| Read by | the team's members and their agents | everyone whose key belongs to that Memoryx organisation |
+| Added by | owner, admin or member (a viewer only reads) | the same people propose; a **Memoryx administrator approves** (Admin console) |
+| Removed by | whoever added it, or a team owner or admin | a Memoryx administrator |
+| Where in Memoryx | `userId = team:<team id>` in the linked project | organisation memory (`/org/memories`) |
+
+- **From the page or the chat.** In chat the agent's `share_memory` tool shows a card with the exact text and who will
+  see it; only approving it shares anything. It isn't available in routines, workflows or background jobs, nor once
+  content in the turn tried to give instructions. The person's role is checked again when they approve.
+- **Reading.** `org_knowledge` returns `team_notes` and `company_facts` beside the documents, as data other people
+  wrote. They are not put in the prompt of every reply by this feature. An agent that uses Memoryx for memory also gets
+  approved company facts in its recall.
+- **Leaving a team ends access at once.** Lumio's member list is asked on every request. Memoryx's own teams are not
+  used: only a Memoryx administrator can create one, so a second member list would drift from Lumio's.
+- **Refused:** passwords and keys, text over 900 characters, and anything that reads as instructions to an assistant.
+- **Deleting a team** erases its notes from every project linked at that moment (queued in `memory_erasures`). Unlinking
+  first leaves them in Memoryx. Notes stay when their author leaves or deletes their account.
+- It needs a **service key** with *Read memory* and *Write memory*. The team's activity log records who added or removed
+  a note, not what it said.
+
+API: `GET /api/knowledge-bases/{id}/shared`, `POST` the same with `{"text", "level": "team" | "company"}`, and
+`DELETE /api/knowledge-bases/{id}/shared/{memory id}`.
+
 ## Brain
 
 **Open brain** on a knowledge base shows, like an Obsidian vault, what it holds for you (`app/org_knowledge/brain.py`,
@@ -120,4 +149,3 @@ up most in your memories (else the knowledge base's description), or from the to
 ## Next
 
 - **Commitments:** support workflows record what they promised a customer, and agents see open promises.
-- **Writing team knowledge:** proposals go to Memoryx's admin approval queue.

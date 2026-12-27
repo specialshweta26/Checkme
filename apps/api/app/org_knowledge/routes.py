@@ -117,6 +117,41 @@ async def delete_memory(kb_id: str, memory_id: str, user: User = Depends(current
     return {"ok": True}
 
 
+@router.get("/{kb_id}/shared")
+async def shared_memory(kb_id: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """The team's notes and the company's approved facts in this Memoryx project."""
+    from app.org_knowledge import shared
+
+    try:
+        return await shared.listing(db, user, await service.get_visible(db, user, kb_id))
+    except (LookupError, service.KnowledgeError) as exc:
+        _fail(exc)
+
+
+@router.post("/{kb_id}/shared")
+async def share(kb_id: str, body: dict = Body(...), user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Add a team note, or propose a company fact: {"text": "…", "level": "team" | "company"}."""
+    from app.org_knowledge import shared
+
+    try:
+        row = await service.get_visible(db, user, kb_id)
+        return await shared.add(db, user, row, str(body.get("text") or ""), str(body.get("level") or ""))
+    except (LookupError, service.KnowledgeError) as exc:
+        _fail(exc)
+
+
+@router.delete("/{kb_id}/shared/{memory_id}")
+async def unshare(kb_id: str, memory_id: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Remove a team note: whoever added it, or a team owner or admin."""
+    from app.org_knowledge import shared
+
+    try:
+        await shared.remove(db, user, await service.get_visible(db, user, kb_id), memory_id)
+    except (LookupError, PermissionError, service.KnowledgeError) as exc:
+        _fail(exc)
+    return {"ok": True}
+
+
 providers_router = APIRouter(prefix="/memory-providers", tags=["memory-providers"])
 
 

@@ -363,25 +363,31 @@ async def search(db: AsyncSession | None, row: KnowledgeBase, query: str, *, lim
         await _mark(db, row, PERSONAL_TEAM_KEY)
         raise KnowledgeError(PERSONAL_TEAM_KEY)
     p = f"/projects/{row.project_id}"
-    parts = await asyncio.gather(
+    from app.org_knowledge import shared
+
+    *parts, told = await asyncio.gather(
         call(row, "POST", f"{p}/sources/search", {"query": q, "topK": limit, "maxChars": 900}, transport=transport),
         call(row, "POST", f"{p}/search", {"query": q, "topK": min(limit, 3), "includeContent": False}, transport=transport),
         call(row, "POST", f"{p}/kg/search", {"query": q, "maxFacts": limit}, transport=transport),
+        shared.search(row, q, limit, transport=transport),
         return_exceptions=True,
     )
     names = ("passages", "wiki", "facts")
     shapers = (_passages, _wiki, _facts)
-    out: dict[str, Any] = {"source": row.name, "passages": [], "wiki": [], "facts": [], "errors": []}
+    out: dict[str, Any] = {"source": row.name, "passages": [], "wiki": [], "facts": [], "team_notes": [], "company_facts": [], "errors": []}
     for name, shaper, part in zip(names, shapers, parts):
         if isinstance(part, BaseException):
             out["errors"].append(f"{name}: {part}" if isinstance(part, KnowledgeError) else f"{name}: {type(part).__name__}")
         else:
             out[name] = shaper(part, limit)
-    if len(out["errors"]) == len(parts):
+    notes = told if isinstance(told, dict) else {}
+    if len(out["errors"]) == len(parts) and not (notes.get("team_notes") or notes.get("company_facts")):
         first = parts[0]
         message = str(first) if isinstance(first, KnowledgeError) else "Memoryx couldn't be searched."
         await _mark(db, row, message)
         raise KnowledgeError(message)
+    if notes:
+        out.update(team_notes=notes["team_notes"], company_facts=notes["company_facts"], errors=out["errors"] + notes["errors"])
     await _mark(db, row, "")
     if len(_CACHE) > 500:
         _CACHE.clear()
@@ -404,4 +410,4 @@ async def for_user(db: AsyncSession, user: User) -> dict[str, KnowledgeBase]:
 
 
 def empty(result: dict) -> bool:
-    return not (result.get("passages") or result.get("wiki") or result.get("facts"))
+    return not any(result.get(k) for k in ("passages", "wiki", "facts", "team_notes", "company_facts"))

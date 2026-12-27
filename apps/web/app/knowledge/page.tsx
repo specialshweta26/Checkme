@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { apiError, getMe, type Me } from "../lib";
 import { Brain } from "./Brain";
+import { SharedMemory } from "./SharedMemory";
 
 // Organisation knowledge from a linked Memoryx project (docs/ORG_KNOWLEDGE.md). Agents search it with org_knowledge.
 
@@ -22,7 +23,7 @@ type KB = {
   can_manage: boolean;
 };
 type Body = { name?: string; description?: string; base_url?: string; project_id?: string; api_key?: string; team_id?: string; enabled?: boolean };
-type Hit = { source: string; passages: { title: string; path: string; snippet: string }[]; wiki: { title: string; path: string; summary: string }[]; facts: { fact: string; date: string; sources: string[] }[]; errors: string[] };
+type Hit = { source: string; passages: { title: string; path: string; snippet: string }[]; wiki: { title: string; path: string; summary: string }[]; facts: { fact: string; date: string; sources: string[] }[]; team_notes?: { text: string }[]; company_facts?: { text: string }[]; errors: string[] };
 
 async function call<T>(path: string, method = "GET", body?: unknown): Promise<T> {
   const res = await fetch(`/api/knowledge-bases${path}`, {
@@ -155,6 +156,7 @@ function KBCard({ row, onEdit, onToggle, onDelete }: { row: KB; onEdit: () => vo
   const [msg, setMsg] = useState("");
   const [hit, setHit] = useState<Hit | null>(null);
   const [brain, setBrain] = useState(false);
+  const [shared, setShared] = useState(false);
   async function check() {
     setBusy(true);
     setMsg("");
@@ -180,7 +182,7 @@ function KBCard({ row, onEdit, onToggle, onDelete }: { row: KB; onEdit: () => vo
       setBusy(false);
     }
   }
-  const nothing = hit && !hit.passages.length && !hit.wiki.length && !hit.facts.length;
+  const nothing = hit && !hit.passages.length && !hit.wiki.length && !hit.facts.length && !hit.team_notes?.length && !hit.company_facts?.length;
   return (
     <article className="wf-section">
       <div className="wf-card-head">
@@ -210,7 +212,7 @@ function KBCard({ row, onEdit, onToggle, onDelete }: { row: KB; onEdit: () => vo
         {row.last_ok_at ? ` · Last worked ${new Date(row.last_ok_at).toLocaleString()}` : ""}
       </p>
       {row.last_error ? <p className="err">Last problem: {row.last_error}</p> : null}
-      <div className="wf-run-row">
+      <div className="wf-run-row kb-search">
         <input aria-label="Question to try" placeholder="Try a question, e.g. parental leave policy" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && search()} className="api-test-path" />
         <button className="btn small secondary" type="button" onClick={search} disabled={busy || !q.trim()}>
           Search
@@ -221,12 +223,26 @@ function KBCard({ row, onEdit, onToggle, onDelete }: { row: KB; onEdit: () => vo
         <button className="btn small" type="button" onClick={() => setBrain((b) => !b)} aria-expanded={brain}>
           {brain ? "Hide brain" : "Open brain"}
         </button>
+        <button className="btn small secondary" type="button" onClick={() => setShared((s) => !s)} aria-expanded={shared}>
+          {shared ? "Hide shared memory" : "Shared memory"}
+        </button>
       </div>
       {brain ? <Brain kbId={row.id} kbName={row.name} onClose={() => setBrain(false)} /> : null}
+      {shared ? <SharedMemory kbId={row.id} /> : null}
       {msg ? <p className={msg.startsWith("Failed") ? "err" : "muted"}>{msg}</p> : null}
       {nothing ? <p className="muted">Nothing matched in this knowledge base.</p> : null}
       {hit && !nothing ? (
         <div className="kb-results">
+          {(hit.team_notes || []).map((n, i) => (
+            <p key={`t${i}`}>
+              <strong>Team note</strong> {n.text}
+            </p>
+          ))}
+          {(hit.company_facts || []).map((n, i) => (
+            <p key={`c${i}`}>
+              <strong>Company fact</strong> {n.text}
+            </p>
+          ))}
           {hit.passages.map((p, i) => (
             <p key={`p${i}`}>
               <strong>{p.title || p.path}</strong> <span className="faint">{p.path}</span>
