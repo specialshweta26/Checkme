@@ -4,9 +4,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { apiError, getMe, type Me } from "../lib";
 
-// What I know: the user's own memory, shared by all their agents (apps/api/app/memory_engine/routes.py). People
-// learned from mail, calendar and chat, facts about the user's world, and what changed this week. The user can add
-// notes, correct or remove anything, and undo changes. Nothing here is shared with other users.
+// What I know: the user's own memory (apps/api/app/memory_engine/routes.py, docs/MEMORY.md): what all their agents share
+// (about them, how they like answers, people, meetings), what only one agent uses, and what changed this week. The user
+// can add, correct, move or remove anything, undo changes, download it all and reset it. Never shared with other users.
 
 type Person = {
   id: number;
@@ -30,7 +30,13 @@ type Fact = {
   valid_from: string;
   valid_to: string;
   about?: string;
+  agent?: { id: string; name: string } | null;
+  chat?: { agent_id?: string; group_id?: string; name: string } | null;
 };
+type Agent = { id: string; name: string };
+type FactPage = { facts: Fact[]; total: number; agents: Agent[] };
+type StyleNote = { label: string; title: string; hint: string; text: string };
+type Sync = { on: boolean; saved: number; conversation_turns: number; waiting: number; problems: { why: string; count: number }[] };
 type PersonDetail = Person & { current: Fact[]; history: Fact[]; meets_with: { name: string; count: number }[] };
 type Change = {
   id: number;
@@ -45,7 +51,10 @@ type Change = {
   undo_label: string;
 };
 type Reconnect = { id: number; name: string; days_quiet: number; mail_out: number; meetings: number };
-type Tab = "people" | "facts" | "week";
+type Tab = "about" | "style" | "people" | "meetings" | "agent" | "week";
+type Section = "about" | "meetings" | "agent";
+const SECTIONS: Section[] = ["about", "meetings", "agent"];
+const NO_FACTS: FactPage = { facts: [], total: 0, agents: [] };
 
 function day(iso: string) {
   return iso ? new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
@@ -81,12 +90,29 @@ async function call(path: string, init?: RequestInit) {
   return data;
 }
 
+function SyncLine({ sync }: { sync: Sync }) {
+  if (!sync.on && !sync.saved && !sync.conversation_turns && !sync.waiting) return null;
+  const there = `${sync.saved} ${sync.saved === 1 ? "memory" : "memories"} and ${sync.conversation_turns} chat ${sync.conversation_turns === 1 ? "reply" : "replies"} there`;
+  return (
+    <p className="muted" role="status">
+      Long-term copy in Memoryx: {sync.waiting ? `${sync.waiting} waiting to be sent or removed` : "up to date"}, {there}.{" "}
+      {sync.problems[0] ? `${sync.problems[0].why} ` : ""}
+      <a href="/knowledge">Memory settings</a>
+    </p>
+  );
+}
+
 export default function MemoryPage() {
   const [me, setMe] = useState<Me | null>(null);
-  const [tab, setTab] = useState<Tab>("people");
+  const [tab, setTab] = useState<Tab>("about");
   const [people, setPeople] = useState<Person[]>([]);
   const [mine, setMine] = useState<Person[]>([]);
-  const [facts, setFacts] = useState<Fact[]>([]);
+  const [facts, setFacts] = useState<Record<Section, FactPage>>({ about: NO_FACTS, meetings: NO_FACTS, agent: NO_FACTS });
+  const [notes, setNotes] = useState<StyleNote[]>([]);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [sync, setSync] = useState<Sync | null>(null);
+  const [resetting, setResetting] = useState(false);
+  const [resetWord, setResetWord] = useState("");
   const [changes, setChanges] = useState<Change[]>([]);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [quiet, setQuiet] = useState<Reconnect[]>([]);
@@ -95,6 +121,7 @@ export default function MemoryPage() {
   const [note, setNote] = useState("");
   const [newFact, setNewFact] = useState("");
   const [query, setQuery] = useState("");
+  const [asked, setAsked] = useState(""); // the search the lists were loaded with
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -111,17 +138,26 @@ export default function MemoryPage() {
     });
   }, []);
 
+  useEffect(() => {
+    const later = setTimeout(() => setAsked(query.trim()), 300);
+    return () => clearTimeout(later);
+  }, [query]);
+
   const load = useCallback(async () => {
     try {
-      const [p, f, c, s] = await Promise.all([
+      const [p, c, s, n, y, ...f] = await Promise.all([
         call("/api/memory/people"),
-        call("/api/memory/facts"),
         call("/api/memory/changes?days=7"),
         call("/api/memory/suggestions").catch(() => ({ reconnect: [] })),
+        call("/api/memory/style"),
+        call("/api/memory/sync").catch(() => null),
+        ...SECTIONS.map((id) => call(`/api/memory/facts?section=${id}&q=${encodeURIComponent(asked)}`)),
       ]);
       setPeople(p.people);
       setMine(p.me);
-      setFacts(f.facts);
+      setFacts({ about: f[0], meetings: f[1], agent: f[2] });
+      setNotes(n.notes);
+      setSync(y);
       setChanges(c.changes);
       setCounts(c.counts);
       setQuiet(s.reconnect || []);
@@ -131,7 +167,7 @@ export default function MemoryPage() {
     } finally {
       setLoaded(true);
     }
-  }, []);
+  }, [asked]);
 
   useEffect(() => {
     if (me) load();
@@ -172,11 +208,10 @@ export default function MemoryPage() {
     () => people.filter((p) => !q || p.name.toLowerCase().includes(q) || p.org.toLowerCase().includes(q) || p.emails.some((e) => e.includes(q))),
     [people, q],
   );
-  const shownFacts = useMemo(() => facts.filter((f) => !q || f.text.toLowerCase().includes(q) || (f.about || "").toLowerCase().includes(q)), [facts, q]);
   const learned = counts.add || 0;
   const tidied = (counts.supersede || 0) + (counts.fade || 0) + (counts.merge || 0);
 
-  function factRow(f: Fact, withAbout = true) {
+  function factRow(f: Fact, withAbout = true, level = false) {
     const isEditing = editing?.id === f.id;
     return (
       <div key={f.id} className="task-card">
@@ -189,9 +224,41 @@ export default function MemoryPage() {
           <div className="task-meta">
             {withAbout && f.about ? <span className="app-pill">{f.about}</span> : null}
             <span className="muted">{f.source}</span>
+            {f.chat ? (
+              <a className="muted" href={f.chat.group_id ? `/chat?group=${f.chat.group_id}` : `/chat?agent=${f.chat.agent_id}`}>
+                From {f.chat.agent_id ? `your chat with ${f.chat.name}` : f.chat.name}
+              </a>
+            ) : null}
             {f.unsure ? <span className="status-dot paused">Not sure</span> : null}
             {f.status === "active" ? <span className="faint">since {day(f.valid_from)}</span> : <span className="faint">until {day(f.valid_to)}</span>}
           </div>
+          {level && f.status === "active" && !isEditing ? (
+            <label className="row faint memory-level">
+              Used by
+              <select
+                value={f.agent?.id || ""}
+                disabled={!!busy}
+                onChange={(e) => {
+                  const to = e.target.value;
+                  const name = facts.about.agents.find((a) => a.id === to)?.name;
+                  act(
+                    `move${f.id}`,
+                    () => call(`/api/memory/facts/${f.id}/level`, { method: "POST", body: JSON.stringify({ agent_id: to || null }) }),
+                    name
+                      ? `Only ${name} uses it now. You'll find it under "Only for one agent". Chats where you mentioned it stay as they are.`
+                      : 'All your agents use it now. You\'ll find it under "About you".',
+                  );
+                }}
+              >
+                <option value="">All my agents</option>
+                {facts.about.agents.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    Only {a.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
         </div>
         {f.status === "active" ? (
           <div className="task-actions">
@@ -204,7 +271,7 @@ export default function MemoryPage() {
                     act(`edit${f.id}`, async () => {
                       await call(`/api/memory/facts/${f.id}`, { method: "PATCH", body: JSON.stringify({ text: editing.text }) });
                       setEditing(null);
-                    }, "Saved. The old version is kept under Earlier.")
+                    }, "Saved.")
                   }
                 >
                   Save
@@ -229,6 +296,30 @@ export default function MemoryPage() {
     );
   }
 
+  function factList(section: Section, empty: string, level = false) {
+    const { facts: rows, total } = facts[section];
+    return (
+      <>
+        {loaded && rows.length === 0 ? (
+          <div className="task-empty">
+            <p className="muted">{asked ? "Nothing matches your search." : empty}</p>
+          </div>
+        ) : null}
+        {rows.map((f) => factRow(f, true, level))}
+        {!asked && total > rows.length ? <p className="muted">Showing the newest {rows.length} of {total}. Search to find the rest, or download everything.</p> : null}
+      </>
+    );
+  }
+
+  const TABS: [Tab, string][] = [
+    ["about", `About you (${facts.about.total})`],
+    ["style", "How I like answers"],
+    ["people", `People (${people.length})`],
+    ["meetings", `Meetings (${facts.meetings.total})`],
+    ["agent", `Only for one agent (${facts.agent.total})`],
+    ["week", "This week"],
+  ];
+
   return (
     <AppShell me={me} current="memory">
       <div className="page">
@@ -239,21 +330,72 @@ export default function MemoryPage() {
               <h1>What I know</h1>
               <p className="muted">
                 What your assistant uses when it drafts replies, summarises mail and prepares you for meetings. Add what it should know, correct
-                what's wrong, or remove anything. Only you can see this.
+                what's wrong, or remove anything. Only you can see this page.
               </p>
+              {sync ? <SyncLine sync={sync} /> : null}
+            </div>
+            <div className="row">
+              <a className="btn secondary" href="/api/memory/download" download>
+                Download
+              </a>
+              <button
+                className="btn secondary"
+                type="button"
+                aria-expanded={resetting}
+                onClick={() => {
+                  setResetWord("");
+                  setResetting((on) => !on);
+                }}
+              >
+                Reset
+              </button>
             </div>
           </div>
 
+          {resetting ? (
+            <section className="wf-section stack memory-reset" aria-label="Reset memory">
+              <strong>Delete everything your assistant remembers?</strong>
+              <p className="muted">
+                This removes facts, people, how you like answers, meeting notes in memory, each agent's own notes and summaries of past work, here and
+                in Memoryx. Your chats, meetings, goals, tasks and skills stay. Mail it has already read isn't read again, so people come back as new
+                mail and meetings arrive. It can't be undone: download a copy first if you may want it.
+              </p>
+              <label className="field-group">
+                <span>Type RESET to confirm</span>
+                <input className="field" value={resetWord} autoComplete="off" onChange={(e) => setResetWord(e.target.value)} />
+              </label>
+              <div className="row">
+                <button
+                  className="btn danger"
+                  disabled={!!busy || resetWord.trim() !== "RESET"}
+                  onClick={() =>
+                    act("reset", async () => {
+                      await call("/api/memory/reset", { method: "POST", body: JSON.stringify({ confirm: "RESET" }) });
+                      setResetting(false);
+                      setOpen(null);
+                      setDrafts({});
+                    }, "Your memory is empty. Any copies in Memoryx are being removed.")
+                  }
+                >
+                  {busy === "reset" ? "Deleting…" : "Delete my memory"}
+                </button>
+                <button className="btn secondary" type="button" onClick={() => setResetting(false)}>
+                  Cancel
+                </button>
+              </div>
+            </section>
+          ) : null}
+
           <div className="tasks-toolbar">
             <div className="tasks-tabs">
-              {(["people", "facts", "week"] as Tab[]).map((id) => (
-                <button key={id} className={`pill${tab === id ? " on" : ""}`} onClick={() => setTab(id)}>
-                  {id === "people" ? `People (${people.length})` : id === "facts" ? `Facts (${facts.length})` : "This week"}
+              {TABS.map(([id, label]) => (
+                <button key={id} className={`pill${tab === id ? " on" : ""}`} aria-pressed={tab === id} onClick={() => setTab(id)}>
+                  {label}
                 </button>
               ))}
             </div>
             <div className="tasks-filters">
-              <input className="tasks-search" type="search" placeholder="Search" value={query} onChange={(e) => setQuery(e.target.value)} />
+              <input className="tasks-search" type="search" placeholder="Search" aria-label="Search your memory" value={query} onChange={(e) => setQuery(e.target.value)} />
             </div>
           </div>
 
@@ -393,7 +535,7 @@ export default function MemoryPage() {
             </div>
           ) : null}
 
-          {tab === "facts" ? (
+          {tab === "about" ? (
             <div className="task-list">
               <div className="task-card">
                 <div className="task-main">
@@ -421,12 +563,59 @@ export default function MemoryPage() {
                   </button>
                 </div>
               </div>
-              {loaded && shownFacts.length === 0 ? (
-                <div className="task-empty">
-                  <p className="muted">No facts yet.</p>
-                </div>
-              ) : null}
-              {shownFacts.map((f) => factRow(f))}
+              {factList("about", "Nothing yet. Tell your assistant something above, or say “remember that…” in any chat.", true)}
+            </div>
+          ) : null}
+
+          {tab === "style" ? (
+            <div className="task-list">
+              {notes.map((n) => {
+                const text = drafts[n.label] ?? n.text;
+                return (
+                  <div key={n.label} className="task-card">
+                    <label className="task-main">
+                      <strong>{n.title}</strong>
+                      <span className="muted">{n.hint}</span>
+                      <textarea
+                        className="field"
+                        rows={4}
+                        maxLength={1500}
+                        placeholder={n.label === "prefs" ? "For example: short bullet points; lead with the answer; amounts in lakhs" : "Nothing yet."}
+                        value={text}
+                        onChange={(e) => setDrafts({ ...drafts, [n.label]: e.target.value })}
+                      />
+                    </label>
+                    <div className="task-actions">
+                      <button
+                        className="btn"
+                        disabled={!!busy || text === n.text}
+                        onClick={() =>
+                          act(`style-${n.label}`, async () => {
+                            await call(`/api/memory/style/${n.label}`, { method: "PUT", body: JSON.stringify({ text }) });
+                            const { [n.label]: _saved, ...rest } = drafts;
+                            setDrafts(rest);
+                          }, text.trim() ? "Saved. All your agents will follow it." : "Cleared.")
+                        }
+                      >
+                        Save
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {tab === "meetings" ? (
+            <div className="task-list">
+              {factList("meetings", "No meeting notes yet. They appear after your assistant takes notes in a meeting.")}
+            </div>
+          ) : null}
+
+          {tab === "agent" ? (
+            <div className="task-list">
+              <p className="muted">Notes only one of your agents uses. To add one, tell that agent “remember this, just for you”.</p>
+              {factList("agent", "No agent has notes of its own.", true)}
             </div>
           ) : null}
 

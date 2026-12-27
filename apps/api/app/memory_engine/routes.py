@@ -7,9 +7,11 @@ another user answers 404, the same as one that doesn't exist.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+import uuid
+from datetime import date, datetime, timedelta, timezone
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,14 +19,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
 from app.deps import current_user
 from app.memory_engine import entities as ent
+from app.memory_engine import know
 from app.memory_engine.consolidate import effective_confidence, record
 from app.memory_engine.standing import scrub_old_notes
-from app.models import MemoryChange, MemoryEntity, MemoryEntityAlias, MemoryPassage, MemoryRelation, User
+from app.models import MemoryChange, MemoryEntity, MemoryEntityAlias, MemoryPassage, MemoryRelation, User, WorkspaceAgent
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/memory", tags=["memory"])
 
-USER_SCOPES = ("user", "user_shared")
+USER_SCOPES = know.USER_SCOPES
 UNDOABLE = {"add", "supersede", "fade", "card", "voice", "self"}
 # Card rewrites and tidy-ups are the assistant's own housekeeping: kept in the log, not shown as learning.
 HIDDEN_OPS = {"card", "tidy"}
@@ -33,6 +36,7 @@ SOURCES = {"user_said": "You told me", "inferred": "Worked out from your chats a
 OP_LABELS = {
     "add": "Learned", "supersede": "Updated", "fade": "Faded", "merge": "Merged", "card": "Card rewritten",
     "self": "Marked as you", "forget": "Forgotten", "voice": "Writing style updated",
+    "move": "Moved",
 }
 
 
@@ -218,18 +222,36 @@ async def sync_status(user: User = Depends(current_user), db: AsyncSession = Dep
 
 
 @router.get("/facts")
-async def facts(q: str = "", user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
-    """What memory holds about the user's world (shared by all their agents), newest first."""
-    cond = [MemoryPassage.user_id == user.id, MemoryPassage.status == "active", MemoryPassage.scope.in_(USER_SCOPES)]
-    if q.strip():
-        cond.append(func.lower(MemoryPassage.text).contains(q.strip().lower()[:80]))
+async def facts(q: str = "", user: User = Depends(current_user), db: AsyncSession = Depends(get_db),
+                section: Literal["", "about", "meetings", "agent"] = ""):  # fmt: skip
+    """What memory holds, newest first: all that the user's agents share, or one section of the page. "agent" is what
+    only one agent reads."""
+    base = [MemoryPassage.user_id == user.id, MemoryPassage.status == "active", *know.in_section(section)]
+    cond = [*base, func.lower(MemoryPassage.text).contains(q.strip().lower()[:80], autoescape=True)] if q.strip() else base
     rows = (await db.execute(select(MemoryPassage).where(*cond).order_by(MemoryPassage.id.desc()).limit(200))).scalars().all()
+    total = await db.scalar(select(func.count()).select_from(MemoryPassage).where(*base))
     names = await ent.names_for(db, user.id, {r.subject_entity_id for r in rows if r.subject_entity_id})
-    return {"facts": [{**_fact(r), "about": names.get(r.subject_entity_id, "")} for r in rows]}
+    agents = await know.agent_names(db, user)
+    came = await know.origins(db, user, rows, agents)
+    return {
+        "total": total,
+        "facts": [{
+            **_fact(r), "about": names.get(r.subject_entity_id, ""), "chat": came.get(r.id),
+            "agent": None if r.scope in USER_SCOPES else {"id": str(r.agent_id), "name": agents.get(r.agent_id, "An agent")},
+        } for r in rows],
+        "agents": [{"id": str(i), "name": name} for i, name in agents.items()],
+    }  # fmt: skip
 
 
 class FactIn(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
+
+
+async def _active(db: AsyncSession, user: User, fact_id: int) -> MemoryPassage:
+    row = await _owned(db, MemoryPassage, user, fact_id)
+    if row.status != "active":
+        raise HTTPException(404, "Not found")
+    return row
 
 
 @router.patch("/facts/{fact_id}")
@@ -237,14 +259,74 @@ async def edit_fact(fact_id: int, body: FactIn, user: User = Depends(current_use
     """Correct a fact: the corrected text replaces it (the old one is kept as history) and counts as said by the user."""
     from app.agent.memory import remember
 
-    old = await _owned(db, MemoryPassage, user, fact_id)
-    if old.status != "active" or old.scope not in USER_SCOPES:
-        raise HTTPException(404, "Not found")
-    row = await remember(db, user.id, old.kind or "archival", body.text.strip(), supersedes_id=old.id,
-                         subject_entity_id=old.subject_entity_id, predicate=old.predicate, trust="user_said")
+    old = await _active(db, user, fact_id)
+    own = old.scope not in USER_SCOPES
+    row = await remember(db, user.id, old.kind or "archival", body.text.strip(), old.agent_id if own else None,
+                         scope="agent" if own else "user", supersedes_id=old.id, source_session_id=old.source_session_id,
+                         subject_entity_id=old.subject_entity_id, predicate=old.predicate, trust="user_said")  # fmt: skip
     if row is None:
         raise HTTPException(400, "Could not save")
+    if row.id != fact_id:
+        if old.status == "active":  # it now says the same as another one, which stays
+            old.status, old.valid_to = "superseded", datetime.now(timezone.utc)
+        await know.follow(db, user, fact_id, row.id)
+        await db.commit()
     return {"ok": True, "fact": _fact(row)}
+
+
+class LevelIn(BaseModel):
+    agent_id: uuid.UUID | None = None  # None: all of the user's agents
+
+
+@router.post("/facts/{fact_id}/level")
+async def move_fact(fact_id: int, body: LevelIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Keep a memory for one agent only, or share it with all of them."""
+    row = await _active(db, user, fact_id)
+    agent = await _owned(db, WorkspaceAgent, user, body.agent_id) if body.agent_id else None
+    text, hide = row.text or "", agent is not None and row.scope in USER_SCOPES
+    try:
+        moved = await know.move(db, user, row, agent)
+    except know.KnowError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if hide:  # chats that say it were sent to Memoryx for every agent
+        await _forget_extracted(db, user, text)
+    return {"ok": True, "id": moved.id}
+
+
+@router.get("/style")
+async def get_style(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """How the user likes answers and how they write: the notes every agent follows."""
+    return {"notes": await know.style(db, user)}
+
+
+class StyleIn(BaseModel):
+    text: str = Field(default="", max_length=know.STYLE_CHARS)
+
+
+@router.put("/style/{label}")
+async def put_style(label: str, body: StyleIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        await know.set_style(db, user, label, body.text)
+    except know.KnowError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"notes": await know.style(db, user)}
+
+
+@router.get("/download")
+async def download(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Everything Lumio remembers for this user, as one readable file."""
+    return Response(await know.document(db, user), media_type="text/markdown; charset=utf-8", headers={
+        "Content-Disposition": f'attachment; filename="lumio-memory-{date.today().isoformat()}.md"', "Cache-Control": "no-store"})  # fmt: skip
+
+
+class ResetIn(BaseModel):
+    confirm: Literal["RESET"]  # typed by the user on the page
+
+
+@router.post("/reset")
+async def reset(body: ResetIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Delete everything Lumio remembers for this user. It can't be undone."""
+    return {"ok": True, "removed": await know.reset(db, user)}
 
 
 @router.delete("/facts/{fact_id}")
@@ -307,7 +389,7 @@ async def undo(change_id: int, user: User = Depends(current_user), db: AsyncSess
         c.undone_at = datetime.now(timezone.utc)
         await db.commit()
         return {"ok": True}
-    if kind == "block" and c.op == "voice" and raw.startswith("voice"):
+    if kind == "block" and c.op == "voice" and raw in know.STYLE:
         from app.agent.memory import upsert_core
         from app.agents.service import ensure_default_agent
 

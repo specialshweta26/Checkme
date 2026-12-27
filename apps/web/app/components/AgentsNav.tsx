@@ -177,11 +177,8 @@ export function AgentsNav({
   const [ownerId, setOwnerId] = useState("");
   const [skills, setSkills] = useState<AgentSkill[]>([]);
   const [agentMemory, setAgentMemory] = useState<{
-    persona?: { label: string; value: string }[];
     core: { label: string; value: string }[];
     private_facts?: { id: number; kind: string; text: string; created_at: string }[];
-    shared_facts?: { id: number; kind: string; text: string; created_at: string }[];
-    recent_work: { id: number; kind: string; text: string; created_at: string }[];
   } | null>(null);
   const [memoryLoading, setMemoryLoading] = useState(false);
   const [skillName, setSkillName] = useState("");
@@ -850,11 +847,8 @@ export function AgentsNav({
                           <summary>What this agent remembers</summary>
                           {memoryLoading ? <p className="muted">Loading memory…</p> : agentMemory ? (
                             <>
-                              {(agentMemory.persona || []).length ? <div><strong>Persona</strong>{agentMemory.persona!.map((item) => <p key={item.label}><b>{item.label}:</b> {item.value}</p>)}</div> : null}
-                              {agentMemory.core.length ? <div><strong>Notes</strong>{agentMemory.core.map((item) => <p key={item.label}><b>{item.label}:</b> {item.value}</p>)}</div> : !(agentMemory.persona || []).length && !(agentMemory.shared_facts || []).length && !(agentMemory.private_facts || []).length ? <p className="muted">Nothing saved yet. Say “remember that…” in chat.</p> : null}
-                              {(agentMemory.private_facts || []).length ? <div><strong>Only for this agent</strong>{agentMemory.private_facts!.slice(0, 8).map((item) => <p key={item.id}>{item.text}</p>)}</div> : null}
-                              {(agentMemory.shared_facts || []).length ? <div><strong>Shared with every agent</strong>{agentMemory.shared_facts!.slice(0, 8).map((item) => <p key={item.id}>{item.text}</p>)}</div> : null}
-                              {!(agentMemory.private_facts || []).length && agentMemory.recent_work.length ? <div><strong>Recent work</strong>{agentMemory.recent_work.slice(0, 8).map((item) => <p key={item.id}>{item.text}</p>)}</div> : null}
+                              {(agentMemory.private_facts || []).length ? <div><strong>Only for this agent</strong>{agentMemory.private_facts!.slice(0, 8).map((item) => <p key={item.id}>{item.text}</p>)}</div> : <p className="muted">Nothing is saved for this agent alone.</p>}
+                              {agentMemory.core.length ? <div><strong>Notes</strong>{agentMemory.core.map((item) => <p key={item.label}><b>{item.label}:</b> {item.value}</p>)}</div> : null}
                               <p className="muted">All your agents share what they know about you. See and change it in <a href="/memory">What I know</a>. To keep something with {name || "this agent"} alone, tell it “remember this, just for you”.</p>
                             </>
                           ) : <p className="muted">Memory could not be loaded.</p>}

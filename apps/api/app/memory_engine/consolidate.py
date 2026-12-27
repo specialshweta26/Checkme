@@ -226,7 +226,8 @@ async def rewrite_cards(db: AsyncSession, user_id, limit: int = CARDS_PER_RUN, o
     built from their active facts only, replaces the old one, and is capped in size."""
     newest_fact = (
         select(MemoryPassage.subject_entity_id.label("eid"), func.max(MemoryPassage.created_at).label("at"))
-        .where(MemoryPassage.user_id == user_id, MemoryPassage.status == "active", MemoryPassage.subject_entity_id.is_not(None))
+        .where(MemoryPassage.user_id == user_id, MemoryPassage.status == "active", MemoryPassage.subject_entity_id.is_not(None),
+               MemoryPassage.scope.in_(("user", "user_shared")))  # every agent reads a card: no agent-only notes in it
         .group_by(MemoryPassage.subject_entity_id).subquery()
     )
     stale = or_(MemoryEntity.card_built_at.is_(None), MemoryEntity.card_built_at < newest_fact.c.at,
@@ -239,7 +240,7 @@ async def rewrite_cards(db: AsyncSession, user_id, limit: int = CARDS_PER_RUN, o
     for e in rows:
         facts = (await db.execute(
             select(MemoryPassage).where(MemoryPassage.user_id == user_id, MemoryPassage.status == "active",
-                                        MemoryPassage.subject_entity_id == e.id)
+                                        MemoryPassage.subject_entity_id == e.id, MemoryPassage.scope.in_(("user", "user_shared")))
             .order_by(MemoryPassage.confidence.desc(), MemoryPassage.id.desc()).limit(CARD_FACTS)
         )).scalars().all()
         facts = [f for f in facts if not is_count_fact(f.text)]

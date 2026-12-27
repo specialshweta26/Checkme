@@ -54,7 +54,7 @@ export default function ProfilePage() {
       setMe(u);
       Promise.all([
         count("/api/memory/people", (d) => d?.people?.length),
-        count("/api/memory/facts", (d) => d?.facts?.length),
+        count("/api/memory/facts", (d) => d?.total),
         count("/api/skills/artifacts", (d) => d?.artifacts?.length),
         count("/api/browser/saved-runs", (d) => (Array.isArray(d) ? d.length : undefined)),
         count("/api/browser/logins", (d) => (Array.isArray(d) ? d.length : undefined)),

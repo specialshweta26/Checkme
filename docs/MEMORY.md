@@ -1,8 +1,7 @@
 # Lumio memory: one memory per user, with MemoryX for the long term
 
-Status: approved 27 Dec 2026 with the recommended choice for both decisions. **Phases 1 and 2 are built** (docs/LLD.md section 11);
-phase 3 is not. "Where Lumio is today" describes the state before phase 1, whose points 1 to 6 it fixes, except
-that notes on how to answer (`voice`, `prefs`) reach the What I know page in phase 3.
+Status: approved 27 Dec 2026 with the recommended choice for both decisions. **All three phases are built** (docs/LLD.md
+section 11). "Where Lumio is today" describes the state before phase 1.
 
 ## The two names
 
@@ -107,19 +106,25 @@ date" or how many are waiting.
 
 - **What I know** becomes the one place for memory: About you, How I like answers, People, Meetings, and Only for one
   agent. Each item shows where it came from and can be edited, deleted or moved between the levels.
+- **Moving** saves the memory again at the other level and deletes the old copy, so MemoryX follows. Making something
+  private also takes it out of people's cards and removes the chats that said it from MemoryX. Those chats stay in Lumio, where
+  other agents can still find them when they look back. Meeting notes can't be made private: meetings use them.
+- **How I like answers** edits the `prefs` and `voice` notes. They stay in Postgres. The two mail styles are learned again
+  from sent mail about once a week, which can replace an edit.
 - The agent page keeps a short "Only for this agent" list and links to What I know.
 - **Forget** removes the Postgres copy at once and queues the MemoryX one.
 - **Deleting an agent** removes its agent-only memory in both places. User memory stays.
 - **Deleting the account** erases every MemoryX identity the user ever had, retried until MemoryX confirms.
-- **Download my memory** gives one readable file. **Reset memory** clears both places after a confirmation.
+- **Download** gives one readable file. **Reset** clears one user's memory in both places after they type RESET, with the
+  same deleted and kept lists as "Reset" below. In MemoryX it removes what Lumio sent and what was drawn from those chats.
 
 ### Moving existing data
 
 - `learned` lines become user facts. The old note is kept until the new rows are checked. Running it twice is safe.
 - Existing facts are sent to MemoryX in small batches, only for users who have it on.
-- Notes on how to answer (`voice`, `prefs`) are not rows yet, so they are not sent until phase 3.
+- Notes on how to answer (`voice`, `prefs`) are not rows and are not sent. The page edits them in Postgres.
 - Promises Lumio found in sent mail are saved as facts about the user, so they are sent too.
-- Memories MemoryX extracted from earlier chats stay there, and are listed on the page so the user can delete them.
+- Memories MemoryX extracted from earlier chats stay there. The Memory and knowledge page lists them ("Open brain").
 
 ### Cost
 
