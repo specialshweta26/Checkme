@@ -31,6 +31,7 @@ BATCH = 24
 AT_ONCE = 4
 LEASE_S = 600  # a claimed row whose instance stopped is tried again after this
 MAX_WAIT_S = 6 * 3600
+LONG_WAIT_S = 3600  # a wait longer than this ends early when the link is edited or checked
 PART_CHARS = 950  # Memoryx cuts a memory at 1,000 characters
 ERASE_DELAY_S = 60  # lets a save that is already on its way land before the erase
 ERASE_KEEP_DAYS = 30
@@ -67,6 +68,17 @@ async def identity(kb, user, agent_id=None, *, transport=None) -> dict | None:
     if who is None or agent_id is None:
         return who
     return {"userId": agent_identity(user.id, agent_id)} if who else None
+
+
+async def _named(kb, user, agent_id, *, transport=None) -> dict:
+    """identity(), or why not: a key of the wrong kind is Held, not knowing the kind (Memoryx is waking up) is an
+    ordinary failure that is tried again soon."""
+    who = await identity(kb, user, agent_id, transport=transport)
+    if who is not None:
+        return who
+    if await service.key_kind(kb, transport=transport) == service.PERSONAL:
+        raise Held("Memoryx needs a service key to keep this apart from other people's or agents' memories.")
+    raise service.KnowledgeError("Memoryx didn't say what kind of key this is.")
 
 
 def parts(text: str) -> list[str]:
@@ -157,6 +169,12 @@ async def plan(db, user) -> int:
     for kb in (await db.execute(select(KnowledgeBase).where(KnowledgeBase.id.in_(synced)))).scalars().all() if synced else []:
         await db.execute(delete(MemorySync).where(MemorySync.user_id == user.id, MemorySync.knowledge_base_id == kb.id,
                                                   MemorySync.target != target_of(kb)))  # fmt: skip
+        await db.execute(
+            update(MemorySync)
+            .where(MemorySync.user_id == user.id, MemorySync.knowledge_base_id == kb.id, MemorySync.status == PENDING,
+                   MemorySync.next_at > _now() + timedelta(seconds=LONG_WAIT_S), MemorySync.updated_at < kb.updated_at)
+            .values(next_at=_now())
+        )  # fmt: skip
     if synced:
         for kind in (FACT, EPISODE):
             model = _model(kind)
@@ -224,7 +242,8 @@ async def claim(factory, limit: int = BATCH) -> list[tuple]:
     says nearly the same as one it has into the old one, which would keep the wording that was just corrected."""
     other = MemorySync.__table__.alias("other")
     waiting = exists().where(other.c.user_id == MemorySync.user_id, other.c.knowledge_base_id == MemorySync.knowledge_base_id,
-                             other.c.op == DELETE, other.c.status == PENDING, other.c.attempts < 3)  # fmt: skip
+                             other.c.op == DELETE, other.c.status == PENDING, other.c.attempts < 3,
+                             other.c.next_at <= _now() + timedelta(seconds=LEASE_S))  # fmt: skip
     async with factory() as db:
         rows = (
             await db.execute(
@@ -291,9 +310,7 @@ async def _save_one(db, row, kb, user, *, transport=None) -> None:
     row_id, level, body, created = row.id, _level(row.kind, source), pieces[row.part], source.created_at
     meta = {"source": "lumio", "type": row.kind}
     await db.commit()  # nothing stays open in Postgres while Memoryx answers
-    who = await identity(kb, user, level, transport=transport)
-    if who is None:
-        raise Held("Memoryx needs a service key to keep this apart from other people's or agents' memories.")
+    who = await _named(kb, user, level, transport=transport)
     sent = {**who, "content": body, "infer": False, "metadata": meta}
     if created is not None:
         sent["timestamp"] = created.isoformat()
@@ -320,9 +337,7 @@ async def _delete_one(db, row, kb, user, *, transport=None) -> None:
         pieces = parts(_body(row.kind, source)) if source is not None else []
         body = pieces[row.part] if row.part < len(pieces) else ""
     await db.commit()
-    who = await identity(kb, user, level, transport=transport)
-    if who is None:
-        raise Held("Memoryx needs a service key to change this.")
+    who = await _named(kb, user, level, transport=transport)
     if remote is None and body:
         remote = await _remote_text_id(kb, who, body, transport=transport)
     if remote is not None:
@@ -361,7 +376,8 @@ async def _run_one(factory, row_id: int, *, transport=None) -> bool:
             log.warning("memoryx sync waits: %s", reason)
             await db.execute(
                 update(MemorySync).where(MemorySync.id == row_id)
-                .values(error=reason[:300], next_at=_now() + timedelta(seconds=MAX_WAIT_S if held else wait_s(attempts)))
+                # On hold is not a try: nothing was sent, so there is nothing to delete if it is forgotten meanwhile.
+                .values(error=reason[:300], attempts=MemorySync.attempts - (1 if held else 0), next_at=_now() + timedelta(seconds=MAX_WAIT_S if held else wait_s(attempts)))
             )  # fmt: skip
             await db.commit()
             return held
@@ -544,9 +560,12 @@ async def status(db, user) -> dict:
     counts = dict(
         (await db.execute(select(MemorySync.status, func.count()).where(MemorySync.user_id == user.id).group_by(MemorySync.status))).all()
     )
-    error = await db.scalar(select(MemorySync.error).where(MemorySync.user_id == user.id, MemorySync.status == PENDING, MemorySync.error != "")
-                            .order_by(MemorySync.updated_at.desc()).limit(1))  # fmt: skip
-    return {"on": bool(choices.in_use()), "saved": counts.get(DONE, 0), "waiting": counts.get(PENDING, 0), "problem": error or ""}
+    why = (
+        await db.execute(select(MemorySync.error, func.count()).where(MemorySync.user_id == user.id, MemorySync.status == PENDING, MemorySync.error != "")
+                         .group_by(MemorySync.error).order_by(func.count().desc()).limit(5))
+    ).all()  # fmt: skip
+    return {"on": bool(choices.in_use()), "saved": counts.get(DONE, 0), "waiting": counts.get(PENDING, 0),
+            "problems": [{"why": error, "count": count} for error, count in why]}  # fmt: skip
 
 
 # --- Worker ---------------------------------------------------------------------------------------------------------
