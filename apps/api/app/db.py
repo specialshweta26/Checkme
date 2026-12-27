@@ -417,6 +417,7 @@ async def _migrate_user_memory(conn) -> None:
         "valid_to TIMESTAMPTZ",
         "last_confirmed_at TIMESTAMPTZ",
         "pinned BOOLEAN NOT NULL DEFAULT false",
+        "written_by UUID",
     ):
         await conn.execute(text(f"ALTER TABLE memory_passages ADD COLUMN IF NOT EXISTS {ddl}"))
     for ddl in (

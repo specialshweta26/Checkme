@@ -6,6 +6,7 @@ another user answers 404, the same as one that doesn't exist.
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -20,6 +21,7 @@ from app.memory_engine.consolidate import effective_confidence, record
 from app.memory_engine.standing import scrub_old_notes
 from app.models import MemoryChange, MemoryEntity, MemoryEntityAlias, MemoryPassage, MemoryRelation, User
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/memory", tags=["memory"])
 
 USER_SCOPES = ("user", "user_shared")
@@ -151,12 +153,6 @@ async def add_fact(body: NoteIn, user: User = Depends(current_user), db: AsyncSe
     row = await remember(db, user.id, "archival", " ".join(body.text.split()), trust="user_said")
     if row is None:
         raise HTTPException(400, "Could not save")
-    try:
-        from app.org_knowledge import agent_memory
-
-        await agent_memory.save(db, user, None, row.text)
-    except Exception:  # noqa: BLE001 - saved in Lumio; the Memoryx copy is best effort
-        pass
     return {"ok": True, "fact": _fact(row)}
 
 
@@ -192,8 +188,30 @@ async def forget_person(entity_id: int, user: User = Depends(current_user), db: 
         removed += await _forget_everywhere(db, user, owner, email)
     e.status = "deleted"
     await record(db, user.id, "forget", f"entity:{e.id}", "", "", "you asked to forget a person")
+    name = e.name
     await db.commit()
+    for needle in (name, *emails):
+        await _forget_extracted(db, user, needle)
     return {"ok": True, "removed": len(set(removed))}
+
+
+async def _forget_extracted(db, user, text: str) -> None:
+    """Copies Lumio sent to Memoryx are deleted by id (memory_engine/memoryx.py). This looks for what Memoryx extracted by
+    itself, back when whole conversations were sent to it. Best effort."""
+    try:
+        from app.org_knowledge import agent_memory
+
+        await agent_memory.forget(db, user, None, text)
+    except Exception:  # noqa: BLE001 - it is already gone from Lumio
+        log.info("memoryx forget skipped", exc_info=True)
+
+
+@router.get("/sync")
+async def sync_status(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """The long-term copy in Memoryx: whether it is used, how many memories are there, how many wait, and why."""
+    from app.memory_engine import memoryx
+
+    return await memoryx.status(db, user)
 
 
 @router.get("/facts")
@@ -237,12 +255,7 @@ async def delete_fact(fact_id: int, user: User = Depends(current_user), db: Asyn
     await record(db, user.id, "forget", f"fact:{row.id}", "", "", "you deleted a fact")
     await scrub_old_notes(db, user.id, row.text or "")
     await db.commit()
-    try:
-        from app.org_knowledge import agent_memory
-
-        await agent_memory.forget(db, user, None, row.text or "")
-    except Exception:  # noqa: BLE001 - deleted in Lumio; the Memoryx copy is best effort
-        pass
+    await _forget_extracted(db, user, row.text or "")
     return {"ok": True}
 
 

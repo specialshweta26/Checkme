@@ -76,14 +76,16 @@ Lumio's own memory is **always** kept as well, so nothing depends on Memoryx bei
 
 | When | What goes to Memoryx | Where in Lumio |
 | --- | --- | --- |
-| Before each reply | `POST /context` for the user and question; the lines Lumio's memory doesn't already have are added under *From <name> (Memoryx)*. At most 2.5 s, otherwise the reply uses Lumio's memory alone. | `agent/memory.py` `load_memory` |
-| After each finished turn | the user's message and the reply (`messages`, `infer`, `async`), so Memoryx extracts facts, preferences and commitments. Sent before Lumio's own extraction and only once per turn, so a failed or retried extraction never keeps it from Memoryx. | `agent/memory_extract.py` `process_job` |
-| "Remember …" (chat or *What I know*) | the text, stored as said (`infer: false`) | `learn_for_agent` (the chat's `remember_for_me`), `remember_fact`, `POST /api/memory/facts` |
-| "Forget …" (chat or *What I know*) | memories containing that text are found and deleted, even when Lumio had no copy | `forget_memory`, `DELETE /api/memory/facts/{id}` |
-| Account deleted | `DELETE …/memories?userId=` in every Memoryx project used as a provider, only through a service key | `account/routes.py` |
+| Before each reply | `POST /context` for the user and question, and for this agent's own notes if it has any there; what was forgotten in Lumio is dropped, and the lines Lumio's memory doesn't already have are added under *From <name> (Memoryx)*. At most 2.5 s, otherwise the reply uses Lumio's memory alone. | `memory_engine/memoryx.py` `recall` |
+| Within a minute of being saved | saved facts, meeting notes and short summaries of past work, stored as said (`infer: false`), including those from before Memoryx was turned on. Whole conversations are not sent. | `memory_engine/memoryx.py` |
+| Corrected, merged or forgotten in Lumio | the copy is deleted by its id, and the new wording sent. Retried until Memoryx answers. | `memory_engine/memoryx.py` |
+| "Forget …" (chat or *What I know*) | as above; also any memory containing that text, for what Memoryx extracted itself when whole conversations were sent | `forget_memory`, `DELETE /api/memory/facts/{id}`, forgetting a person |
+| Agent deleted | `DELETE …/memories?userId=<user>:agent:<agent>` | `agents/service.py` |
+| Account deleted | `DELETE …/memories?userId=` for the user and each of their agents, in every project that holds their memory. Only through a service key; queued in `memory_erasures` with the encrypted key and retried until confirmed, for up to 30 days | `account/routes.py` |
 
-- Not sent: what the user keeps for one agent only ("just for you"), and the turn they said it in. Memoryx has no agent
-  level in Lumio yet (docs/MEMORY.md).
+- What the user keeps for one agent only ("just for you") is stored under a separate `userId`, `<user>:agent:<agent>`,
+  because Memoryx returns `agentId` memories to any search for their user. It needs a service key; with a personal key
+  those notes stay in Lumio. `GET /api/memory/sync` says how much is saved, how much waits, and why.
 - Memories are the user's: `userId` is the Lumio user id, and agents that use the same knowledge base share them, as
   in Lumio. A team's knowledge base keeps members apart only with a Memoryx **service key** (a personal key stores
   everything as its owner), so link team knowledge bases with a service key that has *Write memory*.

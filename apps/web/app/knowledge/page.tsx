@@ -380,7 +380,8 @@ function MemoryProviders({ knowledge }: { knowledge: KB[] }) {
         <div className={`kb-provider ${p.default !== "lumio" ? "on" : ""}`}>
           <strong>Memoryx</strong>
           <span className="faint">
-            Also saves each conversation to a Memoryx project, which extracts facts, preferences and promises, and recalls them before every reply.
+            Also keeps a long-term copy of your saved memories, meeting notes and short summaries of past work in a Memoryx project, and recalls them
+            before every reply. Whole conversations are not sent.
           </span>
           {usable.length ? null : <span className="faint">Link a knowledge base below first.</span>}
         </div>
@@ -418,7 +419,7 @@ function MemoryProviders({ knowledge }: { knowledge: KB[] }) {
       {saved ? <p className="muted">{saved}</p> : null}
       <p className="faint">
         Memoryx keeps each person&apos;s memories apart by their Lumio account, so use a Memoryx <strong>service key</strong> with Write memory access.
-        Deleting your Lumio account also erases your memories there.
+        An agent&apos;s own notes are kept apart from your other agents there too; with a personal key they stay in Lumio. Deleting your Lumio account also erases your memories there.
       </p>
     </section>
   );

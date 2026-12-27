@@ -1089,6 +1089,9 @@ class MemoryPassage(Base):
     last_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # The user asked for this to be remembered: it is in every prompt, not only when a search finds it.
     pinned: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # The agent that learned it, when known: agent_id is the user's default agent for every shared fact. It decides whether
+    # the fact may go to Memoryx (memory_engine/memoryx.py).
+    written_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     search_tsv = mapped_column(TSVECTOR, Computed("to_tsvector('simple', coalesce(text, ''))", persisted=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
@@ -1577,6 +1580,50 @@ class Meeting(Base):
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class MemorySync(Base):
+    """One saved memory's copy in one Memoryx project (memory_engine/memoryx.py). It holds no text, only which memory it
+    is and the id Memoryx gave it. agent_id is set for a note only that agent reads."""
+
+    __tablename__ = "memory_sync"
+    __table_args__ = (
+        UniqueConstraint("knowledge_base_id", "user_id", "kind", "source_id", "part", name="uq_memory_sync_source"),
+        Index("ix_memory_sync_due", "status", "next_at"),
+        Index("ix_memory_sync_user", "user_id", "knowledge_base_id", "remote_id"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    knowledge_base_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("knowledge_bases.id", ondelete="CASCADE"))
+    target: Mapped[str] = mapped_column(String(620))  # "<address>|<project>" the ids belong to
+    kind: Mapped[str] = mapped_column(String(10))  # fact | episode
+    source_id: Mapped[int] = mapped_column(BigInteger)
+    part: Mapped[int] = mapped_column(Integer, default=0)  # a long memory is sent in pieces
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    remote_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    op: Mapped[str] = mapped_column(String(10), default="save")  # save | delete
+    status: Mapped[str] = mapped_column(String(10), default="pending")  # pending | done | skipped
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    error: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class MemoryErasure(Base):
+    """An identity still to be erased from Memoryx after an account or agent was deleted. It must outlive both, and the
+    link they used, so it has no user_id and keeps its own copy of the encrypted key until Memoryx confirms."""
+
+    __tablename__ = "memory_erasures"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    base_url: Mapped[str] = mapped_column(String(500))
+    project_id: Mapped[str] = mapped_column(String(100))
+    key_enc: Mapped[str] = mapped_column(Text)
+    identity: Mapped[str] = mapped_column(String(120))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, index=True)
+    error: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 class Workflow(Base):

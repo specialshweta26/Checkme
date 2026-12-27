@@ -460,6 +460,9 @@ async def delete_agent(db: AsyncSession, user: User, agent_id: uuid.UUID) -> Non
     from app.agent.memory import forget_letta_agent
 
     await forget_letta_agent(row, user)
+    from app.memory_engine.memoryx import queue_erase_agent
+
+    await queue_erase_agent(db, user, row.id)
     await _delete_agent_history(db, user.id, row.id)
     await db.execute(sql_delete(MemoryBlock).where(MemoryBlock.agent_id == row.id))
     await db.execute(sql_delete(MemoryPassage).where(MemoryPassage.agent_id == row.id))
