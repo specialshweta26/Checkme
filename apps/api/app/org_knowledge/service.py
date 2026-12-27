@@ -30,6 +30,10 @@ from app.security import decrypt, encrypt
 log = logging.getLogger(__name__)
 
 AGENT_PATH = "/api/v1/agent"
+ME_PATH = "/api/v1/auth/me"
+SERVICE, PERSONAL = "service", "personal"  # the kinds of Memoryx key
+PERSONAL_TEAM_KEY = ("This is a personal Memoryx key: it acts as the person who made it, so the whole team would share that person's "
+                     "memories. Create a service key in Memoryx (Settings → API + MCP → Manage keys) and use that.")  # fmt: skip
 TIMEOUT_S = 10.0
 MAX_RESPONSE = 400_000
 MAX_PER_OWNER = 10  # per user (personal) and per team
@@ -171,6 +175,9 @@ async def save(db: AsyncSession, user: User, body: dict, row: KnowledgeBase | No
         row.key_enc = encrypt(key)
     elif creating:
         raise KnowledgeError("Paste a Memoryx service key with Read knowledge (and Read memory) access.")
+    if row.team_id is not None and (key or "base_url" in body) and await key_kind(row) == PERSONAL:
+        await db.rollback()
+        raise KnowledgeError(PERSONAL_TEAM_KEY)
     if creating:
         db.add(row)
     await db.commit()
@@ -179,13 +186,53 @@ async def save(db: AsyncSession, user: User, body: dict, row: KnowledgeBase | No
     return row
 
 
-async def call(row: KnowledgeBase, method: str, path: str, body: dict | None = None, *, transport=None) -> dict:
+_KEYS: dict[tuple[str, str], str] = {}  # (address, encrypted key) -> its kind; a key's kind never changes
+
+
+async def key_kind(row: KnowledgeBase, *, transport=None) -> str:
+    """"service" (acts for the users Lumio names, each kept apart), "personal" (always acts as the person who made it,
+    whatever user is named) or "" when Memoryx couldn't say."""
+    if not row.key_enc:
+        return ""
+    known = _KEYS.get((row.base_url, row.key_enc))
+    if known:
+        return known
+    try:
+        data = await call(row, "GET", ME_PATH, transport=transport, prefix="")
+    except KnowledgeError as exc:
+        log.info("memoryx key type unknown: %s", exc)
+        return ""
+    key = data.get("key") if isinstance(data.get("key"), dict) else {}
+    kind = str(key.get("kind") or "")
+    if kind not in (SERVICE, PERSONAL):
+        return ""
+    if len(_KEYS) > 500:
+        _KEYS.clear()
+    _KEYS[(row.base_url, row.key_enc)] = kind
+    return kind
+
+
+async def acts_as(row: KnowledgeBase, user: User, *, transport=None) -> dict | None:
+    """How to name this user to Memoryx when reading or changing their memory, or None when it must not be touched.
+
+    A service key names the Lumio user. A personal key on the user's own link is their own Memoryx account, so no one is
+    named. A personal key on a team link would reach its owner's memories for every member, so it is never used; nor is
+    a key whose kind Memoryx couldn't confirm."""
+    kind = await key_kind(row, transport=transport)
+    if kind == SERVICE:
+        return {"userId": str(user.id)}
+    if kind == PERSONAL and row.team_id is None and row.user_id == user.id:
+        return {}
+    return None
+
+
+async def call(row: KnowledgeBase, method: str, path: str, body: dict | None = None, *, transport=None, prefix: str = AGENT_PATH) -> dict:
     """One request to the Memoryx agent API. Raises KnowledgeError with a plain reason."""
     import httpx
 
     from app.connectors.urlsafety import UnsafeUrl, validate_public_url
 
-    url = f"{row.base_url}{AGENT_PATH}{path}"
+    url = f"{row.base_url}{prefix}{path}"
     if transport is None:
         try:
             await validate_public_url(url)
@@ -256,6 +303,9 @@ async def test(db: AsyncSession | None, row: KnowledgeBase, *, transport=None) -
         error = "The key works, but it can't open that project. Check the project id, or the key's project limits."
         await _mark(db, row, error)
         return {"ok": False, "error": error, "projects": [_text(p.get("name"), 80) for p in projects][:20]}
+    if row.team_id is not None and await key_kind(row, transport=transport) == PERSONAL:
+        await _mark(db, row, PERSONAL_TEAM_KEY)
+        return {"ok": False, "error": PERSONAL_TEAM_KEY}
     await _mark(db, row, "")
     return {"ok": True, "project": _text(match.get("name"), 120)}
 
@@ -308,6 +358,10 @@ async def search(db: AsyncSession | None, row: KnowledgeBase, query: str, *, lim
     hit = _CACHE.get(key)
     if hit and time.monotonic() - hit[0] < CACHE_S:
         return hit[1]
+    if row.team_id is not None and await key_kind(row, transport=transport) == PERSONAL:
+        # Linked before this was checked: its searches also see what is private to the key's owner.
+        await _mark(db, row, PERSONAL_TEAM_KEY)
+        raise KnowledgeError(PERSONAL_TEAM_KEY)
     p = f"/projects/{row.project_id}"
     parts = await asyncio.gather(
         call(row, "POST", f"{p}/sources/search", {"query": q, "topK": limit, "maxChars": 900}, transport=transport),

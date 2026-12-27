@@ -18,12 +18,14 @@ from app.workflows import templates
 @pytest.fixture(autouse=True)
 def _fresh_cache():
     service._CACHE.clear()
+    service._KEYS.clear()
     yield
     service._CACHE.clear()
+    service._KEYS.clear()
 
 
 def _kb(**kw):
-    base = dict(id="k1", name="Company handbook", description="HR policies", base_url="https://memoryx.test", project_id="ws_1", team_id=None, last_ok_at=None, last_error="",
+    base = dict(id="k1", name="Company handbook", description="HR policies", base_url="https://memoryx.test", project_id="ws_1", team_id=None, user_id="u-1", last_ok_at=None, last_error="",
                 key_enc=encrypt("lwk_test"), enabled=True, updated_at=datetime(2026, 12, 18, tzinfo=timezone.utc))  # fmt: skip
     base.update(kw)
     return SimpleNamespace(**base)
@@ -175,10 +177,12 @@ GRAPH_FACT = {"subject": "Employee", "subjectType": "Role", "predicate": "gets",
               "statement": "Employees get parental leave.", "evidence": [{"sourcePath": "hr/leave.pdf", "page": 3}]}  # fmt: skip
 
 
-def _brain_transport(seen, *, memories=(MEMORY,), write_status=200):
+def _brain_transport(seen, *, memories=(MEMORY,), write_status=200, kind="service"):
     def handler(request: httpx.Request):
-        seen.append(request)
         path = request.url.path
+        if path == "/api/v1/auth/me":
+            return httpx.Response(200, json={"ok": True, "key": {"id": "key_1", "kind": kind}}) if kind else httpx.Response(503, json={"error": "down"})
+        seen.append(request)
         if path.endswith("/memories") and request.method == "GET":
             return httpx.Response(200, json={"ok": True, "memories": list(memories)})
         if "/memories" in path and request.method in ("POST", "DELETE"):
@@ -230,3 +234,78 @@ async def test_deleting_a_memory_is_scoped_to_the_user_and_checks_the_id():
 async def test_a_key_without_write_memory_says_so():
     with pytest.raises(service.KnowledgeError, match="Write memory"):
         await service.call(_kb(), "POST", "/projects/ws_1/memories", {"content": "x"}, transport=_brain_transport([], write_status=403))
+
+
+# Which key: a personal Memoryx key always acts as whoever made it, so naming another user does nothing.
+
+BEN = SimpleNamespace(id="u-ben")
+ANA = SimpleNamespace(id="u-1")  # who linked _kb()
+
+
+async def _every_memory_call(kb, user, transport, monkeypatch):
+    from app.org_knowledge import agent_memory
+
+    async def provider(db, u, agent_id):
+        return kb
+
+    async def visible(db, u):
+        return [(kb, False)]
+
+    async def rows(db, u):
+        return [SimpleNamespace(provider="memoryx", knowledge_base_id=kb.id, agent_id=None)]
+
+    monkeypatch.setattr(agent_memory, "_safe", provider)
+    monkeypatch.setattr(agent_memory, "_rows", rows)
+    monkeypatch.setattr(service, "visible", visible)
+    await agent_memory.recall(None, user, None, "hello", transport=transport)
+    await agent_memory.capture_turn(None, user, None, "I moved", "Noted", wait=True, transport=transport)
+    await agent_memory.forget(None, user, None, "lose 10 kg", wait=True, transport=transport)
+    await agent_memory.erase_user(None, user, transport=transport)
+
+
+async def test_a_team_link_with_a_personal_key_never_reaches_its_owners_memory(monkeypatch):
+    from app.org_knowledge import brain
+
+    seen: list[httpx.Request] = []
+    kb, t = _kb(team_id="t1"), _brain_transport(seen, kind="personal")
+    await _every_memory_call(kb, BEN, t, monkeypatch)
+    out = await brain.brain(kb, BEN, transport=t)
+    assert out["memories"] == [] and "service key" in out["errors"][0]
+    with pytest.raises(service.KnowledgeError):
+        await brain.delete_memory(kb, BEN, "11", transport=t)
+    with pytest.raises(service.KnowledgeError, match="service key"):
+        await service.search(None, kb, "leave", transport=t)
+    assert seen == []  # not one read, write or delete
+
+
+async def test_an_unconfirmed_key_leaves_memory_alone(monkeypatch):
+    seen: list[httpx.Request] = []
+    await _every_memory_call(_kb(), ANA, _brain_transport(seen, kind=""), monkeypatch)
+    assert seen == []
+
+
+async def test_a_service_key_names_the_user_and_erases_only_theirs(monkeypatch):
+    seen: list[httpx.Request] = []
+    await _every_memory_call(_kb(team_id="t1"), BEN, _brain_transport(seen), monkeypatch)
+    assert all(json.loads(r.content)["userId"] == "u-ben" for r in seen if r.method == "POST")
+    erased = [r for r in seen if r.method == "DELETE"]
+    assert [r.url.path.rsplit("/", 1)[-1] for r in erased] == ["memories"] and erased[0].url.params["userId"] == "u-ben"
+
+
+async def test_your_own_personal_key_is_your_memoryx_account_and_survives_account_deletion(monkeypatch):
+    seen: list[httpx.Request] = []
+    await _every_memory_call(_kb(), ANA, _brain_transport(seen, kind="personal"), monkeypatch)
+    assert seen and all("userId" not in json.loads(r.content) for r in seen if r.method == "POST")
+    assert not [r for r in seen if r.method == "DELETE"]
+
+
+async def test_checking_a_team_link_names_the_personal_key():
+    def handler(request):
+        if request.url.path == "/api/v1/auth/me":
+            return httpx.Response(200, json={"key": {"kind": "personal"}})
+        return httpx.Response(200, json={"projects": [{"id": "ws_1", "name": "Handbook"}]})
+
+    t = httpx.MockTransport(handler)
+    out = await service.test(None, _kb(team_id="t1"), transport=t)
+    assert out["ok"] is False and "service key" in out["error"]
+    assert (await service.test(None, _kb(), transport=t))["ok"] is True
