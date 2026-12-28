@@ -185,3 +185,52 @@ def test_export_drafts_and_chat_keep_connections():
     assert [s["after"] for s in service.clean_workflow(body)["steps"]] == [s["after"] for s in wf["steps"]]
     assert "after Q (Yes)" in chat_tools._summary({"name": "W", **wf}, [])
     assert chat_tools.plain_steps({"mode": "flow", **wf}, [])[2]["extras"][0] == "after Q (Yes)"
+
+
+# ---------------------------------------------------------------- drafts are tried before they are shown
+
+
+async def _draft(monkeypatch, answers, current=None):
+    async def catalog(db, user):
+        return {k: [] for k in ("agents", "tools", "apis", "knowledge", "channels")}
+
+    async def fine(*a):
+        return None
+
+    asked = []
+
+    async def ask(msgs):
+        asked.append(msgs[-1]["content"])
+        return answers[min(len(asked), len(answers)) - 1]
+
+    monkeypatch.setattr(drafting.plugins, "catalog", catalog)
+    monkeypatch.setattr(drafting.service, "check_agents", fine)
+    return await drafting.draft(None, None, "build it", current, ask=ask), asked
+
+
+ADD = "if not isinstance(input, list):\n    raise ValueError('needs a list')\nlen(input)"
+
+
+async def test_a_draft_whose_code_cant_read_what_people_type_is_sent_back(monkeypatch):
+    code = {"id": "c", "name": "Count", "type": "code", "config": {"code": ADD}, "after": ["trigger"]}
+    bad = {"name": "W", "mode": "flow", "steps": [code], "sample_input": "Fern 9 days, Ivy 7 days"}
+    good = {**bad, "steps": [agent("r", "trigger", output_schema={"type": "array"}), {**code, "config": {"code": "len(prev)"}, "after": ["r"]}]}
+    out, asked = await _draft(monkeypatch, [bad, good])
+    assert len(asked) == 2 and '"Count" failed' in asked[1] and "needs a list" in asked[1]
+    assert [s["id"] for s in out["body"]["steps"]] == ["r", "c"]
+    # Input that a program sends as JSON is fine as it is, and so is a draft without a sample.
+    for sample in ("[1, 2]", [1, 2], ""):
+        _, asked = await _draft(monkeypatch, [{**bad, "sample_input": sample}])
+        assert len(asked) == 1
+
+
+async def test_a_new_draft_says_what_each_step_waits_for(monkeypatch):
+    side = {"name": "W", "mode": "parallel", "steps": [{"name": n, "instruction": n} for n in ("Quiz", "Summary", "Review")]}
+    joined = {"name": "W", "mode": "flow", "steps": [agent("a", "trigger"), agent("b", "trigger"), agent("c", "a", "b")]}
+    out, asked = await _draft(monkeypatch, [side, joined])
+    assert len(asked) == 2 and out["body"]["mode"] == "flow"
+    # One that keeps coming back is still shown, and an open parallel workflow stays one.
+    out, asked = await _draft(monkeypatch, [side])
+    assert len(asked) == 3 and out["body"]["mode"] == "parallel"
+    out, asked = await _draft(monkeypatch, [side], {"mode": "parallel", "steps": []})
+    assert len(asked) == 1

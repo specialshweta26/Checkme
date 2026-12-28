@@ -16,7 +16,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import User
-from app.workflows import engine, plugins, service
+from app.workflows import blocks, engine, plugins, service
 
 log = logging.getLogger(__name__)
 MAX_PROMPT = 200_000  # characters, about 50k tokens: room for a pasted spec beside the rules and the reply in a 128k context
@@ -28,22 +28,25 @@ KEEP = ("id", "name", "role", "instruction", "condition", "output_schema", "for_
 SYSTEM = """You design workflows for a visual builder. Reply with one JSON object and nothing else.
 
 {"name": short name, "description": one sentence on what it does,
- "mode": "flow" | "single" | "sequential" | "parallel" | "router" | "supervisor",
+ "mode": "flow" | "single" | "sequential" | "supervisor" ("parallel" and "router" only for an open workflow that already is one),
  "trigger": {"type": "manual"} | {"type": "schedule", "schedule": {"kind": "daily"|"weekdays"|"weekly"|"interval", "at": "HH:MM", "weekday": "monday".."sunday", "every_minutes": at least 15}} | {"type": "webhook"} | {"type": "mail", "sender": address, @domain or name} | {"type": "meeting", "minutes": n} | {"type": "page", "url": "https://...", "every_minutes": n, "phrase": optional},
  "steps": [1 to 20 steps],
  "merge": {"name", "instruction", "role"?, "agent"?} only for parallel (how to combine), router (how to choose) and supervisor (the goal),
  "options": {"memory": true when a later run needs what an earlier one found, "deliver": {"on": "always"|"success"|"failure", "email": true, "channels": [channel ids]}},
+ "sample_input": what one real run would start with, exactly as it arrives: a person types or pastes ordinary words, a mail is its text, a webhook sends JSON; "" when the trigger brings nothing,
  "summary": one or two plain sentences telling the user what you built,
  "needs": [short things the user must connect or fill in before it works; not things they already have]}
 
-An agent step: {"name": 2-4 words, "instruction": what to do and what to hand on, "role"?, "agent"?: one of the user's agent names (leave out for the default), "tools"?: [names from the user's tools and APIs, only to limit the step], "knowledge"?: [names of knowledge bases it should search], "hand_over"?: [agent names it may pass part of the work to], "model"?: "fast" for simple steps, "condition"?: {"type": "contains"|"not_contains"|"judge", "value": text or yes/no question}, "for_each"?: {"from": "previous"|"input"}, "retry"?: {"attempts": 2}}
+An agent step: {"name": 2-4 words, "instruction": what to do and what to hand on, "role"?, "agent"?: one of the user's agent names (leave out for the default), "tools"?: [names from the user's tools and APIs, only to limit the step], "knowledge"?: [names of knowledge bases it should search], "hand_over"?: [agent names it may pass part of the work to], "model"?: "fast" for simple steps, "condition"?: {"type": "contains"|"not_contains"|"judge", "value": text or yes/no question}, "for_each"?: {"from": "previous"|"input"}, "retry"?: {"attempts": 2}, "output_schema"?: a JSON Schema with "type", when a step after it reads its fields}
 In a "flow" the steps are connected freely. Give every step an "id" and "after": a list of what it runs after, each {"from": step id or "trigger", "port"?: branch}. Steps with the same "after" run at the same time; a step after several waits for all of them that run. Two steps only branch, and pass on what they got: {"id", "name", "type": "if", "config": {"condition": a condition as below}} with the ports "yes" and "no", and {"id", "name", "type": "switch", "config": {"instruction": how to choose, "cases": [{"id", "name", "when"}]}} with its case ids as ports. No loops. {"name", "type": "merge", "config": {"how": "concat"|"object"|"zip"}} joins without an agent; an agent step after several steps gets all their outputs. "on_error": "continue" on a step lets the run go on when that step fails.
 A step without an agent, in flow, single, sequential and parallel only: {"name", "type": "transform", "config": {"from": "previous", "pick"?: path, "template"?: "{{field}} ..."}} | {"name", "type": "dedup", "config": {"from": "previous", "key"?: field}} (lets through only items not handled before) | {"name", "type": "code", "config": {"code": python without imports; input, prev and steps hold data; last line is the result}}
 
 Rules:
 - For public HTTPS JSON data, use a separate {"name":"Read items","type":"api","config":{"method":"GET","url":"https://example.com/items"}} per source. Use only URLs supplied by the user. For credentials use connected tools. Never embed secrets.
 - Generate reusable code steps for calculations, joins, validation, filtering, grouping and reports. Use steps["Read items"], prev and run_id. No imports, network, files or tools in Python. Raise ValueError on missing required data. Keep code below 4000 characters and results under 400 KB. Pass summaries to agents only when reasoning or drafting is required.
+- A run's input is ordinary text unless a webhook sends JSON. Never ask the user to type JSON or a fixed layout, and never have code or a transform take such text apart: first an agent step that reads it and has an "output_schema", then code that works on prev. The same goes for what any agent step hands to code.
 - For requested public POST or PATCH use type api with config method, url and from "previous" (JSON payload from code). The user reviews writes. For multiple writes use batch true with a list of {"body":object,"key":unique string,"id":optional numeric target ID} and a fixed URL optionally ending in /{id}. Use verify true for a fresh GET after PATCH. Never infer approval. Use an agent for desktop or unsupported tasks.
+- A step sees only the results of the steps it runs after. One that reviews, compares or combines others comes after all of them, once.
 - Use "flow" when the work branches, joins or splits in any way, "sequential" for a plain chain, and "supervisor" only when the plan can't be known ahead. A workflow that is already a flow stays one: keep the "after" of steps the change doesn't touch, and reconnect the ones around a step you add or remove.
 - The trigger is what the request says starts it. "When X comes in / arrives / happens" is never manual: use mail when it comes by email from a sender, domain or name the request gives, page for a change on a web page, and otherwise webhook, with a line in "needs" on what should call it. Manual only when nothing says when it runs.
 - One step per distinct job, so each can be seen, changed and retried on its own: looking something up, deciding or drafting, and acting or asking are separate steps. Don't fold them into one, and don't split a single job.
@@ -182,6 +185,26 @@ async def _ask(db: AsyncSession, user: User, msgs: list[dict]) -> dict:
     return out
 
 
+async def _weak(cleaned: dict, sample: str, current: dict | None) -> str:
+    """What the builder accepts but wouldn't work as asked, told to the model; "" when nothing was found."""
+    mode, steps = cleaned["mode"], cleaned["steps"]
+    if mode in ("parallel", "router") and mode != (current or {}).get("mode"):
+        return f'Use mode "flow" instead of "{mode}", with "after" on every step, so each step gets the results it needs.'
+    if not sample:
+        return ""
+    # Steps that work on the run's input itself are tried on the sample: code is free to run and has no side effects.
+    first = [s for s in steps if s.get("after") == [{"from": "trigger"}]] if mode == "flow" else steps[:1]
+    for s in first:
+        if s.get("type") not in ("code", "transform"):
+            continue
+        try:
+            await blocks.run_block(s, run_input=sample, prev=None, by_id={}, order=[])
+        except (blocks.BlockError, ValueError) as exc:
+            return (f'The step "{s["name"]}" failed on your own sample_input: {str(exc)[:300]} If a person writes that input, put an '
+                    "agent step with an output_schema before it, and have it work on prev.")  # fmt: skip
+    return ""
+
+
 async def draft(db: AsyncSession, user: User, prompt: str, current: dict | None = None, *, ask=None) -> dict:
     """{"body", "summary", "needs"} for a prompt. The body has passed the builder's checks. ``ask`` is for tests."""
     prompt = (prompt or "").strip()
@@ -193,7 +216,7 @@ async def draft(db: AsyncSession, user: User, prompt: str, current: dict | None 
     msgs = messages(prompt, cat, current)
     call = ask or (lambda m: _ask(db, user, m))
     problem = ""
-    for _ in range(2):  # one more try, told what was wrong
+    for tries_left in (2, 1, 0):  # told what was wrong each time
         try:
             raw = await call(msgs)
         except DraftError as exc:
@@ -210,6 +233,13 @@ async def draft(db: AsyncSession, user: User, prompt: str, current: dict | None 
             problem = str(exc)
             msgs = [*msgs, {"role": "assistant", "content": json.dumps(raw, ensure_ascii=False)[:12000]},
                     {"role": "user", "content": f"The builder refused that: {problem} Send the whole corrected JSON."}]  # fmt: skip
+            continue
+        sample = raw.get("sample_input") or ""
+        weak = await _weak(cleaned, sample if isinstance(sample, str) else json.dumps(sample, ensure_ascii=False), current)
+        if weak and tries_left:
+            log.info("workflow draft sent back: %s", weak[:200])
+            msgs = [*msgs, {"role": "assistant", "content": json.dumps(raw, ensure_ascii=False)[:12000]},
+                    {"role": "user", "content": f"That wouldn't work: {weak} Send the whole corrected JSON."}]  # fmt: skip
             continue
         needs = [str(n).strip()[:200] for n in raw.get("needs") or [] if str(n).strip()][:6] if isinstance(raw.get("needs"), list) else []
         needs += [f"No match for {m}; that step uses whatever its agent has." for m in missing[:4]]

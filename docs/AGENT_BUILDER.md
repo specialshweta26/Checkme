@@ -228,6 +228,8 @@ different models can't be searched together. A linked knowledge base uses its ow
 
 - **Workflows page:** a sentence becomes a workflow (`POST /api/workflows/draft`, `drafting.py`). It is saved as a
   proposal: off, unable to run, deleted after 7 days. The canvas opens with a summary and what still needs connecting.
+- **Tried before it is shown:** the model also gives an example of what a run would start with. Calculations that work
+  on that input are run on it, and a draft that fails goes back to the model with the error (`drafting._weak`).
 - **In the editor:** "Describe a change" sends the open workflow as `current`. The changed version comes back unsaved,
   with **Undo change**.
 - **In any agent's chat:** `workflow_create` makes the same kind of proposal. The card shows a small diagram with
