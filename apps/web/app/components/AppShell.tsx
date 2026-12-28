@@ -774,10 +774,6 @@ export function AppShell({
                 name={headline || "?"}
                 color={headlineColor}
                 avatar={headlineAvatar}
-                working={Boolean(
-                  (activeAgentId && busyScopes?.includes(`a.${activeAgentId}`)) ||
-                  (activeGroupId && busyScopes?.includes(`g.${activeGroupId}`)),
-                )}
                 className="agent-avatar tiny"
               />
             ) : (

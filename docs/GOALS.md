@@ -43,8 +43,10 @@ A conversation can hold one goal: an objective, a status, and an optional token 
 - **Agent:** `goal_set` (objective only: only the user sets a budget), `goal_get`, `goal_complete` (with a one-line
   summary). The goal, its status and the budget left go into the turn's context; when little is left the agent is
   told to wrap up.
-- **Chat:** a slim bar under the chat header shows the objective, status, a usage meter, and Raise budget, Pause,
-  Resume or Done buttons. "Set a goal for this chat" opens a small form. Group chats don't show it.
+- **Chat:** nothing is shown until the conversation has a goal (the user asks for one in words and the agent calls
+  `goal_set`). Then a slim bar shows the objective and status with Pause, Resume, Done and Remove. The token budget is
+  no longer offered: a daily or monthly limit per agent (docs/BUDGETS.md) does that job across all chats. A budget set
+  before 28 Dec 2026 keeps working, with its meter and Raise budget button, so no conversation gets stuck on hold.
 
 ## 3. Task board per conversation
 

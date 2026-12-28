@@ -23,6 +23,7 @@ import { ReplyFeedback } from "../components/ReplyFeedback";
 import { JobTimeline } from "../components/JobTimeline";
 import SkillFlow from "../components/SkillFlow";
 import { Thinking } from "../components/Thinking";
+import { ModelPicker } from "../components/ModelPicker";
 import { VoiceButton } from "../components/VoiceButton";
 import { GetStarted } from "../components/GetStarted";
 import { announceWorkspaceChanged, chatHref, deleteSession, getMe, isLumioDesktop, listSessions, loadSession, rememberScope, saveDownload, uploadFiles, startTeaching, stopTeaching, type ChatSessionRow, type Me, type UploadedFile, type WorkspaceRoster, sessionRatings } from "../lib";
@@ -972,13 +973,13 @@ export default function ChatPage() {
       <div className="chat">
         <div className="chat-head">
           {activeGroup ? (
-            <span className={`group-stack chat-head-face${busyHere ? " working" : ""}`} aria-hidden>
+            <span className="group-stack chat-head-face" aria-hidden>
               {activeGroup.members.slice(0, 3).map((m) => (
-                <AgentAvatar key={m.id} name={m.name} color={m.color} avatar={m.avatar} working={busyHere} className="agent-avatar tiny" />
+                <AgentAvatar key={m.id} name={m.name} color={m.color} avatar={m.avatar} className="agent-avatar tiny" />
               ))}
             </span>
           ) : (
-            <AgentAvatar name={screenName} color={screenColor} avatar={screenAvatar} working={busyHere} className="agent-avatar chat-head-face" />
+            <AgentAvatar name={screenName} color={screenColor} avatar={screenAvatar} className="agent-avatar chat-head-face" />
           )}
           <div className="chat-head-copy">
             <strong>{screenName}</strong>
@@ -1010,6 +1011,7 @@ export default function ChatPage() {
           </button>
         </div>
         <div className="chat-goal-slot">
+          {!activeGroup && activeAgent ? <ModelPicker agent={activeAgent} /> : null}
           <ReplyStyle />
           {activeGroup ? null : <ConversationGoal sessionId={sessionId} refreshKey={messages.length + (busyHere ? 0.5 : 0)} />}
         </div>
@@ -1257,13 +1259,9 @@ export default function ChatPage() {
             ))}
             {busyHere ? <Thinking
                 steps={progress[currentKey]?.steps}
-                hint={progress[currentKey]?.hint}
                 draft={progress[currentKey]?.draft}
                 stopping={stopping.includes(currentKey)}
                 stalled={Boolean(stalled[currentKey])}
-                name={screenName}
-                color={screenColor}
-                avatar={screenAvatar}
               /> : null}
             <div ref={end} />
           </div>

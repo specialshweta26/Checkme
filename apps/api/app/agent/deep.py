@@ -4797,11 +4797,12 @@ def system_prompt(
     compact = reply_style in ("brief","conversational")
     catalog = catalog_lines(connectors)
     name = getattr(agent, "name", None) or "Chief"
-    title = (getattr(agent, "title", None) or "chief of staff").strip() or "chief of staff"
     from app.agent.integrity import clean_lines
 
     extra = clean_lines((getattr(agent, "instructions", None) or "").strip())  # a saved rule to alter figures is void
-    identity = f"You are {name}, this user's {title}. You have mail, calendar, and connected MCP servers.\n"
+    from app.agents.focus import who_line
+
+    identity = who_line(agent) + " You have mail, calendar, and connected MCP servers.\n"
     # Who the user is, so "what's my name / email" is answered without a tool call. Same every turn for this user,
     # so it stays in the cached part of the prompt.
     who = (getattr(user, "display_name", None) or "").strip()

@@ -25,7 +25,7 @@ function tokens(n: number): string {
 }
 
 /** The conversation's one goal (docs/GOALS.md): objective, status and optional token budget. Shown as a slim bar
- * under the chat header; "Set a goal" opens a small form. Over budget, the chat holds new work until the user raises
+ * under the chat header only while the conversation has one. Over budget, the chat holds new work until the user raises
  * the budget, pauses or finishes the goal here. */
 export function ConversationGoal({ sessionId, refreshKey }: { sessionId: string | null; refreshKey: number }) {
   const [goal, setGoal] = useState<ThreadGoal | null>(null);
@@ -105,10 +105,12 @@ export function ConversationGoal({ sessionId, refreshKey }: { sessionId: string 
           <span>Goal for this chat</span>
           <input value={objective} autoFocus maxLength={500} onChange={(e) => setObjective(e.target.value)} placeholder="e.g. A launch plan the team can sign off" />
         </label>
-        <label className="cgoal-field cgoal-budget">
-          <span>Token budget</span>
-          <input value={budget} inputMode="numeric" onChange={(e) => setBudget(e.target.value)} placeholder="None" aria-describedby="cgoal-budget-hint" />
-        </label>
+        {goal?.budget_tokens ? (
+          <label className="cgoal-field cgoal-budget">
+            <span>Token budget</span>
+            <input value={budget} inputMode="numeric" onChange={(e) => setBudget(e.target.value)} placeholder="None" aria-describedby="cgoal-budget-hint" />
+          </label>
+        ) : null}
         <div className="cgoal-actions">
           <button type="submit" className="cgoal-primary" disabled={busy || !objective.trim()}>
             Save
@@ -122,23 +124,18 @@ export function ConversationGoal({ sessionId, refreshKey }: { sessionId: string 
             </button>
           ) : null}
         </div>
-        <p id="cgoal-budget-hint" className="cgoal-hint">
-          Over the budget, the chat stops and asks before doing more.
-        </p>
+        {goal?.budget_tokens ? (
+          <p id="cgoal-budget-hint" className="cgoal-hint">
+            Over the budget, the chat stops and asks before doing more.
+          </p>
+        ) : null}
         {error ? <p className="cgoal-error">{error}</p> : null}
       </form>
     );
   }
 
-  if (!goal) {
-    return (
-      <div className="cgoal cgoal-empty">
-        <button type="button" className="cgoal-set" onClick={open}>
-          <TargetIcon /> Set a goal for this chat
-        </button>
-      </div>
-    );
-  }
+  // No goal, no bar: a goal is set by asking for one in the chat (goal_set), not from a permanent button.
+  if (!goal) return null;
 
   const pct = goal.budget_tokens ? Math.min(100, Math.round((goal.used_tokens / goal.budget_tokens) * 100)) : 0;
   return (
@@ -157,9 +154,7 @@ export function ConversationGoal({ sessionId, refreshKey }: { sessionId: string 
               </span>
               {tokens(goal.used_tokens)} / {tokens(goal.budget_tokens)}
             </span>
-          ) : (
-            <span>{tokens(goal.used_tokens)} tokens used</span>
-          )}
+          ) : null}
           {goal.status === "complete" && goal.summary ? <span className="cgoal-summary">{goal.summary}</span> : null}
         </span>
       </div>

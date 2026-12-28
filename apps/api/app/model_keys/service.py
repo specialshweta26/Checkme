@@ -238,10 +238,15 @@ async def load_all_choices(db: AsyncSession, user_id) -> dict[str, dict[str, llm
         return {}
     keys = {k.id: k for k in await _keys(db, user_id)}
     out: dict[str, dict[str, llm_gateway.ModelSpec]] = {}
-    for c in choices:
+    # The user's defaults first: an agent's "same as your default, with this reasoning" builds on them.
+    for c in sorted(choices, key=lambda c: c.scope != "user"):
         if c.key_id is None:
-            # Lumio's own model with the user's reasoning level.
+            # The default model (the user's, else Lumio's) with this reasoning level.
             if getattr(c, "reasoning", ""):
+                mine = out.get("user", {}).get(c.purpose) if c.scope != "user" else None
+                if mine is not None:
+                    out.setdefault(c.scope, {})[c.purpose] = replace(mine, reasoning=c.reasoning)
+                    continue
                 base = llm_gateway.resolve(None, c.purpose)
                 out.setdefault(c.scope, {})[c.purpose] = llm_gateway.ModelSpec(
                     provider=base.provider, model=base.model, api_key=base.api_key, base_url=base.base_url, purpose=c.purpose,
