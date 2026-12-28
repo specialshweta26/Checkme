@@ -107,6 +107,12 @@ async def test_an_answer_in_the_chat_resets_the_count(factory):
     async with factory() as db:
         db.add(ChatMessage(session_id=uuid.UUID(sess), user_id=user.id, role="user", content="89.4", created_at=NOW + timedelta(hours=1)))
         await db.commit()
+        # The turn that answers knows what was asked; the one after it doesn't hear it again.
+        goal = await _get(factory, goal)
+        assert "Take it as given" in await coach.turn_note(db, user, sess, [goal], NOW)
+        db.add(ChatMessage(session_id=uuid.UUID(sess), user_id=user.id, role="assistant", content="Down 0.6, well done."))
+        await db.commit()
+        assert "Take it as given" not in await coach.turn_note(db, user, sess, [goal], NOW)
     model = _says()
     talking = await coach.check_in(factory, goal.id, NOW + timedelta(hours=1, minutes=3), model=model)
     assert not talking["sent"] and not model.prompts  # they are writing there now

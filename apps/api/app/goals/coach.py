@@ -319,6 +319,10 @@ async def turn_note(db: AsyncSession, user: User, session_id, goals: list[Goal],
             lines.append("When they report on it, save it with goals_log (and tick finished steps), then answer like a coach who "
                          "remembers: what it means against the start and the target, and the one next thing. Adjust the plan "
                          "with goals_update when it no longer fits. " + CHECK_INS)  # fmt: skip
+        if coach.get("last_message") and await _last_said(db, session_id) == coach["last_message"]:
+            lines.append(f"You wrote to them first and they are answering now. You wrote: “{_clip(coach['last_message'], 400)}” "
+                         "Read their message as the answer to that, however short, in the sense that fits what you asked. "
+                         "Take it as given and move on; don't ask the same thing again.")  # fmt: skip
         parts.append("\n".join(lines))
     if asked:
         parts.append("## You recently asked the user about a goal; this message may be the answer (then goals_log it)\n" + "\n".join(asked))
@@ -499,6 +503,12 @@ async def gather(db: AsyncSession, user: User, goal: Goal, now: datetime, calend
         except Exception:  # noqa: BLE001 - the calendar is optional
             log.info("goal coach: calendar skipped", exc_info=True)
     return {k: v for k, v in data.items() if v}
+
+
+async def _last_said(db: AsyncSession, session_id: Any) -> str:
+    """The assistant's latest message in a chat."""
+    q = select(ChatMessage.content).where(ChatMessage.session_id == uuid.UUID(str(session_id)), ChatMessage.role == "assistant")
+    return (await db.execute(q.order_by(ChatMessage.id.desc()).limit(1))).scalar_one_or_none() or ""
 
 
 async def _answered(db: AsyncSession, goal: Goal) -> bool:
