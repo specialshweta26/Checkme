@@ -65,10 +65,10 @@ Rules:
 
 
 REVIEW = """You check a drafted workflow before a person sees it. You get what they asked for and the draft, both as JSON or text. Reply with one JSON object:
-{"asked": [{"n": 1, "what": one thing the request wants done, in its words, "step": id of the step that does it, or "" when none does, "same_time_as": [n of every other thing the request wants done at the same time as this one]}],
+{"asked": [{"n": 1, "what": one thing the request wants done, in its words, "step": id of the step that does it, or "" when none does, "same_time_as": [n of every other thing the request wants done at the same time as this one], "to_read": true when the person asked to get this piece itself, false when it is only material for another piece, "included": when to_read and other steps run after its step, the exact words in the last step's instruction that tell it to include this piece in full, or "" when it has none}],
  "problems": [short sentences, each saying what goes wrong and in which case]}
 
-First fill "asked" from the request alone, one entry for each separate piece of work, also when the draft does several in one step; then find the step for each. "same_time_as" is only for what the request says happens at the same time, in parallel or side by side.
+First fill "asked" from the request alone, one entry for each separate piece of work, also when the draft does several in one step; then find the step for each. The person sees only what the last step on the path writes. A note, reply or table followed by a step that writes something else, such as a log line, is lost unless that step is told to include it in full. "same_time_as" is only for what the request says happens at the same time, in parallel or side by side.
 
 Then walk one run through the draft for each different case the request describes, including the case where nothing is found or needed. A step only sees the results of the steps it runs after, plus the run's input. A step whose "condition" isn't met is skipped, and the result of a run is what the last steps that ran wrote. In mode "sequential" steps run one after another; in a "flow" the steps with the same "after" run at the same time.
 
@@ -330,7 +330,34 @@ async def _missed(asked: str, cleaned: dict, call) -> str:
         return ""
     got = got if isinstance(got, dict) else {}
     found = [str(p).strip()[:300] for p in got["problems"][:6]] if isinstance(got.get("problems"), list) else []
-    return " ".join([*_in_turn(got.get("asked"), cleaned), *found])
+    return " ".join([*_in_turn(got.get("asked"), cleaned), *_unseen(got.get("asked"), cleaned), *found])
+
+
+def _unseen(asked: Any, cleaned: dict) -> list[str]:
+    """Pieces the person asked to get that a step writes and no last step passes on. The model says which words of a last
+    step include a piece; they count only when they are really there."""
+    steps = cleaned["steps"]
+    if cleaned["mode"] not in (flow.MODE, "sequential") or not isinstance(asked, list):
+        return []
+    if cleaned["mode"] != flow.MODE:
+        steps = [{**s, "after": [{"from": steps[i - 1]["id"]}] if i else []} for i, s in enumerate(steps)]
+    by = {s["id"]: s for s in steps}
+    read = {e["from"] for s in steps for e in s.get("after") or []}
+    out = []
+    for a in asked:
+        sid = str(a.get("step") or "") if isinstance(a, dict) else ""
+        if a_step := by.get(sid):
+            if a.get("to_read") is not True or sid not in read:
+                continue
+            ends = [s for s in steps if s["id"] not in read and sid in flow.ancestors(steps, s["id"])]
+            if any((s.get("type") or "agent") != "agent" for s in ends):
+                continue  # a block passes on what it gets
+            said = " ".join(str(a.get("included") or "").lower().split())
+            if not said or not any(said in " ".join((s.get("instruction") or "").lower().split()) for s in ends):
+                last = ", ".join(f'"{s["name"]}"' for s in ends)
+                out.append(f'The person never sees "{str(a.get("what"))[:120]}": "{a_step["name"]}" writes it, but only what {last} writes is shown. '
+                           "Tell that last step to include it in full, or have one step write both.")  # fmt: skip
+    return out[:4]
 
 
 def _in_turn(asked: Any, cleaned: dict) -> list[str]:
