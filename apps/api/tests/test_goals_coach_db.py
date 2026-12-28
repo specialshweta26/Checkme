@@ -208,6 +208,24 @@ async def test_plan_from_chat_links_and_stopping_with_the_goal(factory):
         assert task.status == "active" and goal.checkin_at is not None
 
 
+async def test_a_calendar_event_shows_its_local_time_until_its_day_is_over(factory):
+    from app.goals import coach
+
+    user = await _user(factory, NOW)
+    goal = await _goal(factory, user)
+    async with factory() as db:
+        for title, at in (("Sketch", NOW + timedelta(days=2)), ("Old one", NOW - timedelta(days=2))):
+            await coach.record(db, user, goal.short_id, "Added", event={"title": title, "when": at.isoformat()})
+        await coach.record(db, user, goal.short_id, "Added", event={"title": "Loose", "when": "some Saturday"})
+    goal = await _get(factory, goal)
+    shown = coach.events_of(goal, user.timezone or "", NOW)
+    assert [(x["title"], at) for x, at in shown] == [("Sketch", NOW + timedelta(days=2)), ("Loose", None)]
+    async with factory() as db:
+        goal.coach = {**goal.coach, "session_id": str(uuid.uuid4())}
+        note = await coach.turn_note(db, user, goal.coach["session_id"], [goal], NOW)
+    assert "calendar event “Sketch” at" in note and "Old one” at" not in note
+
+
 async def test_a_push_reaches_live_browsers_only(factory, monkeypatch):
     from app.models import AuthSession, PushSubscription
     from app.nudges import webpush

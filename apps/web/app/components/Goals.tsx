@@ -274,7 +274,7 @@ export function Goals() {
                     <li key={r.kind + r.id}>
                       <div>
                         <strong>{r.title}</strong>
-                        <small>{[KIND[r.kind], r.kind === "reminder" ? comesAt(r.next, "") : r.when, r.status === "paused" ? "paused" : ""].filter(Boolean).join(" · ")}</small>
+                        <small>{[KIND[r.kind], r.kind !== "routine" && r.next ? comesAt(r.next, "") : r.when, r.status === "paused" ? "paused" : ""].filter(Boolean).join(" · ")}</small>
                       </div>
                       <a href={r.href}>Open</a>
                     </li>

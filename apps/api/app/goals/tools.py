@@ -38,7 +38,7 @@ class GoalLogInput(BaseModel):
     detail: str = Field(default="", description="One line of context, e.g. the change since the start.")
     headline: str | None = Field(default=None, description="The goal's new one-line status.")
     steps_done: list[int] = Field(default_factory=list, description="Numbers of the plan's steps this finishes (1 is the first).")
-    event: dict | None = Field(default=None, description="A calendar event you just created for the goal: title, when, link.")
+    event: dict | None = Field(default=None, description="A calendar event you just created for the goal: title, when (its start as an ISO time with offset), link.")
 
 
 class GoalSetInput(BaseModel):

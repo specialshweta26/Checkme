@@ -199,6 +199,23 @@ def _reminder_ids(coach: dict) -> list[int]:
     return [int(x["ref"]) for x in coach.get("links") or [] if x.get("kind") == "reminder" and str(x.get("ref")).isdigit()]
 
 
+def events_of(goal: Goal, tz: str, now: datetime | None = None) -> list[tuple[dict, datetime | None]]:
+    """The calendar events made for a goal, with their start when it was given as an ISO time. One whose day is over is left out."""
+    today, out = (now or nudges.now_utc()).astimezone(nudges.zone(tz)).date(), []
+    for x in (goal.coach or {}).get("links") or []:
+        if x.get("kind") != "event":
+            continue
+        try:
+            at = datetime.fromisoformat(str(x.get("when") or "").strip().replace("Z", "+00:00"))
+        except ValueError:
+            at = None
+        if at is not None and at.tzinfo is None:
+            at = at.replace(tzinfo=nudges.zone(tz))
+        if at is None or at.astimezone(nudges.zone(tz)).date() >= today:
+            out.append((x, at))
+    return out
+
+
 async def routines_of(db: AsyncSession, goal: Goal) -> list[ScheduledTask]:
     ids = _uuids(goal.coach or {}, "routine")
     if not ids:
@@ -281,10 +298,10 @@ async def detail(db: AsyncSession, user: User, goal: Goal) -> dict:
          "when": local_text(n.notify_at, tz), "next": n.notify_at.isoformat()}
         for n in await reminders_of(db, goal)
     ]  # fmt: skip
-    for x in (goal.coach or {}).get("links") or []:
-        if x.get("kind") == "event":
-            href = x["ref"] if str(x["ref"]).startswith("https://") else "/meetings"
-            running.append({"kind": "event", "id": x["ref"], "title": x["title"], "status": "active", "href": href, "when": x.get("when") or "", "next": None})
+    for x, at in events_of(goal, tz):
+        href = x["ref"] if str(x["ref"]).startswith("https://") else "/meetings"
+        running.append({"kind": "event", "id": x["ref"], "title": x["title"], "status": "active", "href": href,
+                        "when": local_text(at, tz) if at else x.get("when") or "", "next": at.isoformat() if at else None})  # fmt: skip
     return {**service.serialize(goal), "running": running, "activity": await activity(db, user.id, goal.short_id)}
 
 
@@ -316,6 +333,8 @@ async def turn_note(db: AsyncSession, user: User, session_id, goals: list[Goal],
             lines.append(f"Next check-in: {local_text(g.checkin_at, user.timezone or '')}")
         running = [f"reminder “{_clip(r.title, 80)}” at {local_text(r.notify_at, user.timezone or '')}" for r in await reminders_of(db, g)]
         running += [f"routine “{_clip(t.title, 80)}” ({t.status})" for t in await routines_of(db, g)]
+        running += [f"calendar event “{_clip(x['title'], 80)}” at {local_text(at, user.timezone or '') if at else x.get('when')}"
+                    for x, at in events_of(g, user.timezone or "", now)]  # fmt: skip
         if running:
             lines.append("Already set up, don't set these up again: " + "; ".join(running[:10]))
         log_lines = await activity(db, user.id, g.short_id, 8)
