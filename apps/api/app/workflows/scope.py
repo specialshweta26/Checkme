@@ -12,6 +12,8 @@ from __future__ import annotations
 import contextvars
 
 STEP_SCOPE: contextvars.ContextVar[dict | None] = contextvars.ContextVar("workflow_step_scope", default=None)
+# The tools a step has used so far, kept outside its agent turn so they are known when the turn fails.
+STEP_TOOLS: contextvars.ContextVar[list | None] = contextvars.ContextVar("workflow_step_tools", default=None)
 KEYS = ("connectors", "skills", "apis", "knowledge")
 # Connectors every step keeps: the shared computer is how agents read files and browse, not a third-party account.
 ALWAYS = frozenset({"computer"})

@@ -317,7 +317,12 @@ def clean_condition(raw) -> dict | None:
     kind = raw.get("type") or "contains"
     if kind not in CONDITION_TYPES:
         raise WorkflowError(f"A condition's type must be one of: {', '.join(CONDITION_TYPES)}.")
-    out = {"type": kind, "value": _text(raw.get("value"), 500)}
+    value = raw.get("value")
+    if isinstance(value, bool):
+        value = "true" if value else "false"
+    elif isinstance(value, (int, float)):
+        value = str(value)  # 0 is a value too
+    out = {"type": kind, "value": _text(value, 500)}
     if kind == "field":
         from app.workflows.engine import CONDITION_OPS
 
@@ -327,6 +332,8 @@ def clean_condition(raw) -> dict | None:
             raise WorkflowError("A field condition needs the field's path, such as overdue or totals.count.")
         if out["op"] not in CONDITION_OPS:
             raise WorkflowError(f"A condition's operator must be one of: {', '.join(CONDITION_OPS)}.")
+        if value is None and out["op"] not in ("exists", "empty", "not_empty"):
+            raise WorkflowError(f'The condition on "{out["path"]}" needs a value to compare with.')
     elif not out["value"]:
         raise WorkflowError("A condition needs the text or question to check.")
     return out
