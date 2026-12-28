@@ -168,16 +168,6 @@ async def run(*, name: str, steps: list[dict], recs: list[dict], run_input: str,
             return "taken" if spec_of[src["id"]].get("on_error") == "continue" else "not_taken"
         return "waiting"
 
-    def leads(sid: str) -> list[dict]:
-        """The connections that decide whether a step runs. One on a path of a decision that is also connected to
-        something before that decision only reads it: the path decides."""
-        after = spec_of[sid].get("after") or []
-        above: set[str] = set()
-        for e in after:
-            if e.get("port"):
-                above |= {TRIGGER, *ancestors(steps, e["from"])}
-        return [e for e in after if e.get("port") or e["from"] not in above]
-
     def inputs(sid: str) -> list[dict]:
         """The outputs that reach a step. A decision, and a step its own condition skipped, pass on what they got."""
         out: list[dict] = []
@@ -237,7 +227,7 @@ async def run(*, name: str, steps: list[dict], recs: list[dict], run_input: str,
                     rec = rec_of[s["id"]]
                     if rec["status"] != "pending" or s["id"] in busy:
                         continue
-                    states = [state(e) for e in leads(s["id"])]
+                    states = [state(e) for e in leads(steps, s)]
                     if all(x == "not_taken" for x in states):
                         rec.update(status="skipped", unreached=True,
                                    skip_reason="The run took another path." if states else "Nothing is connected to it.")  # fmt: skip
@@ -294,6 +284,43 @@ def _output(steps: list[dict], rec_of: dict, inputs, state) -> str:
     if len(found) == 1:
         return found[0].get("output") or ""
     return "\n\n".join(f"## {f['name']}\n\n{f.get('output') or ''}" for f in found)
+
+
+def leads(steps: list[dict], step: dict) -> list[dict]:
+    """The connections that decide whether a step runs. One on a path of a decision that is also connected to
+    something before that decision only reads it: the path decides."""
+    after = step.get("after") or []
+    above: set[str] = set()
+    for e in after:
+        if e.get("port"):
+            above |= {TRIGGER, *ancestors(steps, e["from"])}
+    return [e for e in after if e.get("port") or e["from"] not in above]
+
+
+def clashing_ends(steps: list[dict]) -> tuple[dict, dict] | None:
+    """Two last steps made for opposite paths of one decision that both run whichever way it goes, or None. Each also
+    waits for something that always runs, and a step that waits for several runs when any of them did."""
+    by = {s["id"]: s for s in steps}
+    read = {e["from"] for s in steps for e in s.get("after") or []}
+    ends = [s for s in steps if s["id"] not in read]
+    for q in (s for s in steps if s.get("type") in BRANCHING):
+        ran: dict[str, set[str]] = {}
+        for port in ports(q):
+            on: set[str] = {TRIGGER}
+            for _ in steps:  # settled after at most one round per step
+                on |= {s["id"] for s in steps if any(e["from"] in on and (e["from"] != q["id"] or e.get("port") == port) for e in leads(steps, s))}
+            ran[port] = on
+        always = set.intersection(*ran.values()) if ran else set()
+        made_for = {}
+        for s in ends:
+            above = {a for a in ancestors(steps, s["id"]) if a in by}
+            made_for[s["id"]] = {p for p in ran if above & (ran[p] - always)}
+        both = [s for s in ends if s["id"] in always and len(made_for[s["id"]]) == 1]
+        for i, a in enumerate(both):
+            for b in both[i + 1 :]:
+                if made_for[a["id"]] != made_for[b["id"]]:
+                    return a, b
+    return None
 
 
 async def _decide(engine, name: str, spec: dict, rec: dict, prev: dict | None, run_input: str, decide, changed) -> None:
