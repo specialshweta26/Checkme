@@ -18,7 +18,7 @@ invented.
 | `bill` | A bill, invoice or renewal (`AdminItem`, from `scan_admin`, which now saves the due date) due in the next 3 days | The email |
 | `meeting` | A calendar event starting soon. It comes 10 minutes before by default and carries the call link if there is one | Join (the call link) or Meetings |
 | `brief` | A meeting with other people. "Prepare the brief" comes an hour before by default | Meetings, where "Prepare brief" writes it |
-| `goal` | An active goal with nothing noted for a week gets one check-in per week. A conversation goal paused by its token budget gets one nudge too | Daily Digest → Goals, or the chat |
+| `goal` | What the assistant writes about a goal when its check-in is due (docs/GOALS.md "Check-ins"), something new the background loop found for one, and a conversation goal paused by its token budget | The goal's chat, or Goals |
 | `task` | Background work waiting 30 minutes or more for your approval or answer, and board cards waiting for your OK | Approvals, or the chat |
 | `reminder` | A reminder you set: on the Daily Digest ("Remind me to…"), by asking any agent, or through `POST /api/nudges/reminders` | Daily Digest, or the chat it was set from |
 
@@ -79,7 +79,7 @@ of worker processes.
    RETURNING`, so two workers never scan the same user at once. Each candidate is inserted with
    `INSERT … ON CONFLICT (user_id, dedupe_key) DO NOTHING`.
 2. **Dedupe keys** name the thing and the moment: `commitment:<id>:soon:<due>`, `commitment:<id>:overdue:<due>`,
-   `bill:<id>:soon:<due>`, `meeting:<event>:<start>`, `brief:<event>:<start>`, `goal:<id>:checkin:<ISO week>`,
+   `bill:<id>:soon:<due>`, `meeting:<event>:<start>`, `brief:<event>:<start>`, `goal:<id>:checkin:<time>`, `goal:<id>:note:<day>`,
    `cgoal:<session>:budget:<at>`, `job:<id>:<status>`, `card:<id>:awaiting:<at>`, `reminder:<uuid>`. A nudge is made
    once however often it's scanned. A changed due date or a moved meeting is a new key.
 3. **Meetings are made ahead.** Their `notify_at` is the lead time before the start, and `expires_at` is just after
@@ -116,10 +116,21 @@ stops the others.
 
 Both are created by `create_all` at startup; no migration needed.
 
+## Web Push (`app/nudges/webpush.py`)
+
+Reaches a browser or an installed phone app with no Lumio tab open.
+
+- **Turning it on:** "Turn on notifications" in the bell, on Goals, and in the reminder settings, which also have Send a test and Turn off. The
+  browser asks the user; `public/sw.js` shows the notification and opens its page. It caches nothing.
+- **Keys:** one VAPID key pair per installation, made on first use, the private half encrypted in `push_keys`. Nothing to configure.
+- **Privacy:** each message is encrypted for the one browser (RFC 8291). A browser is tied to the sign-in that turned it on
+  (`push_subscriptions.session_id`), so signing out stops it. A dead address (404, 410, or 8 failures) is dropped.
+- **No doubles:** when the desktop app has shown a nudge, only phones get the push; a browser with Web Push on skips the in-page one.
+- **API:** `GET /api/nudges/push/key`, `POST /api/nudges/push/{subscribe,unsubscribe,test}`.
+
 ## Limits and next steps
 
-- **No Web Push yet.** Browser notifications only work while a Lumio tab is open. A service worker with VAPID keys
-  would reach a closed browser.
+- **iPhone and iPad:** Apple allows web notifications only once Lumio is added to the Home Screen; the button says so.
 - **The meeting brief isn't written ahead.** The nudge links to Meetings, where you press "Prepare brief". Writing
   it automatically costs a model call per meeting, so that's left as a choice for later.
 - **Commitments and bills come from the scans.** `scan_commitments` and `scan_admin` run when an agent calls them,

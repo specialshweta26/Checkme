@@ -48,12 +48,28 @@ def serialize(goal: Goal) -> dict:
     return {
         "id": goal.short_id,
         "plan": getattr(goal, "plan", None) or {},
+        **coach_view(goal),
         "text": goal.text,
         "status": goal.status,
         "source": goal.source,
         "note": goal.note or "",
         "created_at": goal.created_at.isoformat() if goal.created_at else None,
         "updated_at": goal.updated_at.isoformat() if goal.updated_at else None,
+    }
+
+
+def coach_view(goal: Goal) -> dict:
+    """What the app shows about how the assistant follows this goal (app/goals/coach.py)."""
+    coach = getattr(goal, "coach", None) or {}
+    at = getattr(goal, "checkin_at", None)
+    return {
+        "about": coach.get("about") or "",
+        "headline": coach.get("headline") or "",
+        "rhythm": coach.get("rhythm") or "",
+        "next_check_in": at.isoformat() if at and goal.status == "active" else None,
+        "check_ins": "off" if coach.get("off") else "resting" if coach.get("resting") else "on",
+        "session_id": coach.get("session_id"),
+        "agent_id": coach.get("agent_id"),
     }
 
 
@@ -88,7 +104,8 @@ async def _check_room(db: AsyncSession, user_id: uuid.UUID) -> None:
 
 
 async def add_goal(db: AsyncSession, user_id: uuid.UUID, text: str, *, source: str = "user", status: str = "active",
-                   note: str = "", plan: dict | None = None) -> Goal:  # fmt: skip
+                   note: str = "", plan: dict | None = None, follow: bool = False) -> Goal:  # fmt: skip
+    """``follow``: the user just typed it, so the assistant writes to them at once to plan it (app/goals/coach.py)."""
     body = clean_text(text)
     if status not in ("active", "proposed"):
         raise GoalError("A new goal is active or proposed.")
@@ -112,6 +129,10 @@ async def add_goal(db: AsyncSession, user_id: uuid.UUID, text: str, *, source: s
         source=source,
         note=str(note or "")[:MAX_NOTE],
     )
+    if status == "active" and follow:
+        from app.goals.coach import FIRST_AFTER
+
+        goal.checkin_at = datetime.now(timezone.utc) + FIRST_AFTER
     db.add(goal)
     await db.commit()
     await db.refresh(goal)
@@ -130,7 +151,10 @@ async def update_goal(db: AsyncSession, user_id: uuid.UUID, short_id: str, *, te
             raise GoalError(f"Status is one of {', '.join(STATUSES)}.")
         if status == "active" and goal.status != "active":
             await _check_room(db, user_id)
-        goal.status = status
+        from app.goals import coach
+
+        was, goal.status = goal.status, status
+        await coach.status_changed(db, goal, was)
     if plan is not None:
         goal.plan = plan
     if note is not None:
@@ -160,6 +184,9 @@ def context_block(goals: list[Goal], limit: int = CONTEXT_CHARS) -> str:
         if used + len(line) + 1 > limit:
             lines.append("- …more goals: goals_list")
             break
+        headline = str((getattr(goal, "coach", None) or {}).get("headline") or "")
+        if headline and used + len(line) + len(headline) + 12 <= limit:
+            line += f" Now: {headline[:160]}"
         lines.append(line)
         used += len(line) + 1
     return "\n".join(lines)

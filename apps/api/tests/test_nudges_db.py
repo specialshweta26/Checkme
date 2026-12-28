@@ -19,8 +19,8 @@ from tests.test_user_memory_db import _user_with_agents, factory  # noqa: F401 -
 URL = os.environ.get("CHECKME_TEST_DATABASE_URL", "")
 pytestmark = pytest.mark.skipif(not URL, reason="CHECKME_TEST_DATABASE_URL not set")
 
-NOON = datetime(2026, 12, 21, 6, 30, tzinfo=timezone.utc)  # 12:00 in Asia/Kolkata
-LATE = datetime(2026, 12, 21, 17, 0, tzinfo=timezone.utc)  # 22:30 in Asia/Kolkata (quiet hours)
+NOON = datetime.now(timezone.utc).replace(hour=6, minute=30, second=0, microsecond=0) + timedelta(days=1)  # 12:00 in Asia/Kolkata, never in the past
+LATE = NOON + timedelta(hours=10, minutes=30)  # 22:30 in Asia/Kolkata (quiet hours)
 
 
 @pytest.fixture
@@ -98,7 +98,7 @@ async def test_commitment_nudged_and_pushed_once_across_workers(factory, pushes)
     n = rows[0]
     assert n.status == "sent" and n.push_state == "done" and n.kind == "commitment"
     assert n.title == "Due today 5:00 PM: Send Asha the Q4 deck" and "You promised Asha." in n.body
-    assert n.href.startswith("/inbox?mail=") and n.delivered == {"desktop": "sent", "channel": "sent"}
+    assert n.href.startswith("/inbox?mail=") and n.delivered == {"desktop": "sent", "channel": "sent", "web": "none"}
     mine = [p for p in pushes if p[1] == user.id]
     assert [p[0] for p in mine] == ["desktop", "channel"]
     assert "Open the email: " in mine[1][2]
@@ -121,7 +121,7 @@ async def test_quiet_hours_hold_pushes_but_not_reminders(factory, pushes):
     bill = (await _mine(factory, user, kind="bill"))[0]
     reminder = (await _mine(factory, user, kind="reminder"))[0]
     assert bill.status == "sent" and bill.push_state == "held"  # in the app now, pushed after 08:00
-    assert bill.push_at == datetime(2026, 12, 22, 2, 30, tzinfo=timezone.utc)
+    assert bill.push_at == NOON + timedelta(hours=20)  # 08:00 the next morning
     assert bill.title.startswith("Due tomorrow") and "Airtel (₹999)" in bill.title
     assert reminder.push_state == "done"  # the user picked the time
     assert [p[2] for p in pushes if p[1] == user.id and p[0] == "desktop"] == ["Lumio: Call mom"]
@@ -161,7 +161,7 @@ async def test_kinds_off_and_all_off(factory, pushes):
         await service.save_settings(db, user.id, {"kinds": {"commitment": True}, "on": False})
     assert await _scan(factory, user, NOON + timedelta(minutes=6)) == 0
     async with factory() as db:
-        await service.save_settings(db, user.id, {"on": True, "desktop": False, "channel": False})
+        await service.save_settings(db, user.id, {"on": True, "desktop": False, "channel": False, "web": False})
     assert await _scan(factory, user, NOON + timedelta(minutes=12)) == 1
     await engine.send_due(factory, NOON + timedelta(minutes=12))
     await engine.push_due(factory, NOON + timedelta(minutes=12))
@@ -240,24 +240,17 @@ async def test_meetings_ahead_moved_and_expired(factory, pushes):
     assert (await _mine(factory, user, id=pending[0].id))[0].status == "expired"
 
 
-async def test_goal_check_in_weekly_and_waiting_work(factory, pushes):
-    from app.models import AgentJob, Goal
+async def test_waiting_work(factory, pushes):
+    from app.models import AgentJob
 
     user = await _user(factory)
-    old = NOON - timedelta(days=10)
     async with factory() as db:
-        db.add(Goal(user_id=user.id, short_id="g1", text="Run a half marathon", status="active", created_at=old, updated_at=old))
-        db.add(Goal(user_id=user.id, short_id="g2", text="New goal", status="active", created_at=NOON - timedelta(days=1),
-                    updated_at=NOON - timedelta(days=1)))  # fmt: skip
         db.add(AgentJob(user_id=user.id, title="Email the landlord", prompt="x", status="waiting_approval", meta={},
                         updated_at=NOON - timedelta(hours=1)))  # fmt: skip
         await db.commit()
-    assert await _scan(factory, user, NOON) == 2
-    titles = sorted(n.title for n in await _mine(factory, user))
-    assert titles == ["Check in on your goal: Run a half marathon", "Waiting for your OK: Email the landlord"]
-    assert await _scan(factory, user, NOON + timedelta(days=1)) == 0  # same week
-    await _scan(factory, user, NOON + timedelta(days=7))  # next week's check-in (the job is too old now)
-    assert sum(n.source.get("goal_id") == "g1" for n in await _mine(factory, user, kind="goal")) == 2
+    assert await _scan(factory, user, NOON) == 1
+    assert [n.title for n in await _mine(factory, user)] == ["Waiting for your OK: Email the landlord"]
+    assert await _scan(factory, user, NOON + timedelta(hours=1)) == 0
 
 
 async def test_hourly_push_limit(factory, pushes):

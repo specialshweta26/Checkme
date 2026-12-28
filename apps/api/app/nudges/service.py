@@ -25,7 +25,7 @@ KIND_LABELS = {
     "bill": "Bills and renewals coming due",
     "meeting": "Meetings about to start",
     "brief": "Prepare a brief before a meeting",
-    "goal": "Goals that need a check-in",
+    "goal": "Your goals: check-ins and progress",
     "task": "Work waiting for you",
     "reminder": "Reminders you set",
 }
@@ -37,6 +37,7 @@ DEFAULTS = {
     "quiet_end": "08:00",
     "desktop": True,
     "channel": True,
+    "web": True,  # Web Push to browsers and phones that turned it on
     "meeting_lead": 10,  # minutes before a meeting
     "brief_lead": 60,  # minutes before a meeting with other people
 }
@@ -76,7 +77,7 @@ def settings_of(state: NudgeState | None) -> dict:
     raw = dict((state.settings if state is not None else None) or {})
     out = {**DEFAULTS, **{k: v for k, v in raw.items() if k in DEFAULTS and k != "kinds"}}
     out["kinds"] = {k: (raw.get("kinds") or {}).get(k, True) is not False for k in KINDS}
-    for k in ("on", "quiet", "desktop", "channel"):
+    for k in ("on", "quiet", "desktop", "channel", "web"):
         out[k] = out[k] is not False
     for k, lo, hi in (("meeting_lead", 1, 120), ("brief_lead", 10, 24 * 60)):
         try:
@@ -102,7 +103,7 @@ async def get_state(db: AsyncSession, user_id, *, lock: bool = False) -> NudgeSt
 async def save_settings(db: AsyncSession, user_id, patch: dict) -> dict:
     state = await get_state(db, user_id, lock=True)
     raw = dict(state.settings or {})
-    for k in ("on", "quiet", "desktop", "channel"):
+    for k in ("on", "quiet", "desktop", "channel", "web"):
         if patch.get(k) is not None:
             raw[k] = bool(patch[k])
     for k in ("quiet_start", "quiet_end"):

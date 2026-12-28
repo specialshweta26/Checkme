@@ -33,6 +33,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.goals import service as goals
+from app.nudges import service as nudges
 from app.models import AgentJob, Automation, Goal, InboxItem, LoopNote, LoopState, User
 
 log = logging.getLogger(__name__)
@@ -298,6 +299,9 @@ async def apply(db: AsyncSession, user: User, goal_rows: list[Goal], decisions: 
         if d["note"]:
             notes += 1
             db.add(LoopNote(user_id=user.id, kind="note", goal_id=goal.short_id, text=d["note"], data={"why": d["why"]}))
+            # Tell them now, not only on the Daily Digest: at most one a day per goal (the key), quiet hours apply.
+            await nudges.add(db, user.id, kind="goal", key=f"goal:{goal.id}:note:{_now():%Y-%m-%d}", title=goal.text,
+                             body=d["note"], href=f"/goals?g={goal.short_id}", source={"goal_id": goal.short_id})  # fmt: skip
     await db.commit()
     return {"notes": notes, "escalated": escalated}
 

@@ -206,7 +206,7 @@ async def send_due(session_factory: Callable, now: datetime) -> int:
                 n.status, n.delivered = "expired", {**(n.delivered or {}), "skip": "turned off"}
                 continue
             n.status, n.sent_at, n.seen = "sent", now, False
-            if n.kind == "reminder" or not nudges.in_quiet(settings, tz, now):
+            if n.kind == "reminder" or (n.source or {}).get("any_hour") or not nudges.in_quiet(settings, tz, now):
                 n.push_state, n.push_at = "due", now
             else:
                 n.push_state, n.push_at = "held", nudges.quiet_ends(settings, tz, now)
@@ -221,9 +221,12 @@ def push_text(n: Nudge) -> str:
     link = n.href or ""
     if link.startswith("/"):
         link = (get_settings().public_web_url or "").rstrip("/") + link
-    lines = [f"Lumio reminder: {n.title}"]
-    if n.body:
-        lines.append(n.body)
+    if (n.source or {}).get("checkin"):
+        lines = [n.body]  # already written as a message to the user
+    else:
+        lines = [f"Lumio reminder: {n.title}"]
+        if n.body:
+            lines.append(n.body)
     if link:
         lines.append(f"{n.action or 'Open'}: {link}")
     return "\n".join(lines)
@@ -244,6 +247,12 @@ async def push_one(db: AsyncSession, n: Nudge, settings: dict) -> dict:
         except Exception as exc:  # noqa: BLE001
             out["desktop"] = "failed"
             log.info("nudges: desktop push failed: %s", type(exc).__name__)
+    if settings.get("web"):
+        from app.nudges import webpush
+
+        out["web"] = await webpush.send_user(db, n.user_id, {
+            "title": n.title, "body": n.body or "", "url": n.href or "/digest", "tag": f"nudge-{n.id}",
+        }, phones_only=out.get("desktop") == "sent")
     if settings.get("channel"):
         from app.channels.service import notify_user
 
@@ -272,7 +281,7 @@ async def push_due(session_factory: Callable, now: datetime) -> int:
                 why = "seen in the app"
             elif n.expires_at is not None and n.expires_at <= now:
                 why = "too late"
-            elif not (settings.get("desktop") or settings.get("channel")):
+            elif not (settings.get("desktop") or settings.get("channel") or settings.get("web")):
                 why = "pushes off"
             else:
                 if n.user_id not in counts:

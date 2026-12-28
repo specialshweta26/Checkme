@@ -3321,7 +3321,7 @@ class StaffInput(BaseModel):
             "today_briefing, ask_inbox, scan_commitments, list_commitments, scan_admin, "
             "schedule_task, list_scheduled_tasks, update_scheduled_task (scheduled tasks: UUID ids), create_automation, "
             "update_automation (automations: the number ids list_automations shows), list_automations, learn_voice, or "
-            "set_reminder (a plain reminder at a time, when nothing needs doing: args text plus when (ISO with offset) or in_minutes)."
+            "set_reminder (a plain reminder at a time, when nothing needs doing: args text plus when (ISO with offset) or in_minutes, and goal_id when it is for one of the user's goals)."
         )
     )
     args: dict[str, Any] = Field(
@@ -3338,6 +3338,7 @@ class ScheduleTaskInput(BaseModel):
         default="",
         description="Optional: the name of another of the user's agents that should own and run it (e.g. Coder). Empty means you.",
     )
+    goal_id: str = Field(default="", description="The id of the user's long-term goal this work is for, if any.")
 
 
 class AggregateInput(BaseModel):
@@ -3929,9 +3930,9 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         result = await _with_other_reads(ctx, connector_slug, tool_name, result)
         return dumps_full(recovery(ctx,result))
 
-    async def schedule_task(prompt: str, agent_name: str = "") -> str:
+    async def schedule_task(prompt: str, agent_name: str = "", goal_id: str = "") -> str:
         """Queue work for a future time on this agent's own routines (or on a named agent with agent_name). Required when the user says in N minutes, later, tonight, tomorrow, every day, or any clock. Pass their full request. Do not fetch data or send mail in this turn. Scheduled git pushes, PRs and merges still wait for the user's approval."""
-        return dumps(await run_staff(ctx, "schedule_task", {"prompt": prompt, "agent_name": agent_name}))
+        return dumps(await run_staff(ctx, "schedule_task", {"prompt": prompt, "agent_name": agent_name, "goal_id": goal_id}))
 
     async def aggregate_result(
         result_id: str | None = None,
@@ -6304,6 +6305,11 @@ async def _run_deep_agent(
         query, history, plan.kind,
         full=bool(matched_skills or ctx.task_state or job is not None or teammate_depth or _coding_agent(workspace_agent)),
     )  # fmt: skip
+    if "planning" in ctx.hidden_tools:
+        from app.goals import tools as _goal_tools
+
+        if await _goal_tools.followed_here(ctx):  # a reply to a goal check-in can be as short as "90"
+            ctx.hidden_tools = [g for g in ctx.hidden_tools if g != "planning"]
     # Before the prompt: the rules for a left-out group are left out with its tools (app/agent/prompt_rules.py).
     ctx.hidden_tools = await tool_scope.sticky(session_id, ctx.hidden_tools, teammate_depth or job is not None)
     if pick.group:

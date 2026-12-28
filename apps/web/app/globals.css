@@ -5659,7 +5659,6 @@ button.wf-card:hover { border-color: var(--line-strong); background: var(--lift)
 .nudge-actions .nudge-go { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .nudge-actions button:hover { background: var(--accent-soft); }
 .nudge-error { font-size: 0.75rem; color: var(--danger-text); }
-.nudge-perm { margin: 8px 6px 0; font-size: 0.7812rem; color: var(--accent); background: none; border: 0; font-weight: 600; cursor: pointer; min-height: 32px; }
 .nudge-add { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 4px 12px; }
 .nudge-add input { flex: 1 1 180px; min-width: 0; min-height: 38px; padding: 6px 10px; border-radius: calc(8px * var(--radius-k, 1)); border: 1px solid var(--line); background: var(--surface); color: var(--text); }
 .nudge-add input[type="datetime-local"] { flex: 0 1 220px; }
@@ -5925,3 +5924,9 @@ input[type="range"].ap-range {
 
 .chat-goal-slot:not(:empty) {display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;padding-inline:8px}
 .chat-goal-slot .cgoal {flex:1 1 200px;min-width:0;padding-inline:6px}
+
+/* Turning notifications on (components/NotifyButton.tsx) */
+.notify-on { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 6px; font-size: 0.8125rem; }
+.notify-on-lead { color: var(--muted); }
+.notify-on button { min-height: 32px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--panel); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
+.notify-on button.notify-on-btn { color: var(--accent); }

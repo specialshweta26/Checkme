@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,6 +25,7 @@ class SettingsPatch(BaseModel):
     quiet_end: str | None = None
     desktop: bool | None = None
     channel: bool | None = None
+    web: bool | None = None
     meeting_lead: int | None = None
     brief_lead: int | None = None
 
@@ -136,3 +137,53 @@ async def check_now(user: User = Depends(current_user), db: AsyncSession = Depen
     if await rate_limited(f"nudge-check:{user.id}", 2):
         raise HTTPException(429, "Checked just now. Wait a minute.")
     return await engine.check_now(db, SessionLocal, user)
+
+
+# ---------------------------------------------------------------- Web Push
+
+
+class PushIn(BaseModel):
+    endpoint: str
+    p256dh: str = ""
+    auth: str = ""
+    mobile: bool = False
+
+
+@router.get("/push/key")
+async def push_key(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    from app.nudges import webpush
+
+    return {"key": (await webpush.keys(db))[0], "browsers": await webpush.count(db, user.id)}
+
+
+@router.post("/push/subscribe")
+async def push_subscribe(body: PushIn, request: Request, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    from app.nudges import webpush
+
+    session_id = getattr(request.state, "auth_session_id", None)
+    if session_id is None:
+        raise HTTPException(400, "Sign in on this browser first.")
+    try:
+        await webpush.subscribe(db, user.id, session_id, body.endpoint, body.p256dh, body.auth, body.mobile)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"on": True}
+
+
+@router.post("/push/unsubscribe")
+async def push_unsubscribe(body: PushIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    from app.nudges import webpush
+
+    await webpush.unsubscribe(db, user.id, body.endpoint)
+    return {"on": False}
+
+
+@router.post("/push/test")
+async def push_test(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    from app.nudges import webpush
+
+    if await rate_limited(f"push-test:{user.id}", 5):
+        raise HTTPException(429, "Wait a minute before the next test.")
+    result = await webpush.send_user(db, user.id, {
+        "title": "Notifications are on", "body": "Lumio can now reach you here, even with no tab open.", "url": "/goals", "tag": "push-test"})  # fmt: skip
+    return {"result": result}
