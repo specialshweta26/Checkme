@@ -51,6 +51,7 @@ Rules:
 - When the request says what should happen in different cases, use a flow with an if or switch and give every case its own step that writes its result, also the case where nothing was found. A "condition" on a step only skips it, and the run then ends with whatever came before, so use it only when the other case needs no result.
 - Branch on a field whenever the step before hands on data: a boolean or a fixed choice in its output_schema, or a value code worked out. Use judge for text. Never branch on whether a word appears.
 - "output_schema" is only for a result a later step reads by field. A step whose result the person reads has none and writes plain text.
+- The person gets only what the last step on the path wrote. When something they asked for is written earlier (a note, a draft, a table), the last step has to hand it on in full, and its instruction says so; or let one step write it all.
 - Things the request wants done at the same time are separate steps with the same "after".
 - Use "flow" when the work branches, joins or splits in any way, "sequential" for a plain chain, and "supervisor" only when the plan can't be known ahead. A workflow that is already a flow stays one: keep the "after" of steps the change doesn't touch, and reconnect the ones around a step you add or remove.
 - The trigger is what the request says starts it. "When X comes in / arrives / happens" is never manual: use mail when it comes by email from a sender, domain or name the request gives, page for a change on a web page, and otherwise webhook, with a line in "needs" on what should call it. Manual only when nothing says when it runs.
@@ -74,6 +75,8 @@ Then walk one run through the draft for each different case the request describe
 A problem is only one of these:
 - something the request asks for is missing, or happens in the wrong case or order
 - in some case the person would get nothing or raw data where they asked for a written result
+- something the request wants written is made by a step that others follow, and the last step's instruction doesn't say to include it in full, so the person never sees it
+- the request asks for a calculation, count or comparison of numbers and an agent does it instead of a code step
 - things asked to be done by separate agents are one step
 - a step needs a result it doesn't get
 - a step does something the request said not to do
