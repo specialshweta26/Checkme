@@ -22,32 +22,33 @@ log = logging.getLogger(__name__)
 MAX_PROMPT = 200_000  # characters, about 50k tokens: room for a pasted spec beside the rules and the reply in a 128k context
 TIMEOUT_S = 90
 PER_HOUR = 40
-KEEP = ("id", "name", "role", "instruction", "condition", "output_schema", "for_each", "retry", "type", "config")
+KEEP = ("id", "name", "role", "instruction", "condition", "output_schema", "for_each", "retry", "type", "config", "after", "on_error")
 
 # ruff: noqa: E501
 SYSTEM = """You design workflows for a visual builder. Reply with one JSON object and nothing else.
 
 {"name": short name, "description": one sentence on what it does,
- "mode": "single" | "sequential" | "parallel" | "router" | "supervisor",
+ "mode": "flow" | "single" | "sequential" | "parallel" | "router" | "supervisor",
  "trigger": {"type": "manual"} | {"type": "schedule", "schedule": {"kind": "daily"|"weekdays"|"weekly"|"interval", "at": "HH:MM", "weekday": "monday".."sunday", "every_minutes": at least 15}} | {"type": "webhook"} | {"type": "mail", "sender": address, @domain or name} | {"type": "meeting", "minutes": n} | {"type": "page", "url": "https://...", "every_minutes": n, "phrase": optional},
- "steps": [1 to 8 steps],
+ "steps": [1 to 20 steps],
  "merge": {"name", "instruction", "role"?, "agent"?} only for parallel (how to combine), router (how to choose) and supervisor (the goal),
  "options": {"memory": true when a later run needs what an earlier one found, "deliver": {"on": "always"|"success"|"failure", "email": true, "channels": [channel ids]}},
  "summary": one or two plain sentences telling the user what you built,
  "needs": [short things the user must connect or fill in before it works; not things they already have]}
 
 An agent step: {"name": 2-4 words, "instruction": what to do and what to hand on, "role"?, "agent"?: one of the user's agent names (leave out for the default), "tools"?: [names from the user's tools and APIs, only to limit the step], "knowledge"?: [names of knowledge bases it should search], "hand_over"?: [agent names it may pass part of the work to], "model"?: "fast" for simple steps, "condition"?: {"type": "contains"|"not_contains"|"judge", "value": text or yes/no question}, "for_each"?: {"from": "previous"|"input"}, "retry"?: {"attempts": 2}}
-A step without an agent, in single, sequential and parallel only: {"name", "type": "transform", "config": {"from": "previous", "pick"?: path, "template"?: "{{field}} ..."}} | {"name", "type": "dedup", "config": {"from": "previous", "key"?: field}} (lets through only items not handled before) | {"name", "type": "code", "config": {"code": python without imports; input, prev and steps hold data; last line is the result}}
+In a "flow" the steps are connected freely. Give every step an "id" and "after": a list of what it runs after, each {"from": step id or "trigger", "port"?: branch}. Steps with the same "after" run at the same time; a step after several waits for all of them that run. Two steps only branch, and pass on what they got: {"id", "name", "type": "if", "config": {"condition": a condition as below}} with the ports "yes" and "no", and {"id", "name", "type": "switch", "config": {"instruction": how to choose, "cases": [{"id", "name", "when"}]}} with its case ids as ports. No loops. {"name", "type": "merge", "config": {"how": "concat"|"object"|"zip"}} joins without an agent; an agent step after several steps gets all their outputs. "on_error": "continue" on a step lets the run go on when that step fails.
+A step without an agent, in flow, single, sequential and parallel only: {"name", "type": "transform", "config": {"from": "previous", "pick"?: path, "template"?: "{{field}} ..."}} | {"name", "type": "dedup", "config": {"from": "previous", "key"?: field}} (lets through only items not handled before) | {"name", "type": "code", "config": {"code": python without imports; input, prev and steps hold data; last line is the result}}
 
 Rules:
 - For public HTTPS JSON data, use a separate {"name":"Read items","type":"api","config":{"method":"GET","url":"https://example.com/items"}} per source. Use only URLs supplied by the user. For credentials use connected tools. Never embed secrets.
 - Generate reusable code steps for calculations, joins, validation, filtering, grouping and reports. Use steps["Read items"], prev and run_id. No imports, network, files or tools in Python. Raise ValueError on missing required data. Keep code below 4000 characters and results under 400 KB. Pass summaries to agents only when reasoning or drafting is required.
 - For requested public POST or PATCH use type api with config method, url and from "previous" (JSON payload from code). The user reviews writes. For multiple writes use batch true with a list of {"body":object,"key":unique string,"id":optional numeric target ID} and a fixed URL optionally ending in /{id}. Use verify true for a fresh GET after PATCH. Never infer approval. Use an agent for desktop or unsupported tasks.
-- Sequential unless branches are independent (parallel), one of several paths fits each input (router), or the plan can't be known ahead (supervisor).
+- Use "flow" when the work branches, joins or splits in any way, "sequential" for a plain chain, and "supervisor" only when the plan can't be known ahead. A workflow that is already a flow stays one: keep the "after" of steps the change doesn't touch, and reconnect the ones around a step you add or remove.
 - The trigger is what the request says starts it. "When X comes in / arrives / happens" is never manual: use mail when it comes by email from a sender, domain or name the request gives, page for a change on a web page, and otherwise webhook, with a line in "needs" on what should call it. Manual only when nothing says when it runs.
 - One step per distinct job, so each can be seen, changed and retried on its own: looking something up, deciding or drafting, and acting or asking are separate steps. Don't fold them into one, and don't split a single job.
 - When the user must choose or approve before something happens, the last step lays out the facts and the choices in a short message to them, delivered on the channel they named. Never have a step take the action itself before they answer.
-- Agents have web search, a browser, files, a computer and the user's connected apps. Write each instruction for an agent that sees only the run's input and the previous step's output.
+- Agents have web search, a browser, files, a computer and the user's connected apps. Write each instruction for an agent that sees only the run's input and the outputs of the steps connected to it.
 - End an instruction whose result people read with: lead with a one-line result, then the details in short bullets or a table, no raw JSON or raw links.
 - Sending the finished result to the user is options.deliver, not a step. A message to someone else is a step.
 - Only use names listed under what the user has. If the request needs something they don't have, still build it and say so in "needs".
@@ -72,7 +73,7 @@ def _named(body: dict, cat: dict) -> dict:
     names = {k: {r["id"]: r["name"] for r in cat[k]} for k in ("agents", "tools", "apis", "knowledge")}
 
     def step(s: dict) -> dict:
-        out = {k: s[k] for k in KEEP if s.get(k) not in (None, "", {}, [])}
+        out = {k: s[k] for k in KEEP if s.get(k) not in (None, "", {}, []) or (k == "after" and k in s)}
         scope = s.get("scope") or {}
         if s.get("agent_id") in names["agents"]:
             out["agent"] = names["agents"][s["agent_id"]]

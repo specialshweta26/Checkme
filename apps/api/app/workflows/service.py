@@ -19,7 +19,7 @@ from app.models import User, Workflow, WorkflowRun, WorkspaceAgent
 from app.security import random_token
 from app.workflows import templates
 
-MODES = ("single", "sequential", "parallel", "router", "supervisor")
+MODES = ("flow", "single", "sequential", "parallel", "router", "supervisor")  # flow: free connections (workflows/flow.py)
 PLANNED_MODES: tuple[str, ...] = ()
 # Modes with a lead step, kept in the workflow's `merge` field: the merge step, the router or the supervisor.
 LEAD_MODES = ("parallel", "router", "supervisor")
@@ -36,7 +36,7 @@ AUTOMATION_TRIGGERS = ("mail", "meeting", "page")
 UNTRUSTED_TRIGGERS = ("webhook", "mail", "meeting", "page")
 DELIVER_ON = ("always", "success", "failure")
 SCHEDULE_KINDS = ("interval", "daily", "weekdays", "weekly")
-MAX_STEPS = 8
+MAX_STEPS = 20
 MAX_INSTRUCTION = 40_000  # characters of one step's instruction, about 10k tokens
 MAX_WORKFLOWS = 30
 MIN_INTERVAL = 15
@@ -164,7 +164,7 @@ def clean_options(raw, current: dict | None = None) -> dict:
 
 
 MAX_LAYOUT = 40  # nodes with a saved position: trigger, lead, steps, output
-CANVAS_MAX = 4000  # pixels
+CANVAS_MAX = 12000  # pixels
 
 
 def clean_layout(raw) -> dict:
@@ -448,6 +448,27 @@ def clean_block(kind: str, raw, index: int) -> dict:
         if not isinstance(src, list):
             raise WorkflowError(f"{where}: merge's from must be a list of step ids.")
         return {"how": how, "from": [_ref(x, f"{where}'s from") for x in src[:MAX_STEPS] if str(x).strip()]}
+    if kind == "if":
+        cond = clean_condition(cfg.get("condition"))
+        if not cond:
+            raise WorkflowError(f"{where}: say what the If checks.")
+        return {"condition": cond}
+    if kind == "switch":
+        from app.workflows.flow import MAX_CASES
+
+        cases: list[dict] = []
+        for n, raw_case in enumerate((cfg.get("cases") or [])[:MAX_CASES] if isinstance(cfg.get("cases"), list) else []):
+            row = raw_case if isinstance(raw_case, dict) else {"name": raw_case}
+            name = _text(row.get("name"), 60)
+            if not name:
+                raise WorkflowError(f"{where}: give every path a name.")
+            cid = _text(row.get("id"), 40) or f"c{n + 1}"
+            if any(c["id"] == cid for c in cases):
+                raise WorkflowError(f"{where}: two paths have the same id.")
+            cases.append({"id": cid, "name": name, "when": _text(row.get("when"), 500)})
+        if len(cases) < 2:
+            raise WorkflowError(f"{where} needs at least two paths to choose from.")
+        return {"instruction": _text(cfg.get("instruction"), 4000), "cases": cases}
     if kind == "sub_workflow":
         try:
             wf_id = str(uuid.UUID(str(cfg.get("workflow_id") or "")))
@@ -457,7 +478,8 @@ def clean_block(kind: str, raw, index: int) -> dict:
     raise WorkflowError(f"{where}: unknown step type {kind!r}.")
 
 
-def clean_step(raw: dict, index: int) -> dict:
+def clean_step(raw: dict, index: int, *, free: bool = False) -> dict:
+    """``free``: in a flow no step is a lead, so none of their ids is taken."""
     if not isinstance(raw, dict):
         raise WorkflowError("Each step must be an object.")
     from app.workflows.blocks import TYPES
@@ -466,21 +488,24 @@ def clean_step(raw: dict, index: int) -> dict:
     if kind not in TYPES:
         raise WorkflowError(f"A step's type must be one of: {', '.join(TYPES)}.")
     sid = _text(raw.get("id"), 40) or f"s{index + 1}"
+    ok_id = sid not in ("trigger", "result") if free else sid not in RESERVED_IDS and not re.fullmatch(r"d\d+", sid)
+    more = {"on_error": "continue"} if raw.get("on_error") == "continue" else {}
     if kind != "agent":
         return {
-            "id": sid if sid not in RESERVED_IDS and not re.fullmatch(r"d\d+", sid) else f"s{index + 1}",
+            "id": sid if ok_id else f"s{index + 1}",
             "name": _text(raw.get("name"), 80) or f"Step {index + 1}",
             "type": kind,
             "agent_id": None,
             "instruction": _text(raw.get("instruction"), 2000),  # a note on what it does; nothing runs it
             "config": clean_block(kind, raw.get("config"), index),
             **({"condition": clean_condition(raw.get("condition"))} if raw.get("condition") else {}),
+            **more,
         }
     instruction = _text(raw.get("instruction"), MAX_INSTRUCTION)
     if not instruction:
         raise WorkflowError(f"Step {index + 1} needs an instruction.")
     return {
-        "id": sid if sid not in RESERVED_IDS and not re.fullmatch(r"d\d+", sid) else f"s{index + 1}",
+        "id": sid if ok_id else f"s{index + 1}",
         "name": _text(raw.get("name"), 80) or f"Step {index + 1}",
         "agent_id": _agent_ref(raw.get("agent_id")),
         "role": _text(raw.get("role"), 1000),
@@ -494,6 +519,7 @@ def clean_step(raw: dict, index: int) -> dict:
             ("model", clean_model(raw.get("model"))),
             ("handoff", clean_handoff(raw.get("handoff"), _agent_ref(raw.get("agent_id")))),
         ) if v},
+        **more,
     }
 
 
@@ -616,6 +642,8 @@ def next_run(trigger: dict, tz: ZoneInfo, after: datetime | None = None) -> date
 
 
 def clean_workflow(body: dict, *, partial: bool = False, current: Workflow | None = None) -> dict:
+    from app.workflows import flow
+
     out: dict = {}
     if not partial or "name" in body:
         name = _text(body.get("name"), 120)
@@ -637,20 +665,27 @@ def clean_workflow(body: dict, *, partial: bool = False, current: Workflow | Non
             raise WorkflowError("Add at least one step.")
         if len(raw_steps) > MAX_STEPS:
             raise WorkflowError(f"A workflow can have at most {MAX_STEPS} steps.")
-        steps = [clean_step(s, i) for i, s in enumerate(raw_steps)]
+        steps = [clean_step(s, i, free=mode == flow.MODE) for i, s in enumerate(raw_steps)]
         seen: set[str] = set()
         for i, s in enumerate(steps):
             if s["id"] in seen:
                 s["id"] = f"s{i + 1}-{random_token(3)}"
             seen.add(s["id"])
+        if mode == flow.MODE:
+            try:
+                flow.link(steps, raw_steps)
+            except ValueError as exc:
+                raise WorkflowError(str(exc)) from exc
         out["steps"] = steps
+    elif mode == flow.MODE and current is not None and current.mode != flow.MODE:
+        raise WorkflowError("Send the steps with their connections to turn this into a flow.")
     steps_now = out.get("steps") if "steps" in out else (current.steps if current else [])
     if mode == "single" and len(steps_now or []) > 1:
         raise WorkflowError("A single-agent workflow has one step. Use sequential or parallel for more.")
     if mode == "parallel" and len(steps_now or []) < 2:
         raise WorkflowError("A parallel workflow needs at least two branches.")
     for i, st in enumerate(steps_now or []):
-        if (st.get("for_each") or {}).get("from") == "previous" and (i == 0 or mode != "sequential"):
+        if (st.get("for_each") or {}).get("from") == "previous" and mode != flow.MODE and (i == 0 or mode != "sequential"):
             raise WorkflowError(f'Step {i + 1} loops over the previous step\'s output, but nothing runs before it. Loop over the input instead.')
         if st.get("for_each") and mode in ("router", "supervisor"):
             raise WorkflowError("Loops work in single, sequential and parallel workflows.")
@@ -660,16 +695,22 @@ def clean_workflow(body: dict, *, partial: bool = False, current: Workflow | Non
     for i, st in enumerate(steps_now or []):
         kind = st.get("type") or "agent"
         if kind != "agent":
-            if mode not in ("single", "sequential", "parallel"):
+            if kind in flow.BRANCHING and mode != flow.MODE:
+                raise WorkflowError(f'Step {i + 1}: an If or a Choose a path step needs connections, so use mode "flow".')
+            if mode not in ("flow", "single", "sequential", "parallel"):
                 raise WorkflowError(f"Step {i + 1}: {kind} steps work in single, sequential and parallel workflows.")
             cfg = st.get("config") or {}
             refs = [cfg.get("from")] if isinstance(cfg.get("from"), str) else list(cfg.get("from") or [])
             for ref in refs:
                 if ref in ("previous", "input", None, ""):
                     continue
+                if mode == flow.MODE:
+                    if ref in flow.ancestors(steps_now, st["id"]):
+                        continue
+                    raise WorkflowError(f'"{st.get("name")}" reads a step that doesn\'t run before it. Connect that step first, or read the previous step.')
                 if mode != "sequential" or ref not in ids_so_far:
                     raise WorkflowError(f'Step {i + 1} reads step "{ref}", which isn\'t an earlier step of this sequential workflow.')
-            if kind == "merge" and (mode != "sequential" or i == 0):
+            if kind == "merge" and mode != flow.MODE and (mode != "sequential" or i == 0):
                 raise WorkflowError(f"Step {i + 1}: a merge step joins earlier steps, so it needs a sequential workflow and a step before it.")
             if kind == "sub_workflow" and current is not None and cfg.get("workflow_id") == str(current.id):
                 raise WorkflowError(f"Step {i + 1}: a workflow can't run itself.")

@@ -1,0 +1,187 @@
+"""Free-form workflows: connections decide what runs, when, and with what (app/workflows/flow.py)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from app.workflows import chat_tools, drafting, engine, flow, portable, service
+
+
+def agent(sid, *after, **more):
+    return {"id": sid, "name": more.pop("name", sid.upper()), "instruction": f"do {sid}", "after": [flow_edge(a) for a in after], **more}
+
+
+def flow_edge(a):
+    src, _, port = a.partition(":")
+    return {"from": src, **({"port": port} if port else {})}
+
+
+def check(sid, *after, value="yes please"):
+    return {"id": sid, "name": sid.upper(), "type": "if", "config": {"condition": {"type": "contains", "value": value}}, "after": [flow_edge(a) for a in after]}
+
+
+def switch(sid, *after):
+    return {"id": sid, "name": sid.upper(), "type": "switch", "after": [flow_edge(a) for a in after],
+            "config": {"instruction": "by topic", "cases": [{"id": "bill", "name": "Billing"}, {"id": "tech", "name": "Technical"}]}}  # fmt: skip
+
+
+def clean(*steps):
+    return service.clean_workflow({"name": "W", "mode": "flow", "steps": list(steps)})
+
+
+async def go(*steps, text="hello", reply=None, decide=None, records=None):
+    wf = clean(*steps)
+    prompts, order, running, most = {}, [], 0, 0
+
+    async def run_step(spec, prompt, *, untrusted):
+        nonlocal running, most
+        prompts[spec["id"]] = prompt
+        order.append(spec["id"])
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+        out = (reply or {}).get(spec["id"], f"out-{spec['id']}")
+        if isinstance(out, Exception):
+            raise out
+        return out if isinstance(out, dict) else {"text": out}
+
+    async def on_change(recs):
+        json.dumps(recs)
+
+    recs = records or engine.new_records(wf)
+    res = await engine.execute(wf, text, run_step=run_step, on_change=on_change, records=recs, decide=decide)
+    return SimpleNamespace(**res, prompts=prompts, order=order, most=most, st={r["id"]: r["status"] for r in res["steps"]}, rec={r["id"]: r for r in res["steps"]})
+
+
+async def test_fan_out_runs_together_and_a_join_gets_every_output():
+    r = await go(agent("a", "trigger"), agent("b", "a"), agent("c", "a"), agent("d", "b", "c"))
+    assert r.status == "succeeded" and r.output == "out-d" and r.most == 2
+    assert r.order[0] == "a" and set(r.order[1:3]) == {"b", "c"} and r.order[3] == "d"
+    assert "out-b" in r.prompts["d"] and "out-c" in r.prompts["d"] and "out-a" not in r.prompts["d"]
+
+
+async def test_order_comes_from_connections_not_from_the_list():
+    r = await go(agent("last", "first"), agent("first", "trigger"))
+    assert r.order == ["first", "last"] and r.output == "out-last"
+
+
+async def test_if_takes_one_way_and_a_later_join_still_runs():
+    steps = [agent("a", "trigger"), check("q", "a"), agent("y", "q:yes"), agent("n", "q:no"), agent("n2", "n"), agent("end", "y", "n2")]
+    r = await go(*steps, reply={"a": "yes please do"})
+    assert r.st == {"a": "succeeded", "q": "succeeded", "y": "succeeded", "n": "skipped", "n2": "skipped", "end": "succeeded"}
+    assert "yes please do" in r.prompts["y"] and "out-y" in r.prompts["end"] and r.rec["n2"]["skip_reason"] == "The run took another path."
+    r = await go(*steps, reply={"a": "nope"})
+    assert r.st["y"] == "skipped" and r.order == ["a", "n", "n2", "end"]
+
+
+async def test_a_way_that_leads_nowhere_ends_with_what_came_before():
+    r = await go(agent("a", "trigger"), check("q", "a"), agent("y", "q:yes"))
+    assert r.status == "succeeded" and r.output == "out-a"
+
+
+async def test_switch_picks_a_path_by_meaning_and_falls_back_with_a_reason():
+    async def decide(messages):
+        assert "Billing" in messages[1]["content"]
+        return {"step": "technical", "reason": "It's about an error."}
+
+    steps = [switch("s", "trigger"), agent("b", "s:bill"), agent("t", "s:Technical")]
+    r = await go(*steps, decide=decide, text="error 500")
+    assert r.order == ["t"] and r.rec["s"]["port"] == "tech" and "about an error" in r.rec["s"]["output"] and "error 500" in r.prompts["t"]
+    r = await go(*steps)  # no model
+    assert r.order == ["b"] and "couldn't be made" in r.rec["s"]["output"]
+
+
+async def test_two_ends_make_one_result():
+    r = await go(agent("a", "trigger"), agent("b", "trigger"))
+    assert r.output == "## A\n\nout-a\n\n## B\n\nout-b"
+
+
+async def test_a_failure_stops_the_run_unless_the_step_says_continue():
+    boom = {"b": RuntimeError("no access")}
+    r = await go(agent("a", "trigger"), agent("b", "a"), agent("c", "b"), reply=boom)
+    assert r.status == "failed" and '"B" failed: no access' in r.error and r.st["c"] == "skipped"
+    r = await go(agent("a", "trigger"), agent("b", "a", on_error="continue"), agent("c", "b"), reply=boom)
+    assert r.status == "succeeded" and "this step failed: no access" in r.prompts["c"]
+    both = {"a": RuntimeError("x"), "b": RuntimeError("y")}
+    r = await go(agent("a", "trigger", on_error="continue"), agent("b", "trigger", on_error="continue"), agent("m", "a", "b"), reply=both)
+    assert r.status == "failed" and "Every step connected to it failed" in r.error
+
+
+async def test_unconnected_steps_dont_run_and_are_named():
+    r = await go(agent("a", "trigger"), agent("x"))
+    assert r.status == "succeeded" and r.order == ["a"] and r.rec["x"]["skip_reason"] == "Nothing is connected to it." and r.output == "out-a"
+    r = await go(agent("x"))
+    assert r.status == "failed" and "Connect the first step" in r.error
+
+
+async def test_a_step_its_own_condition_skips_passes_its_input_on():
+    r = await go(agent("a", "trigger"), agent("b", "a", condition={"type": "contains", "value": "zzz"}), agent("c", "b"))
+    assert r.st["b"] == "skipped" and r.order == ["a", "c"] and "out-a" in r.prompts["c"]
+
+
+async def test_blocks_read_and_merge_what_is_connected():
+    r = await go(
+        agent("a", "trigger"), agent("b", "trigger"), agent("other", "trigger"),
+        {"id": "m", "name": "Join", "type": "merge", "config": {"how": "object"}, "after": ["a", "b"]},
+        {"id": "p", "name": "Pick", "type": "transform", "config": {"from": "previous", "pick": "A.n"}, "after": ["m"]},
+        {"id": "old", "name": "Reads a", "type": "transform", "config": {"from": "a", "pick": "n"}, "after": ["p"]},
+        reply={"a": '{"n": 1}', "b": '{"n": 2}'},
+    )  # fmt: skip
+    assert r.rec["m"]["data"] == {"A": {"n": 1}, "B": {"n": 2}} and r.rec["p"]["data"] == 1 and r.rec["old"]["data"] == 1
+
+
+async def test_an_approval_holds_its_path_and_the_run_resumes_there():
+    steps = [agent("a", "trigger"), agent("b", "a"), agent("free", "trigger")]
+    r = await go(*steps, reply={"a": {"text": "ask", "pending": True}})
+    assert r.status == "waiting_approval" and r.st == {"a": "needs_approval", "b": "pending", "free": "succeeded"}
+    r.rec["a"].update(status="succeeded", output="approved")
+    again = await go(*steps, records=r.steps)
+    assert again.status == "succeeded" and again.order == ["b"] and "approved" in again.prompts["b"]
+
+
+async def test_a_restart_keeps_finished_steps_and_the_way_taken():
+    steps = [agent("a", "trigger"), check("q", "a"), agent("y", "q:yes"), agent("n", "q:no")]
+    first = await go(*steps, reply={"a": "yes please", "y": "partial"})
+    first.rec["y"].update(status="running")
+    again = await go(*steps, records=first.steps)
+    assert again.order == ["y"] and again.st["n"] == "skipped" and again.status == "succeeded"
+
+
+@pytest.mark.parametrize("steps, said", [
+    ([agent("a", "b"), agent("b", "a")], "round in a loop"),
+    ([agent("a", "a")], "round in a loop"),
+    ([agent("a", "ghost")], "isn't there"),
+    ([check("q", "trigger"), agent("a", "q")], "Choose which path"),
+    ([check("q", "trigger"), agent("a", "q:maybe")], "Choose which path"),
+    ([{"id": "q", "name": "Q", "type": "if", "config": {}, "after": ["trigger"]}], "say what the If checks"),
+    ([{"id": "q", "name": "Q", "type": "switch", "config": {"cases": ["one"]}, "after": ["trigger"]}], "two paths"),
+    ([agent("a", "trigger"), {"id": "t", "name": "T", "type": "transform", "config": {"from": "a", "pick": "x"}, "after": ["trigger"]}], "doesn't run before it"),
+])  # fmt: skip
+def test_connections_that_cant_work_are_refused(steps, said):
+    with pytest.raises(service.WorkflowError, match=said):
+        clean(*steps)
+
+
+def test_a_plain_list_is_a_chain_names_work_and_ids_stay():
+    got = clean({"name": "Find", "instruction": "x"}, {"name": "Write", "instruction": "y"}, {"id": "merge", "name": "Sum", "instruction": "z", "after": ["find", "Write"]})["steps"]
+    assert [s["after"] for s in got] == [[{"from": "trigger"}], [{"from": "s1"}], [{"from": "s1"}, {"from": "s2"}]] and got[2]["id"] == "merge"
+    with pytest.raises(service.WorkflowError, match="flow"):
+        service.clean_workflow({"name": "W", "mode": "sequential", "steps": [check("q")]})
+
+
+def test_export_drafts_and_chat_keep_connections():
+    wf = clean(agent("a", "trigger"), check("q", "a"), agent("y", "q:yes"), agent("x"))
+    row = SimpleNamespace(name="W", description="", mode="flow", trigger={"type": "manual"}, options={}, merge={}, steps=wf["steps"])
+    back = service.clean_workflow(portable.import_body(portable.export_spec(row, []), []))
+    assert [s["after"] for s in back["steps"]] == [s["after"] for s in wf["steps"]]
+    cat = {k: [] for k in ("agents", "tools", "apis", "knowledge", "channels")}
+    shown = drafting._named({"mode": "flow", "steps": wf["steps"]}, cat)
+    body, _ = drafting.to_body({"name": "W", **shown}, cat, {"steps": wf["steps"]})
+    assert [s["after"] for s in service.clean_workflow(body)["steps"]] == [s["after"] for s in wf["steps"]]
+    assert "after Q (Yes)" in chat_tools._summary({"name": "W", **wf}, [])
+    assert chat_tools.plain_steps({"mode": "flow", **wf}, [])[2]["extras"][0] == "after Q (Yes)"

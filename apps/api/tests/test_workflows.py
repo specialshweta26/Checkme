@@ -225,7 +225,7 @@ def test_validation_rejects_bad_workflows():
         ({**ok, "name": " "}, "name"),
         ({**ok, "steps": []}, "at least one step"),
         ({**ok, "steps": [{"name": "A"}]}, "needs an instruction"),
-        ({**ok, "steps": _steps(*"ABCDEFGHI")}, "at most 8"),
+        ({**ok, "steps": _steps(*[f"S{i}" for i in range(21)])}, "at most 20"),
         ({**ok, "mode": "parallel"}, "at least two branches"),
         ({**ok, "mode": "single", "steps": _steps("A", "B")}, "has one step"),
         ({**ok, "mode": "router"}, "at least two steps"),

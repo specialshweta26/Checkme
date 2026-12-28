@@ -19,7 +19,7 @@ FORMAT = "lumio.workflow"
 VERSION = 1
 MAX_BYTES = 200_000
 # A sub_workflow step keeps its workflow's id: importing it into another account asks to pick that workflow again.
-_STEP_KEYS = ("name", "role", "instruction", "condition", "output_schema", "for_each", "retry", "type", "config")
+_STEP_KEYS = ("id", "name", "role", "instruction", "condition", "output_schema", "for_each", "retry", "type", "config", "after", "on_error")
 _TOKEN = re.compile(r"\S{8,}")
 
 
@@ -37,7 +37,7 @@ def _mask(text: str) -> str:
 
 
 def _step_out(step: dict, agent_names: dict) -> dict:
-    out = {k: step[k] for k in _STEP_KEYS if step.get(k) not in (None, "", {}, [])}
+    out = {k: step[k] for k in _STEP_KEYS if step.get(k) not in (None, "", {}, []) or (k == "after" and k in step)}
     for k in ("role", "instruction"):
         if k in out:
             out[k] = _mask(out[k])
