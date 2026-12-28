@@ -1,0 +1,39 @@
+/* Talking with an agent (docs/VOICE.md): one full screen, the same on a phone, the web and the desktop app. */
+.screen { position: fixed; inset: 0; z-index: 400; display: flex; flex-direction: column; height: 100dvh; padding: max(12px, env(safe-area-inset-top)) 16px calc(20px + env(safe-area-inset-bottom)); background: var(--bg, #0b0d12); color: var(--text); outline: none; }
+.top { display: grid; grid-template-columns: 48px minmax(0, 1fr) 48px; align-items: center; text-align: center; }
+.top strong { overflow: hidden; font-size: 1.0625rem; text-overflow: ellipsis; white-space: nowrap; }
+.round { display: grid; place-items: center; width: 48px; height: 48px; border: 0; border-radius: 50%; background: var(--lift); color: var(--text); cursor: pointer; }
+.round:focus-visible, .wide:focus-visible, .modes button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.middle { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 18px; min-height: 0; }
+.orb { --level: 0; display: grid; flex: none; place-items: center; width: 168px; height: 168px; }
+.orb span { width: 100%; height: 100%; border-radius: 50%; background: radial-gradient(circle at 34% 28%, color-mix(in srgb, var(--accent) 45%, #fff), var(--accent) 55%, color-mix(in srgb, var(--accent) 62%, #000)); box-shadow: 0 0 calc(24px + 60px * var(--level)) color-mix(in srgb, var(--accent) 45%, transparent); transform: scale(calc(0.72 + 0.28 * var(--level))); transition: transform 90ms linear, box-shadow 90ms linear, filter 300ms; }
+.starting span, .paused span, .stopped span { filter: grayscale(0.7) brightness(0.8); }
+.working span, .reading span { animation: breathe 1.6s ease-in-out infinite; }
+.speaking span { animation: talk 0.9s ease-in-out infinite alternate; }
+@keyframes breathe { 50% { transform: scale(0.8); opacity: 0.7; } }
+@keyframes talk { from { transform: scale(0.76); } to { transform: scale(0.9); } }
+.status { min-height: 1.5em; margin: 0; font-size: 1.0625rem; font-weight: 600; }
+.error { max-width: 46ch; margin: 0; color: var(--danger-text, #dc2626); font-size: 0.9375rem; text-align: center; }
+.words { display: grid; flex: 0 1 auto; gap: 10px; width: min(640px, 100%); min-height: 4.5em; max-height: 34dvh; overflow-y: auto; text-align: center; }
+.words p { margin: 0; overflow-wrap: anywhere; }
+.heard { color: var(--muted); }
+.said { font-size: 1.0625rem; line-height: 1.5; }
+.bottom { display: flex; justify-content: center; gap: 12px; padding-top: 12px; }
+.wide { min-width: 132px; min-height: 52px; padding: 0 22px; border: 0; border-radius: 999px; background: var(--lift); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
+.wide:disabled { opacity: 0.5; cursor: default; }
+.main { background: var(--accent); color: #fff; }
+.settings { display: grid; flex: 1; gap: 14px; align-content: start; width: min(520px, 100%); min-height: 0; margin: 18px auto 0; padding-bottom: 8px; overflow-y: auto; }
+.modes { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.modes button { display: grid; gap: 4px; align-content: start; min-height: 104px; padding: 14px; border: 1.5px solid transparent; border-radius: calc(16px * var(--radius-k, 1)); background: var(--lift); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.modes button[aria-checked="true"] { border-color: var(--accent); }
+.modes button:disabled { opacity: 0.6; cursor: default; }
+.modes small, .note { color: var(--muted); font-size: 0.8438rem; line-height: 1.45; }
+.note { margin: 0; }
+.note a { color: var(--accent); }
+.field { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 52px; padding: 0 14px; border-radius: calc(14px * var(--radius-k, 1)); background: var(--lift); }
+.field span { color: var(--muted); font-size: 0.9063rem; }
+.field select { width: 100%; min-width: 0; min-height: 44px; border: 0; background-color: transparent; color: var(--text); font: inherit; font-size: 1rem; text-overflow: ellipsis; }
+.field em { font-style: normal; font-variant-numeric: tabular-nums; }
+.field input { min-width: 0; accent-color: var(--accent); }
+@media (max-height: 560px) { .orb { width: 96px; height: 96px; } .middle { gap: 8px; } }
+@media (prefers-reduced-motion: reduce) { .orb span { animation: none; transition: none; } }

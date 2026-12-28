@@ -24,6 +24,7 @@ import SkillFlow from "../components/SkillFlow";
 import { Thinking } from "../components/Thinking";
 import { ModelPicker } from "../components/ModelPicker";
 import { VoiceButton } from "../components/VoiceButton";
+import { TalkMode, allowSpeech, canTalk } from "../talk/TalkMode";
 import { GetStarted } from "../components/GetStarted";
 import { announceWorkspaceChanged, chatHref, deleteSession, getMe, isLumioDesktop, listSessions, loadSession, rememberScope, saveDownload, uploadFiles, startTeaching, stopTeaching, type ChatSessionRow, type Me, type UploadedFile, type WorkspaceRoster, sessionRatings } from "../lib";
 
@@ -307,6 +308,9 @@ export default function ChatPage() {
   const [teaching, setTeaching] = useState(false);
   const [screenOpen, setScreenOpen] = useState(false);
   const [boardOpen, setBoardOpen] = useState(false);
+  const [talking, setTalking] = useState(false);
+  const [talkable, setTalkable] = useState(false);
+  useEffect(() => setTalkable(canTalk()), []);
   const [agentId, setAgentId] = useState<string | null>(null);
   const [groupId, setGroupId] = useState<string | null>(null);
   const [roster, setRoster] = useState<WorkspaceRoster>({ agents: [], groups: [] });
@@ -464,7 +468,7 @@ export default function ChatPage() {
   async function send(
     message: string,
     confirmations: any[] = [],
-    opts: { resumeRequestId?: string; agentId?: string | null; sessionId?: string | null; messages?: Msg[] } = {},
+    opts: { resumeRequestId?: string; agentId?: string | null; sessionId?: string | null; messages?: Msg[]; spoken?: boolean } = {},
   ) {
     const sendAgent = opts.agentId !== undefined ? opts.agentId : agentId;
     const sendGroup = opts.agentId !== undefined ? null : groupId;
@@ -559,6 +563,7 @@ export default function ChatPage() {
           agent_id: sendGroup ? null : sendAgent,
           group_id: sendGroup,
           progress_id: progressId,
+          spoken: opts.spoken || false,
         }),
       });
       // Long turns stream whitespace heartbeats before the JSON reply; JSON.parse ignores leading spaces.
@@ -774,11 +779,20 @@ export default function ChatPage() {
     await refreshSessions();
   }
 
+  /** Something said in a voice conversation: a normal message in this chat, answered to be heard. */
+  function say(words: string) {
+    void send(words, approves(words) ? pending : [], { spoken: true });
+  }
+
+  function approves(words: string) {
+    const reply = words.trim().toLowerCase().replace(/’/g, "'").replace(/\s+/g, " ").replace(/[.!]+$/g, "").trim();
+    return pending.length > 0 && APPROVE_REPLIES.has(reply);
+  }
+
   function sendComposerMessage() {
     // Only a plain yes on its own approves the prepared action. "ok, what would this change?" is a question, so it
     // is sent as a message and the card stays. The API applies the same rule (app/agent/approval.py).
-    const reply = text.trim().toLowerCase().replace(/’/g, "'").replace(/\s+/g, " ").replace(/[.!]+$/g, "").trim();
-    send(text, pending.length > 0 && APPROVE_REPLIES.has(reply) ? pending : []);
+    send(text, approves(text) ? pending : []);
   }
 
   function onSubmit(e: FormEvent) {
@@ -1352,7 +1366,7 @@ export default function ChatPage() {
                     ? "Reply to your agent…"
                     : uploads.length
                     ? "Ask about this file…"
-                    : "Ask anything or schedule work…"
+                    : "Ask anything…"
               }
               rows={1}
               onKeyDown={(e) => {
@@ -1376,6 +1390,12 @@ export default function ChatPage() {
                   <rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor" />
                 </svg>
               </button>
+            ) : talkable && !activeGroup && activeAgent && !text.trim() && !uploads.length ? (
+              <button className="send" type="button" onClick={() => { allowSpeech(); setTalking(true); }} aria-label={`Talk to ${activeAgent.name}`} title={`Talk to ${activeAgent.name}`}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden>
+                  <path d="M4 10v4M8 6.5v11M12 4v16M16 7.5v9M20 10v4" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+                </svg>
+              </button>
             ) : (
               <button
                 className="send"
@@ -1393,6 +1413,19 @@ export default function ChatPage() {
         </div>
         </div>
       </div>
+      {talking && !activeGroup && activeAgent ? (
+        <TalkMode
+          key={activeAgent.id}
+          agent={activeAgent}
+          sessionId={sessionId}
+          messages={messages}
+          busy={busyHere}
+          asking={pending.length > 0}
+          onSay={say}
+          onStop={() => void stopTurn(currentKey)}
+          onClose={() => setTalking(false)}
+        />
+      ) : null}
       {boardOpen && !activeGroup ? (
         <TaskBoard sessionId={sessionId} cards={board.cards} reload={board.reload} onClose={() => setBoardOpen(false)} />
       ) : null}

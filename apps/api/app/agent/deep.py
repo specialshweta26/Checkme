@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import chat_tools as workspace_tools
 from app.connectors import chat_connect
+from app.voice.spoken import RULES as SPOKEN_RULES, SPOKEN
 from app.agents.service import (
     GROUP_MEMBER_MAX,
     GROUP_MEMBER_MIN,
@@ -4794,7 +4795,7 @@ def system_prompt(
 
     tz = getattr(user, "timezone", None) or "Asia/Kolkata"
     now = _now(tz)
-    compact = reply_style in ("brief","conversational")
+    compact = reply_style in ("brief","conversational","spoken")
     catalog = catalog_lines(connectors)
     name = getattr(agent, "name", None) or "Chief"
     from app.agent.integrity import clean_lines
@@ -5080,7 +5081,7 @@ def system_prompt(
         "Never invent emails, events, ids, or numbers that did not come from a tool result. "
         + injection_rule() + " "
         + (("Lead with the answer. Use one to three short sentences in a single paragraph, under 50 words. Omit headings, lists, and follow-up questions unless necessary or requested. "
-            if reply_style=="brief" else
+            if reply_style=="brief" else SPOKEN_RULES if reply_style=="spoken" else
             "Sound like a thoughtful colleague. Lead with the result in plain language. Use short paragraphs and bold the key figure. "
             "When useful, end with one specific follow-up question. Skip boilerplate, generic offers and repetitive headings. ")
            + "Honor explicit formatting requests. Preserve source limitations, uncertainty and approval requirements. "
@@ -6321,6 +6322,8 @@ async def _run_deep_agent(
         and not ctx.task_state and not matched_skills
     )
     style = (getattr(user, "assistant_prefs", None) or {}).get("style", "conversational") if interactive else None
+    if interactive and SPOKEN.get():
+        style = "spoken"
     read_rules = {}
     prompt = system_prompt(
         user,

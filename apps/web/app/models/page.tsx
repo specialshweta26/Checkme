@@ -11,7 +11,7 @@ import { apiError, getMe, loadWorkspace, relativeTime, type Me, type WorkspaceAg
 // provider, name and last four characters. Agents run on any provider: OpenAI natively, Anthropic natively, the others
 // on their OpenAI-compatible address.
 
-type Provider = { key: string; name: string; runs: boolean; hint: string; custom_url: boolean };
+type Provider = { key: string; name: string; runs: boolean; voice?: boolean; hint: string; custom_url: boolean };
 type SavedKey = {
   id: string;
   provider: string;
@@ -135,7 +135,7 @@ export default function ModelsPage() {
       setNotice(
         saved.runs
           ? `${saved.label} works: ${saved.models.length} models available. Choose one below for your agents.`
-          : `${saved.label} works and is saved. Lumio can't run agents on ${saved.provider_name} yet; it will be offered here when it can.`,
+          : `${saved.label} works. Pick its voices in a chat: the talk button, then settings.`,
       );
     });
 
@@ -184,7 +184,7 @@ export default function ModelsPage() {
             <div className="vault-hero-copy">
               <span className="eyebrow">Profile</span>
               <h1>Models and keys</h1>
-              <p>Bring your own key from OpenAI, Anthropic, Google, xAI, Groq, OpenRouter or any OpenAI-compatible service, and choose the model your agents use.</p>
+              <p>Bring your own key from OpenAI, Anthropic, Google, xAI, Groq, OpenRouter or any OpenAI-compatible service, and choose the model your agents use. ElevenLabs and Deepgram keys add voices for talking with them.</p>
             </div>
             <button className="btn large" type="button" onClick={() => { setNotice(""); setForm({ provider: "openai", api_key: "", label: "", base_url: "" }); }}>
               <IconPlus size={16} /> Add key
@@ -335,8 +335,8 @@ export default function ModelsPage() {
                     <span>{k.provider_name}</span>
                     <span className="vault-secret">••••{k.hint}</span>
                     {k.base_url ? <span>{k.base_url}</span> : null}
-                    <span className={`models-status ${k.status}`}>{k.status === "ok" ? `Works · ${k.models.length} models` : k.status === "failed" ? "Failed" : "Not checked"}</span>
-                    {!k.runs ? <span className="faint">Agents can't use {k.provider_name} yet</span> : null}
+                    <span className={`models-status ${k.status}`}>{k.status === "ok" ? (k.runs ? `Works · ${k.models.length} models` : "Works") : k.status === "failed" ? "Failed" : "Not checked"}</span>
+                    {!k.runs ? <span className="faint">For voice conversations</span> : null}
                     {k.status === "failed" && k.status_note ? <span className="err-inline">{k.status_note}</span> : null}
                   </span>
                 </div>
@@ -384,7 +384,7 @@ export default function ModelsPage() {
                 {providers.map((p) => (
                   <option key={p.key} value={p.key}>
                     {p.name}
-                    {p.runs ? "" : " (saved for later)"}
+                    {p.runs ? "" : " (voice)"}
                   </option>
                 ))}
               </select>

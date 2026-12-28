@@ -27,31 +27,34 @@ class Provider:
     runs: bool  # Lumio can run agents on it
     hint: str  # where to get a key
     custom_url: bool = False
+    voice: bool = False  # listens or speaks in voice conversations (app/voice/speech.py)
 
 
 PROVIDERS: dict[str, Provider] = {
     p.key: p
     for p in (
-        Provider("openai", "OpenAI", "https://api.openai.com/v1", True, "platform.openai.com → API keys"),
+        Provider("openai", "OpenAI", "https://api.openai.com/v1", True, "platform.openai.com → API keys", voice=True),
         Provider("anthropic", "Anthropic", "https://api.anthropic.com/v1", True, "console.anthropic.com → API keys"),
         Provider("google", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", True,
                  "aistudio.google.com → Get API key"),
         Provider("xai", "xAI (Grok)", "https://api.x.ai/v1", True, "console.x.ai → API keys"),
-        Provider("groq", "Groq", "https://api.groq.com/openai/v1", True, "console.groq.com → API keys"),
+        Provider("groq", "Groq", "https://api.groq.com/openai/v1", True, "console.groq.com → API keys", voice=True),
         Provider("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", True, "openrouter.ai → Keys"),
         Provider("openai_compatible", "OpenAI-compatible", "", True,
                  "Any service with an OpenAI-style /models and chat API (Mistral, Together, DeepSeek, …)", custom_url=True),
+        Provider("elevenlabs", "ElevenLabs", "https://api.elevenlabs.io", False, "elevenlabs.io → API keys (allow text to speech, speech to text and reading voices)", voice=True),
+        Provider("deepgram", "Deepgram", "https://api.deepgram.com/v1", False, "console.deepgram.com → API keys", voice=True),
     )
 }  # fmt: skip
 
 # Providers list every model they have; these can't hold a conversation, so they aren't offered.
-_NOT_CHAT = ("embedding", "embed-", "whisper", "tts", "dall-e", "moderation", "transcribe", "audio", "realtime", "image",
+_NOT_CHAT = ("embedding", "embed-", "whisper", "tts", "dall-e", "moderation", "transcribe", "audio", "realtime", "gpt-live", "image",
              "davinci", "babbage", "search", "similarity", "sora", "guard", "imagen", "veo")  # fmt: skip
 
 
 def public() -> list[dict]:
     return [
-        {"key": p.key, "name": p.name, "runs": p.runs, "hint": p.hint, "custom_url": p.custom_url}
+        {"key": p.key, "name": p.name, "runs": p.runs, "hint": p.hint, "custom_url": p.custom_url, "voice": p.voice}
         for p in PROVIDERS.values()
     ]
 
@@ -103,6 +106,17 @@ async def check(provider: str, api_key: str, base_url: str = "", client: httpx.A
             if resp.status_code != 200:
                 raise _refused(resp, p.name)
             return chat_models(p.key, _ids(resp.json().get("data")))
+        if p.key == "elevenlabs":
+            resp = await http.get(f"{base}/v1/models", headers={"xi-api-key": key})
+            if resp.status_code != 200:
+                raise _refused(resp, p.name)
+            return _ids([m for m in resp.json() or [] if m.get("can_do_text_to_speech")], "model_id")[:MAX_MODELS]
+        if p.key == "deepgram":
+            # Its model list is public, so ask for the key's own projects.
+            resp = await http.get(f"{base}/projects", headers={"Authorization": f"Token {key}"})
+            if resp.status_code != 200:
+                raise _refused(resp, p.name)
+            return ["aura-2", "nova-3"]
         if p.key == "google":
             resp = await http.get("https://generativelanguage.googleapis.com/v1beta/models", params={"pageSize": 1000},
                                   headers={"x-goog-api-key": key})  # fmt: skip

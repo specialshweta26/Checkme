@@ -50,6 +50,8 @@ class ChatIn(BaseModel):
     mode: str | None = None
     # Continue a stopped turn: the request_id of its "Stopped" message.
     resume_request_id: str | None = None
+    # Said in a voice conversation: the answer is read aloud (docs/VOICE.md).
+    spoken: bool = False
 
 
 class CancelIn(BaseModel):
@@ -298,6 +300,9 @@ async def chat(
     if await over_user_cap(db, user):
         raise HTTPException(429, CAP_MESSAGE)
     text = (body.message or "").strip()
+    from app.voice.spoken import SPOKEN
+
+    SPOKEN.set(bool(body.spoken))
     uploads = [item for item in (body.attachments or []) if isinstance(item, dict) and item.get("key")]
     if not text and not uploads:
         raise HTTPException(400, "Empty message")

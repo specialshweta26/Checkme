@@ -36,13 +36,18 @@ def client(monkeypatch):
     monkeypatch.setattr(routes, "rate_limited", not_limited)
     monkeypatch.setattr(meter, "over_user_cap", under_cap)
     monkeypatch.setattr(get_settings(), "openai_api_key", "sk-test")
-    user = SimpleNamespace(id=uuid.uuid4(), email="u@x.com")
+    user = SimpleNamespace(id=uuid.uuid4(), email="u@x.com", assistant_prefs={})
     app = FastAPI()
     app.include_router(routes.router, prefix="/api")
     app.dependency_overrides[current_user] = lambda: user
     from app.db import get_db
 
     app.dependency_overrides[get_db] = lambda: None
+
+    async def no_keys(db, user_id):
+        return []
+
+    monkeypatch.setattr("app.model_keys.service._keys", no_keys)
     c = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
     c.calls, c.user = calls, user
     return c

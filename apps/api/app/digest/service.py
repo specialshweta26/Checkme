@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
+from email.utils import parseaddr
 from typing import Any, Callable
 
 from sqlalchemy import func, or_, select, update
@@ -63,7 +64,8 @@ async def _mail_ids(db: AsyncSession, user_id, message_ids: list[str]) -> dict[s
 async def todo(db: AsyncSession, user: User, now: datetime, needs: list[dict]) -> list[dict]:
     """Things only the user can move on: answers and approvals first, then promises and bills, soonest first."""
     out = [
-        {"id": n["id"], "kind": n["kind"], "title": n["detail"], "detail": n["agent_name"], "due_at": None, "overdue": False,
+        {"id": n["id"], "kind": n["kind"], "title": n.get("work") or n["detail"],
+         "detail": clip(f"{n['agent_name']} · {n['need']}", 200) if n.get("work") else n["agent_name"], "due_at": None, "overdue": False,
          "href": n["href"], "action": "Open", "done": ""}
         for n in needs if n.get("kind") == "job" or (n.get("kind") == "reply" and n.get("asks"))
     ]  # fmt: skip
@@ -176,7 +178,7 @@ def events_view(events: list[dict]) -> list[dict]:
         out.append({
             "id": str(e.get("event_id") or "") or f"{e.get('title')}|{e.get('start_iso')}", "event_id": str(e.get("event_id") or ""),
             "title": clip(e.get("title") or "Busy", 160), "start": e.get("start_iso") or "", "end": e.get("end_iso") or "",
-            "people": [clip(p, 60) for p in (e.get("attendees") or []) if p][:6],
+            "people": [clip(parseaddr(str(p))[0] or str(p), 60) for p in (e.get("attendees") or []) if p][:6],
             "people_count": int(e.get("attendee_count") or len(e.get("attendees") or [])),
             "calendar": e.get("calendar") or "", "join_url": join if join.startswith("https://") else "",
         })  # fmt: skip
