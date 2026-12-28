@@ -295,7 +295,7 @@ async def set_reminder(db, user, args: dict, session_id=None) -> dict:
         return {"error": str(exc)}
     local = at.astimezone(nudges.zone(user.timezone or ""))
     await _link_goal(db, user, args, "reminder", str(row.id), row.title)
-    return {"created": True, "reminder": {"id": row.id, "text": row.title, "at": local.isoformat()},
+    return {"created": True, "reminder": {"id": row.id, "text": row.title, "at": local.isoformat(), "day": f"{local:%A %d %B %Y}"},
             "note": "The user can see, snooze or cancel it from the bell in the app."}  # fmt: skip
 
 

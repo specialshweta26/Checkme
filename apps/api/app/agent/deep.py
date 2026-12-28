@@ -20,6 +20,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import chat_tools as workspace_tools
+from app.clock import coming_days
 from app.connectors import chat_connect
 from app.voice.spoken import RULES as SPOKEN_RULES, SPOKEN
 from app.agents.service import (
@@ -4830,7 +4831,7 @@ def system_prompt(
             identity
             + group_bit
             + turn
-            + f"Current date and time: {now.strftime('%Y-%m-%d %H:%M')} ({tz}). Interpret and display times in that timezone.\n"
+            + f"Current date and time: {now.strftime('%Y-%m-%d %H:%M')} ({tz}). {coming_days(now)} Interpret and display times in that timezone.\n"
             "This turn is a group introduction. Do not call list_connectors, search_tools, mail, or computer.\n"
         )
     workspace_bit = (
@@ -5069,7 +5070,7 @@ def system_prompt(
         + "\n\n## This turn\n"
         + group_bit
         + turn
-        + f"Current date and time: {now.strftime('%Y-%m-%d %H:%M')} ({tz}). Interpret and display times in that timezone.\n"
+        + f"Current date and time: {now.strftime('%Y-%m-%d %H:%M')} ({tz}). {coming_days(now)} Interpret and display times in that timezone.\n"
         + f"This user's connectors:\n{catalog}\n\nUser memory:\n{memory or '(none)'}"
     )
 
