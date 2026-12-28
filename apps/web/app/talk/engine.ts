@@ -150,8 +150,8 @@ export function speakable(markdown: string): string {
   return `${end > 200 ? cut.slice(0, end + 1) : cut} The rest is on your screen.`;
 }
 
-/** Whole sentences grouped up to ``size`` characters. The first piece is one sentence, so the voice starts sooner. */
-export function pieces(text: string, size: number): string[] {
+/** Whole sentences grouped up to ``size`` characters. With ``quick`` the first piece is one sentence, so the voice starts sooner. */
+export function pieces(text: string, size: number, quick = true): string[] {
   const out: string[] = [];
   let now = "";
   for (const sentence of text.match(/[^.!?।。！？]+[.!?।。！？]*\s*|[.!?।。！？]+\s*/g) || []) {
@@ -162,7 +162,7 @@ export function pieces(text: string, size: number): string[] {
         part = rest.slice(0, space > 40 ? space + 1 : size);
       }
       rest = rest.slice(part.length);
-      if (now && (now.length + part.length > size || !out.length)) {
+      if (now && (now.length + part.length > size || (quick && !out.length))) {
         out.push(now.trim());
         now = "";
       }
@@ -356,7 +356,7 @@ export class Live {
 
   /** What the agent answered. Each message holds at most 500 tokens, so a long answer goes in a few. */
   answer(id: string | null, text: string) {
-    for (const part of pieces(text, 900).slice(0, 4)) {
+    for (const part of pieces(text, 900, false).slice(0, 4)) {
       this.n += 1;
       this.send({ type: "session.commentary.append", event_id: `answer_${this.n}`, delegation_id: id, content: part });
     }
