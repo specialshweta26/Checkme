@@ -18,8 +18,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Nudge, NudgeState
 
-KINDS = ("commitment", "bill", "meeting", "brief", "goal", "task", "reminder")
+KINDS = ("digest", "commitment", "bill", "meeting", "brief", "goal", "task", "reminder")
 KIND_LABELS = {
+    "digest": "Your day: a morning and an evening update",
     "commitment": "Commitments coming due",
     "bill": "Bills and renewals coming due",
     "meeting": "Meetings about to start",
@@ -209,7 +210,7 @@ async def set_reminder(db: AsyncSession, user, text: str, when: datetime, *, hre
     if when.tzinfo is None:
         when = when.replace(tzinfo=zone(user.timezone or ""))
     nid = await add(db, user.id, kind="reminder", key=f"reminder:{uuid.uuid4()}", title=text, body="",
-                    href=href or "/today", action="Open", due_at=when, notify_at=when, source=source or {})  # fmt: skip
+                    href=href or "/digest", action="Open", due_at=when, notify_at=when, source=source or {})  # fmt: skip
     await db.commit()
     return await db.get(Nudge, nid)
 

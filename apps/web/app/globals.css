@@ -3082,16 +3082,6 @@ button.provider:disabled { opacity: .6; cursor: default; }
 .usage-table th:first-child, .usage-table td:first-child { text-align: left; }
 
 /* Chief's cards for mail that needs the user (apps/web/app/components/ChiefAlerts.tsx). */
-.chief-alerts { display: grid; gap: 10px; margin: 0 0 18px; padding: 12px; border-radius: calc(12px * var(--radius-k, 1)); background: var(--accent-soft); }
-.chief-alerts-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
-.chief-alert { padding: 12px 14px; border-radius: calc(10px * var(--radius-k, 1)); background: var(--surface); border: 1px solid var(--line); }
-.chief-alert header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: space-between; }
-.chief-alert-subject { margin: 4px 0; font-size: 0.8125rem; font-weight: 600; }
-.chief-alert-tag { font-size: 0.6875rem; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
-.chief-alert-tag.urgent { background: var(--danger-soft); color: var(--danger-text); }
-.chief-alert-tag.promise { background: var(--warn-soft); color: var(--warn-text); }
-.chief-alert-draft { margin: 8px 0; padding: 8px 10px; border-left: 3px solid var(--accent); white-space: pre-wrap; font-size: 0.8125rem; }
-.chief-alert-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 
 /* Agent mascots: the picture is the character only (transparent around it). Color tints the artwork. */
 .agent-avatar.mascot {

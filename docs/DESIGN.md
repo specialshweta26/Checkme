@@ -74,7 +74,7 @@ nothing scales or lifts on hover. All of it is turned off under `prefers-reduced
   background, `--field-border`, accent border plus ring on focus, sunken background when disabled.
 - Selects use a drawn chevron so they match fields in both themes.
 - Checkboxes and radios are 16px with `accent-color`; file inputs get a secondary-style button.
-- Fields inside a composite control (the chat composer, the Today composer) are bare; the control shows focus.
+- Fields inside a composite control (the chat composer, the Daily Digest composer) are bare; the control shows focus.
 
 ### Dropdowns
 - Never a native `<select>`: iOS and macOS draw those as grey system menus whatever the theme. Use `Select` from
@@ -82,7 +82,7 @@ nothing scales or lifts on hover. All of it is turned off under `prefers-reduced
   supports the keyboard (arrows, Home/End, Enter, Escape, type a letter to jump).
 - Choosing an agent always uses `AgentSelect`: agents in the sidebar's order, each with its own avatar and title.
   `allLabel` adds an "All agents" choice; `only` limits the list.
-- `variant="bare"` inside composite controls (the Today composer), `field` everywhere else.
+- `variant="bare"` inside composite controls (the Daily Digest composer), `field` everywhere else.
 
 ### Side panel
 - An agent's **About** and **Routines** open in one panel on the right, from the ⓘ and clock buttons in the chat header
@@ -97,7 +97,7 @@ nothing scales or lifts on hover. All of it is turned off under `prefers-reduced
   a back arrow to About; Cancel, Save or Done return to About. Creating an agent or a group stays a dialog.
 
 ### Sidebar
-- The button beside the bell collapses the sidebar to a 64px rail on desktop: Today, Chief, Inbox, each agent's avatar
+- The button beside the bell collapses the sidebar to a 64px rail on desktop: Daily Digest, Chief, Inbox, each agent's avatar
   (right-click for its About panel) and Profile. The choice is remembered on this device (`lumio.sidebar`). Phones keep
   the slide-in sidebar.
 
@@ -152,7 +152,7 @@ Every screen in `apps/web/app` checked in light and dark, at 1440px and 390px wi
 | Job timeline, skill chips, flow nodes | Hard-coded greens, reds and blues that clashed in dark mode | Semantic tokens with soft fills |
 | Menus, toasts, dialogs | Mixed shadows; toast dark-on-dark in dark mode; translucent dialog scrim colours | `--elev-2` for menus, inverted toast, `--scrim`, dialogs scroll inside the viewport |
 | Chat composer (phone) | Placeholder wrapped and was cut off | Shorter placeholders |
-| Composite fields | A focus ring appeared inside the chat and Today composers | The composer shows focus with the accent border instead |
+| Composite fields | A focus ring appeared inside the chat and Daily Digest composers | The composer shows focus with the accent border instead |
 | Pages | Pages stretched to any width | `.page` capped at `--page-max` (1200px) |
 
 Still open: page titles mix the serif (most pages) and sans (sign-in form, dialogs) on purpose: serif for page

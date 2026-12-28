@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AppShell } from "./AppShell";
 import { chatHref, getMe, loadWorkspace, type Me } from "../lib";
-import type { Goal } from "../today/GoalsPanel";
+import type { Goal } from "../digest/GoalsPanel";
 import s from "./Discovery.module.css";
 
 type Step = { text: string; done: boolean };

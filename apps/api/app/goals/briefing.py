@@ -9,7 +9,7 @@ no model writing text, so nothing in it can be invented:
 - **Mentions:** mail from key contacts, urgent mail, and mail about something the user promised.
 - **FYI:** the next 24 hours of calendar, work that failed, and how much other mail came in.
 
-A quiet day gets one line. The briefing is shown on Today; with the channel setting on it is also sent to the
+A quiet day gets one line. The briefing is shown on the Daily Digest; with the channel setting on it is also sent to the
 user's linked WhatsApp (held until the user next writes, if WhatsApp's 24-hour window is closed).
 
 Settings live in ``loop_states.settings``: ``briefing`` (on by default), ``briefing_time`` ("07:30", local),
@@ -128,7 +128,7 @@ async def gather(db: AsyncSession, user: User, since: datetime, now: datetime, c
     ).scalars().all()
 
     highlights = [_line(f"Finished: {_clip(j.title, 120)}", "/runs") for j in jobs_done if j.status == "done"]
-    highlights += [_line(_clip(n.text, 200), "/today") for n in notes]
+    highlights += [_line(_clip(n.text, 200), "/digest") for n in notes]
     for w in watches:
         changed = (w.state or {}).get("changed_at")
         try:
@@ -270,7 +270,7 @@ async def run_due(session_factory: Callable, now: datetime | None = None, calend
                     try:
                         note.data = {**(note.data or {}), "sent": await send(db, user, note, now)}
                         await db.commit()
-                    except Exception:  # noqa: BLE001 - the briefing is still on Today
+                    except Exception:  # noqa: BLE001 - the briefing is still on the Daily Digest
                         log.warning("briefing send failed for %s", user_id, exc_info=True)
         except Exception:  # noqa: BLE001 - one user must not stop the others
             log.exception("briefing for %s failed", user_id)

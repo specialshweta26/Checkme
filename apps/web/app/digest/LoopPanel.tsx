@@ -15,7 +15,7 @@ type LoopNote = {
 
 type LoopState = { enabled: boolean; ticked_at: string | null; ok_at: string | null; error: string; ticks: number };
 
-/** The background loop on Today (docs/GOALS.md): what it noticed about the user's goals, and the plans it proposed.
+/** The background loop on the Daily Digest (docs/GOALS.md): what it noticed about the user's goals, and the plans it proposed.
  * It never acts by itself: a plan waits on Approvals until the user starts it. */
 export function LoopPanel({ hasGoals }: { hasGoals: boolean }) {
   const [state, setState] = useState<LoopState | null>(null);

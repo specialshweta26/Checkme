@@ -9,9 +9,9 @@ One tick for one user:
    that fired, and the next 24 hours of calendar (from connected mail accounts, each call time-limited). All of it is
    other people's text, so it goes to the model as data.
 3. **Decide.** With nothing new, no model is called. Otherwise a small model says, for each active goal: ``skip``,
-   ``note`` (one line the user should know, shown on Today) or ``escalate`` (something should be done).
+   ``note`` (one line the user should know, shown on the Daily Digest) or ``escalate`` (something should be done).
 4. **Escalate** never acts. It opens a plan card: a background job parked as ``planned`` that runs only when the user
-   starts it from Today or Approvals, and that asks again before anything it sends or changes. At most two per tick
+   starts it from the Daily Digest or Approvals, and that asks again before anything it sends or changes. At most two per tick
    and one open plan per goal.
 5. **Mark.** The mark moves to the end of the collected window only when the tick succeeds. A failed tick (model
    down, budget reached) leaves it, so the next tick covers the same window. The window is never more than 24 hours.

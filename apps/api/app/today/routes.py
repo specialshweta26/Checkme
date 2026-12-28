@@ -122,6 +122,10 @@ async def _live_turns(db: AsyncSession, user: User) -> list[dict]:
 
 @router.get("")
 async def today(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    return await load_board(db, user)
+
+
+async def load_board(db: AsyncSession, user: User) -> dict:
     await purge_deleted_agent_history(db, user)
     agents = (
         await db.execute(

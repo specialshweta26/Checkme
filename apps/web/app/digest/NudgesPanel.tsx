@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { NudgeRow, useNudges, type NudgeSettings } from "../components/Nudges";
 
-/** Reminders on Today (docs/NUDGES.md): what Lumio told you, what's coming, a reminder of your own, and settings
+/** Reminders on the Daily Digest (docs/NUDGES.md): what Lumio told you, what's coming, a reminder of your own, and settings
  * (which kinds, quiet hours, desktop and channel notifications). */
 export function NudgesPanel() {
   const { data, reload } = useNudges();

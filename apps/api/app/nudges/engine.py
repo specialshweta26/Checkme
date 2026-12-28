@@ -6,7 +6,7 @@ Every minute:
    with one atomic UPDATE, run the collectors, and ``service.add`` each candidate. The unique ``(user_id, dedupe_key)``
    makes a nudge once, however many workers scan. Meetings that moved or were cancelled lose their pending nudges.
 2. **Send.** Pending nudges whose ``notify_at`` has come are claimed with ``FOR UPDATE SKIP LOCKED`` and become
-   ``sent``: they show in the app's notification bell and on Today. Each is marked for a push now, or when the user's
+   ``sent``: they show in the app's notification bell and on the Daily Digest. Each is marked for a push now, or when the user's
    quiet hours end (reminders the user set themselves ignore quiet hours: they picked the time).
 3. **Push.** Nudges due a push are claimed the same way and marked ``done`` *before* anything is sent, so a push goes
    out at most once even if a worker dies halfway. A push goes to the Lumio desktop app when it's online, and to the
@@ -126,6 +126,10 @@ async def scan_user(db: AsyncSession, user: User, now: datetime, calendar: Calen
                 if complete:
                     await _drop_moved(db, user.id, {c["key"] for c in found}, now, now + timedelta(hours=hours))
                 state.calendar_at = now
+            if nudges.kind_on(settings, "digest"):
+                from app.digest.service import updates
+
+                candidates += await updates(db, user, now, calendar)
             for c in candidates:
                 if await nudges.add(db, user.id, **c):
                     made += 1
