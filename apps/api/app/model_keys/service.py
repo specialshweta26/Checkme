@@ -41,6 +41,7 @@ def public_key(row: ModelKey) -> dict[str, Any]:
         "provider": row.provider,
         "provider_name": p.name if p else row.provider,
         "runs": bool(p and p.runs),
+        "voice": bool(p and p.voice),
         "label": row.label or (p.name if p else row.provider),
         "hint": row.hint,
         "base_url": row.base_url,
@@ -205,7 +206,7 @@ async def choose(db: AsyncSession, user, purpose: str, key_id: str | None, model
     row = await _key(db, user.id, key_id)
     p = providers.PROVIDERS.get(row.provider)
     if not (p and p.runs):
-        raise ModelKeyError(f"Lumio can't run agents on {p.name if p else row.provider} yet. The key is saved for when it can.")
+        raise ModelKeyError(f"Lumio can't run agents on {p.name if p else row.provider} ; its key is for voice.")
     if row.status != "ok":
         raise ModelKeyError("This key failed its last check. Check it again first.")
     name = (model or "").strip()

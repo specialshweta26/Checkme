@@ -76,8 +76,8 @@ async def test_unknown_provider_and_empty_key_are_refused():
         await providers.check("openai", " ")
 
 
-def test_every_provider_runs_agents():
-    assert all(p["runs"] for p in providers.public())
+def test_every_provider_runs_agents_or_voice():
+    assert all(p["runs"] or p["voice"] for p in providers.public())
 
 
 def _spec(provider, model="m", base_url=""):

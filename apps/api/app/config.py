@@ -210,6 +210,8 @@ class Settings(BaseSettings):
     # again only spends the source's data allowance. 0 = use READ_CACHE_S.
     read_cache_past_s: int = 6 * 3600
     voice_input: bool = True  # the chat's microphone button (app/voice/routes.py); needs OPENAI_API_KEY
+    voice_output: bool = False  # offer Lumio's own OpenAI key for spoken replies too (docs/VOICE.md); it costs per answer
+    voice_live_model: str = "gpt-live-1.2"  # live conversation, always on the user's own OpenAI key
     transcribe_model: str = "gpt-4o-mini-transcribe"
     prompt_cache_key: bool = True  # send OpenAI a per-agent prompt_cache_key, so the fixed prompt is read from cache
     stream_tokens: bool = True  # stream model tokens into the chat's working bubble (progress draft)
