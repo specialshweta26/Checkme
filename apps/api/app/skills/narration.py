@@ -79,23 +79,28 @@ def _segments(resp: Any) -> list[dict]:
 
 async def transcribe(data: bytes, ext: str) -> list[dict]:
     """[{start, end, text}] in seconds from the clip start. Raises on failure."""
+    import openai
+
     from app import llm_gateway
 
     model = (get_settings().openai_transcribe_model or "whisper-1").strip()
     upload = (f"narration.{ext}", data)
     client = llm_gateway.openai_client(llm_gateway.resolve(None, "transcribe"))
     if model == "whisper-1":
-        resp = await asyncio.wait_for(
-            client.audio.transcriptions.create(
-                model=model, file=upload, response_format="verbose_json", timestamp_granularities=["segment"]
-            ),
-            timeout=TRANSCRIBE_TIMEOUT,
-        )
-    else:
-        resp = await asyncio.wait_for(
-            client.audio.transcriptions.create(model=model, file=upload, response_format="json"),
-            timeout=TRANSCRIBE_TIMEOUT,
-        )
+        try:
+            resp = await asyncio.wait_for(
+                client.audio.transcriptions.create(
+                    model=model, file=upload, response_format="verbose_json", timestamp_granularities=["segment"]
+                ),
+                timeout=TRANSCRIBE_TIMEOUT,
+            )
+            return _segments(resp)
+        except (openai.BadRequestError, openai.NotFoundError, openai.PermissionDeniedError):
+            model = "gpt-transcribe"  # whisper-1 shuts down on 26 February 2027: words without times, not nothing
+    resp = await asyncio.wait_for(
+        client.audio.transcriptions.create(model=model, file=upload, response_format="json"),
+        timeout=TRANSCRIBE_TIMEOUT,
+    )
     return _segments(resp)
 
 

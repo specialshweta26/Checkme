@@ -50,6 +50,7 @@ function IconSpark() {
 function kindOf(a: Attachment): string {
   if (a.kind) return a.kind;
   if (a.content_type?.startsWith("image/")) return "image";
+  if (a.content_type?.startsWith("video/")) return "video";
   if (a.content_type?.includes("pdf") || a.filename?.toLowerCase().endsWith(".pdf")) return "pdf";
   if (a.content_type?.includes("html") || a.filename?.toLowerCase().endsWith(".html")) return "html";
   return "file";
@@ -117,7 +118,7 @@ function AttachmentRow({ item }: { item: Attachment }) {
     : "";
   const { url: previewSrc, mime, loadError, loading } = useObjectUrl(
     kind === "pdf" ? pdfRender || preview : preview,
-    open && (kind === "image" || kind === "pdf"),
+    open && (kind === "image" || kind === "pdf" || kind === "video"),
   );
   const showImage = !pdfRender && (kind === "image" || mime.startsWith("image/"));
 
@@ -169,12 +170,14 @@ function AttachmentRow({ item }: { item: Attachment }) {
         >
           <IconDownload /> Download file
         </a>
-        <button type="button" className="att-btn" onClick={summarize} disabled={busy}>
-          <IconSpark /> {busy ? "Summarizing…" : "Summarize"}
-        </button>
+        {item.generated ? null : (
+          <button type="button" className="att-btn" onClick={summarize} disabled={busy}>
+            <IconSpark /> {busy ? "Summarizing…" : "Summarize"}
+          </button>
+        )}
       </div>
       {open && preview ? (
-        <div className={`att-preview${pdfRender ? " pdf" : ""}`}>
+        <div className={`att-preview${pdfRender ? " pdf" : ""}${kind === "video" ? " video" : ""}`}>
           {loading ? <p className="muted att-preview-status">Loading preview…</p> : null}
           {loadError ? (
             <p className="err att-preview-status">
@@ -187,12 +190,13 @@ function AttachmentRow({ item }: { item: Attachment }) {
           {kind === "html" ? (
             <iframe className="att-preview-frame" title={item.filename || "Report"} src={preview} />
           ) : null}
+          {previewSrc && kind === "video" ? <video className="att-video" src={previewSrc} controls playsInline aria-label={item.generated?.prompt || item.filename} /> : null}
           {previewSrc && (pdfRender || showImage) ? (
             <div className="att-preview-scroll">
               <img src={previewSrc} alt={item.filename || "Attachment preview"} />
             </div>
           ) : null}
-          {!pdfRender && !showImage && kind !== "html" && !loading ? (
+          {!pdfRender && !showImage && kind !== "html" && kind !== "video" && !loading ? (
             <a className="muted att-preview-status" href={preview} target="_blank" rel="noreferrer">
               Open preview
             </a>

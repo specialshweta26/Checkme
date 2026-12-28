@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import css from "./talk.module.css";
 
-type Choice = { id: string; name: string; detail: string };
+export type Choice = { id: string; name: string; detail: string };
 export type VoiceOptions = {
   settings: { mode: string; listen: string; speak: string; voice: string; live_key: string; live_voice: string; speed: number };
   listen: Choice[];
@@ -13,14 +13,14 @@ export type VoiceOptions = {
   piece: number; // the longest text the chosen service takes at once
 };
 
-const HELLO = "Hi, this is how I'll sound when we talk.";
+export const HELLO = "Hi, this is how I'll sound when we talk.";
 
-function label(c: Choice) {
+export function label(c: Choice) {
   return c.detail ? `${c.name} · ${c.detail}` : c.name;
 }
 
 /** The voices of this device, once the browser has loaded them. */
-function useDeviceVoices() {
+export function useDeviceVoices() {
   const [voices, setVoices] = useState<Choice[]>([]);
   useEffect(() => {
     const synth = window.speechSynthesis;

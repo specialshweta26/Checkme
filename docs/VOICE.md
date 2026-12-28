@@ -8,7 +8,7 @@ can read and fix them before sending. Nothing is sent on its own.
 
 - API: `POST /api/voice/transcribe` (`apps/api/app/voice/routes.py`), multipart `audio` plus `seconds` and
   `language` (the browser's, as a hint). Formats: webm, ogg, mp4/m4a, mp3, wav, up to 8 MB.
-- Model: `TRANSCRIBE_MODEL` (default `gpt-4o-mini-transcribe`) on the existing `OPENAI_API_KEY`. `VOICE_INPUT=false`
+- Model: `TRANSCRIBE_MODEL` (default `gpt-transcribe`; `gpt-4o-mini-transcribe` if the key doesn't have it) on the existing `OPENAI_API_KEY`. `VOICE_INPUT=false`
   hides the button.
 - The audio isn't stored. Each recording counts toward usage as `transcribe:seconds` under chat. The daily cap
   (docs/ROLLOUT.md) and a limit of 20 recordings a minute apply.
@@ -34,11 +34,13 @@ user's own OpenAI key, which never reaches the browser. OpenAI lists $0.05 a min
 |---|---|---|---|
 | This device | | the browser's voices, free | none |
 | Lumio | `TRANSCRIBE_MODEL` | only with `VOICE_OUTPUT=true` | the server's; counts toward the user's daily limit |
-| OpenAI | gpt-4o-mini-transcribe | gpt-4o-mini-tts | the user's |
+| OpenAI | gpt-transcribe | its speech model until OpenAI ends them on 6 January 2027, then a realtime model that reads the text aloud (it may not match word for word) | the user's |
+| Google Gemini | | Gemini TTS | the user's |
+| xAI | Grok transcription | Grok voices | the user's |
 | ElevenLabs | scribe_v2 | eleven_flash_v2_5, the account's voices | the user's |
 | Deepgram | nova-3 | Aura 2 | the user's |
 | Groq | whisper-large-v3-turbo | Orpheus (English) | the user's |
 
-Keys are saved in Models and keys like model keys: checked, encrypted, never shown again, and used only for their owner.
+All of it can be set in **Models and keys → Images, video and voice** too. Keys are saved there like model keys: checked, encrypted, never shown again, and used only for their owner.
 The choice is stored in `users.assistant_prefs["voice"]`. To add a service: a `Provider` with `voice=True`, a row in
 `SERVICES`, and its request in `voice/speech.py`. Recordings and spoken audio aren't stored.

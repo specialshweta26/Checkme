@@ -59,7 +59,7 @@ async def test_recording_becomes_text_and_counts_as_usage(client):
                           data={"seconds": "7", "language": "en-IN"})  # fmt: skip
     assert r.status_code == 200 and r.json() == {"text": "draft a reply to Asha"}
     kw = client.calls[0]
-    assert kw["file"][0] == "voice.webm" and kw["language"] == "en" and kw["model"]
+    assert kw["file"][0] == "voice.webm" and kw["extra_body"] == {"languages": ["en"]} and kw["model"] == "gpt-transcribe"
     rows = [(k, v) for k, v in meter._pending.items() if k[0] == client.user.id]
     assert rows and rows[0][0][3] == "transcribe:seconds" and rows[0][1][4] == 7.0
 

@@ -62,7 +62,7 @@ def _platform_model(purpose: str) -> str:
     if purpose == "embed":
         return (s.openai_embedding_model or "").strip()
     if purpose == "transcribe":
-        return (getattr(s, "transcribe_model", "") or "").strip() or "whisper-1"
+        return (getattr(s, "transcribe_model", "") or "").strip() or "gpt-transcribe"
     return main
 
 

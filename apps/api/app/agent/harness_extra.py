@@ -280,8 +280,9 @@ class ImageInput(BaseModel):
 
 
 class VideoInput(BaseModel):
-    prompt: str = Field(default="", description="What to generate.")
-    seconds: int = Field(default=5, description="Length in seconds.")
+    prompt: str = Field(description="The scene in detail: subject, action, setting, camera, style, sound.")
+    seconds: int = Field(default=6, description="Length in seconds, 3 to 15. Longer costs more.")
+    shape: str = Field(default="landscape", description="landscape (16:9) or portrait (9:16, for phones).")
 
 
 class RememberInput(BaseModel):
@@ -807,18 +808,18 @@ def extra_harness_tools(ctx) -> list[StructuredTool]:
         return _dumps(await computer.render_plot(ctx, title, labels, values, chart_type, series_name))
 
     async def generate_image(prompt: str, size: str = "1024x1024", quality: str = "medium") -> str:
-        """Generate an image from a prompt and attach it to this chat, where it shows inline. Costs money per image (paid with the user's own OpenAI key if they added one); costly calls ask the user first. Not for charts of real data — call render_plot."""
+        """Generate an image from a prompt and attach it to this chat, where it shows inline. Costs money per image (paid with the user's own OpenAI, Gemini or xAI key if they added one); costly calls ask the user first. Not for charts of real data — call render_plot."""
         from app.media.tools import generate_image as make_image
 
         ctx.used_tools.append("generate_image")
         return _dumps(await make_image(ctx, prompt, size, quality))
 
-    async def generate_video(prompt: str = "", seconds: int = 5) -> str:
-        """Generate a video. Returns not-configured until a video provider is chosen."""
+    async def generate_video(prompt: str, seconds: int = 6, shape: str = "landscape") -> str:
+        """Generate a short video with sound from a prompt and attach it to this chat, where it plays inline. Needs the user's own Gemini or xAI key and takes a few minutes; the user approves the cost first."""
         from app.media.tools import generate_video as make_video
 
         ctx.used_tools.append("generate_video")
-        return _dumps(await make_video(ctx, prompt, seconds))
+        return _dumps(await make_video(ctx, prompt, seconds, shape))
 
     async def _save(name: str, text: str, label: str, shared: bool, only_this_agent: bool) -> str:
         from app.memory_engine.standing import AGENT_ONLY_MARK

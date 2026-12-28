@@ -28,16 +28,17 @@ class Provider:
     hint: str  # where to get a key
     custom_url: bool = False
     voice: bool = False  # listens or speaks in voice conversations (app/voice/speech.py)
+    media: tuple[str, ...] = ()  # "image", "video": what its key can make (app/media/providers.py)
 
 
 PROVIDERS: dict[str, Provider] = {
     p.key: p
     for p in (
-        Provider("openai", "OpenAI", "https://api.openai.com/v1", True, "platform.openai.com → API keys", voice=True),
+        Provider("openai", "OpenAI", "https://api.openai.com/v1", True, "platform.openai.com → API keys", voice=True, media=("image",)),
         Provider("anthropic", "Anthropic", "https://api.anthropic.com/v1", True, "console.anthropic.com → API keys"),
         Provider("google", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", True,
-                 "aistudio.google.com → Get API key"),
-        Provider("xai", "xAI (Grok)", "https://api.x.ai/v1", True, "console.x.ai → API keys"),
+                 "aistudio.google.com → Get API key", voice=True, media=("image", "video")),
+        Provider("xai", "xAI (Grok)", "https://api.x.ai/v1", True, "console.x.ai → API keys", voice=True, media=("image", "video")),
         Provider("groq", "Groq", "https://api.groq.com/openai/v1", True, "console.groq.com → API keys", voice=True),
         Provider("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", True, "openrouter.ai → Keys"),
         Provider("openai_compatible", "OpenAI-compatible", "", True,
@@ -49,12 +50,12 @@ PROVIDERS: dict[str, Provider] = {
 
 # Providers list every model they have; these can't hold a conversation, so they aren't offered.
 _NOT_CHAT = ("embedding", "embed-", "whisper", "tts", "dall-e", "moderation", "transcribe", "audio", "realtime", "gpt-live", "image",
-             "davinci", "babbage", "search", "similarity", "sora", "guard", "imagen", "veo")  # fmt: skip
+             "davinci", "babbage", "search", "similarity", "sora", "guard", "imagen", "veo", "imagine", "nano-banana", "omni")  # fmt: skip
 
 
 def public() -> list[dict]:
     return [
-        {"key": p.key, "name": p.name, "runs": p.runs, "hint": p.hint, "custom_url": p.custom_url, "voice": p.voice}
+        {"key": p.key, "name": p.name, "runs": p.runs, "hint": p.hint, "custom_url": p.custom_url, "voice": p.voice, "media": list(p.media)}
         for p in PROVIDERS.values()
     ]
 

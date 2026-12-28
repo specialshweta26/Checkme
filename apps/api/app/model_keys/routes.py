@@ -69,3 +69,53 @@ async def choose(purpose: str, body: ChoiceIn, user: User = Depends(current_user
         return await service.choose(db, user, purpose, body.key_id, body.model, body.agent_id, body.tier, body.reasoning)
     except service.ModelKeyError as exc:
         raise _refused(exc) from exc
+
+
+class MediaChoiceIn(BaseModel):
+    kind: str
+    key: str = ""  # a saved key's id, "lumio", or "" for automatic
+    model: str = ""
+
+
+@router.get("/media")
+async def media_options(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Who makes images and videos for this user, and what each of their keys can use (docs/MEDIA.md)."""
+    import asyncio
+
+    from app.media import models, providers, sources
+
+    for kind in providers.KINDS:  # read the lists at the same time; options() then finds them in the cache
+        await asyncio.gather(*(models.listed(s.base_url, s.key) for s in await sources.own(db, user, kind)))
+    return {kind: await sources.options(db, user, kind) for kind in providers.KINDS}
+
+
+@router.put("/media")
+async def choose_media(body: MediaChoiceIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    from app.media import sources
+
+    try:
+        await sources.choose(db, user, body.kind, body.key, body.model)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {body.kind: await sources.options(db, user, body.kind)}
+
+
+@router.post("/media/try")
+async def try_image(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """One small, low-quality image, made exactly as the agents make them, so a problem shows here with its fix."""
+    from types import SimpleNamespace
+
+    from app.agent import meter
+    from app.cache import rate_limited
+    from app.media import tools
+
+    if await rate_limited(f"media-try:{user.id}", 5):
+        raise HTTPException(429, "Too many tries. Wait a minute.")
+    if await meter.over_user_cap(db, user):
+        raise HTTPException(429, meter.CAP_MESSAGE)
+    ctx = SimpleNamespace(user=user, db=db, agent=None, attachments=[], pending=[], confirmations=[], progress=None)
+    with meter.metered(user.id, "chat"):
+        out = await tools.generate_image(ctx, "A small paper boat on a calm lake at sunrise, soft colours", "1024x1024", "low")
+    if not out.get("ok"):
+        raise HTTPException(502, " ".join(x for x in (out.get("error") or "That needs your approval in a chat.", out.get("fix")) if x)[:900])
+    return {"image": ctx.attachments[0], "model": out["model"], "cost_usd": out["cost_usd"], "paid_by": out["paid_by"], "fix": out.get("fix", "")}

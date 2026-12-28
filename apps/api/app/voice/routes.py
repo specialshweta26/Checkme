@@ -101,6 +101,9 @@ async def speak(body: SpeakIn, user: User = Depends(current_user), db: AsyncSess
             if not found:
                 raise speech.SpeechError(f"This {speech.name_of(provider)} key has no voices yet.")
             voice = found[0]["id"]
+        fixed = speech.SERVICES[provider].voices
+        if fixed and voice not in fixed:
+            voice = fixed[0]  # a voice the service no longer has
         if "/" in voice or ".." in voice:
             raise speech.SpeechError("Pick a voice from the list.")
         audio, kind = await speech.speak(provider, key, voice, body.text)
