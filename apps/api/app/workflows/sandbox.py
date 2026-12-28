@@ -49,6 +49,7 @@ def check(code: str) -> ast.Module:
         raise CodeError(f"The code is longer than {MAX_CODE} characters.")
     try:
         tree = ast.parse(code, mode="exec")
+        compile(tree, "<code step>", "exec")  # finds what parsing doesn't, such as a return outside a function
     except SyntaxError as exc:
         raise CodeError(f"Line {exc.lineno}: {exc.msg}.") from exc
     for node in ast.walk(tree):
