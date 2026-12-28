@@ -101,7 +101,7 @@ export function WorkflowProposalCard({
           {change ? "Save change" : "Save & enable"}
         </button>
         <a className="btn small secondary" href={href}>
-          {change ? "Open current version" : "Open canvas"}
+          {change ? "Open current" : "Open canvas"}
         </a>
         <button className="btn small secondary" type="button" disabled={busy} onClick={onDismiss}>
           Not now

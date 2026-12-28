@@ -6089,6 +6089,8 @@ async def _run_deep_agent(
     )
     if fresh_read:
         ctx.routing["fresh_read"] = True
+    if not teammate_depth and step_scope.STEP_TOOLS.get() is not None:
+        ctx.used_tools = step_scope.STEP_TOOLS.get()
     from app.agent import connector_plan
     if not images and not recent_files and not mentions and not teammates and not confirmations:
         try:

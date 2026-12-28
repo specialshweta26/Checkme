@@ -321,9 +321,10 @@ async def test_a_step_on_a_path_runs_only_when_the_path_is_taken_whatever_else_i
 
 async def test_a_true_or_false_field_picks_the_path():
     q = {"id": "q", "name": "Q", "type": "if", "after": [flow_edge("a")]}
-    for wanted in (True, "true", "True"):
+    for wanted in (True, "true", "True", False, "false"):
         cond = {"condition": {"type": "field", "path": "urgent", "op": "==", "value": wanted}}
-        for urgent, ran in ((True, "y"), (False, "n")):
+        same = str(wanted).lower() == "true"
+        for urgent, ran in ((same, "y"), (not same, "n")):
             res = await go(agent("a", "trigger", output_schema={"type": "object"}), {**q, "config": cond}, agent("y", "q:yes"), agent("n", "q:no"),
                            reply={"a": json.dumps({"urgent": urgent, "why": "no urgent symptoms"})})  # fmt: skip
             assert res.st[ran] == "succeeded" and list(res.st.values()).count("skipped") == 1
@@ -341,3 +342,44 @@ async def test_a_draft_never_branches_on_a_word_and_ends_in_plain_text(monkeypat
     # What the person already has stays: their own word check and their own schema.
     out, asked = await _draft(monkeypatch, [word], {"mode": "flow", "steps": clean(*word["steps"])["steps"]})
     assert len(asked) == 1 and "output_schema" in {s["id"]: s for s in out["body"]["steps"]}["y"]
+
+
+def test_a_condition_keeps_zero_and_asks_for_a_missing_value():
+    assert service.clean_condition({"type": "field", "path": "n", "op": ">", "value": 0})["value"] == "0"
+    assert service.clean_condition({"type": "field", "path": "n", "op": "exists"})["value"] == ""
+    with pytest.raises(service.WorkflowError, match="needs a value"):
+        service.clean_condition({"type": "field", "path": "n", "op": "=="})
+
+
+async def test_a_step_that_loses_the_database_starts_again_only_if_it_did_nothing(monkeypatch):
+    from sqlalchemy.exc import PendingRollbackError
+
+    from app.workflows import runner, scope
+
+    tries = []
+
+    class NoDb:
+        async def __aenter__(self):
+            tries.append(1)
+            if len(tries) == 1:
+                scope.STEP_TOOLS.get().extend(used)
+                try:
+                    raise error
+                except Exception as exc:
+                    raise RuntimeError("step failed") from exc
+            raise LookupError("second try")
+
+        async def __aexit__(self, *a):
+            return False
+
+    async def no_wait(_):
+        return None
+
+    monkeypatch.setattr(runner, "SessionLocal", NoDb)
+    monkeypatch.setattr(runner.asyncio, "sleep", no_wait)
+    for error, used, expected in ((PendingRollbackError("gone"), [], 2), (PendingRollbackError("gone"), ["mail_send"], 1), (ValueError("no"), [], 1)):
+        tries.clear()
+        with pytest.raises((RuntimeError, LookupError)):
+            await runner.make_step_runner("u", "W")({"name": "S"}, "p", untrusted=False)
+        assert len(tries) == expected
+        assert scope.STEP_TOOLS.get() is None

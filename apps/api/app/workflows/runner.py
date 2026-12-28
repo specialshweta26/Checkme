@@ -119,10 +119,40 @@ def capped(run_step, limit: int):
     return run
 
 
+def _lost_database(exc: BaseException | None) -> bool:
+    """Did the database connection drop under this? The first error is often behind the one that came out."""
+    from sqlalchemy.exc import DBAPIError, PendingRollbackError
+
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, PendingRollbackError) or (isinstance(exc, DBAPIError) and exc.connection_invalidated):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
 def make_step_runner(user_id, wf_name: str, run_id=None):
     """run_step for the engine. Each step gets its own database session, so parallel branches don't share one."""
 
     async def run_step(step: dict, prompt: str, *, untrusted: bool) -> dict:
+        from app.workflows.scope import STEP_TOOLS
+
+        used: list[str] = []
+        token = STEP_TOOLS.set(used)
+        try:
+            return await attempt(step, prompt, untrusted=untrusted)
+        except Exception as exc:  # noqa: BLE001
+            # A step that has used no tool has done nothing outside, so it can start again without doing it twice.
+            if used or not _lost_database(exc):
+                raise
+            log.warning("workflow step %r lost its database connection; starting it again", step.get("name"))
+        finally:
+            STEP_TOOLS.reset(token)
+        await asyncio.sleep(1)
+        return await attempt(step, prompt, untrusted=untrusted)
+
+    async def attempt(step: dict, prompt: str, *, untrusted: bool) -> dict:
         from app.agent.deep import run_deep_agent
 
         async with SessionLocal() as db:
