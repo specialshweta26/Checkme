@@ -160,13 +160,19 @@ export function Health() {
             {data.linked ? (
               <section aria-label="Set up your phone">
                 <h2>{data.last_at ? "Phone setup" : "Set up your phone"}</h2>
+                <Copy label="Address" value={data.address} />
                 {key ? (
                   <>
-                    <Copy label="Address" value={data.address} />
                     <Copy label="Your key" value={`Bearer ${key}`} />
                     <p>The key is shown once. It can only add health data; it can&apos;t read anything or sign in.</p>
                   </>
-                ) : <p>The key was shown once. <button disabled={busy} onClick={connect}>Make a new key</button> The old one then stops working.</p>}
+                ) : (
+                  <div className={s.copy}>
+                    <small>Your key</small>
+                    <span className={s.hidden}>Shown once, when you linked. A new one replaces it.</span>
+                    <button disabled={busy} onClick={connect}>Make a new key</button>
+                  </div>
+                )}
                 <Tabs label="Way to send" value={way} onChange={setWay} options={[{ id: "shortcut", label: "Apple Shortcuts (free)" }, { id: "app", label: "An export app (more data)" }]} />
                 {way === "shortcut" ? (
                   <ol className={s.steps}>
