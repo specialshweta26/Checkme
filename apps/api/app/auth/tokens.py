@@ -13,7 +13,7 @@ from app.auth.providers import get_provider
 from app.cache import get_redis
 from app.db import SessionLocal
 from app.models import Account, Connector
-from app.security import decrypt, decrypt_json, encrypt
+from app.security import LOCKED, decrypt, decrypt_json, encrypt, locked
 
 
 class ReauthRequired(Exception):
@@ -77,7 +77,10 @@ async def account_access_token(account_id: uuid.UUID) -> str:
                 raise ReauthRequired("account removed")
             refresh = decrypt(acct.refresh_token_enc)
             if not refresh:
-                raise ReauthRequired("no refresh token")
+                # Nothing will refresh this until its owner signs in again, so say so on the connection.
+                reason = LOCKED if acct.refresh_token_enc else "no refresh token"
+                await _mark_account_connectors(db, account_id, "auth_expired", reason)
+                raise ReauthRequired(reason)
             try:
                 data = await get_provider(acct.provider).refresh(refresh)
             except PermissionError as exc:
@@ -107,6 +110,10 @@ async def mcp_access_token(connector_id: uuid.UUID) -> str:
             conn = await db.get(Connector, connector_id)
             if conn is None:
                 raise ReauthRequired("connector removed")
+            if locked(conn.credentials_enc):
+                conn.health, conn.health_detail = "auth_expired", LOCKED
+                await db.commit()
+                raise ReauthRequired(LOCKED)
             creds = decrypt_json(conn.credentials_enc)
             if creds.get("access_token") and creds.get("expires_at", 0) > time.time() + 120:
                 return creds["access_token"], int(creds["expires_at"] - time.time())

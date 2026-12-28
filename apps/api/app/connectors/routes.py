@@ -26,7 +26,7 @@ from app.connectors.mcp_oauth import (
 )
 from app.connectors.registry import server_key_for
 from app.connectors.platform import ensure_platform_connectors
-from app.connectors.service import next_slug, sync_connector, sync_in_background
+from app.connectors.service import flag_locked, next_slug, sync_connector, sync_in_background
 from app.connectors.urlsafety import UnsafeUrl, validate_public_url
 from app.db import get_db
 from app.deps import current_user
@@ -525,6 +525,7 @@ async def computer_input(body: ComputerInputBody, user: User = Depends(current_u
 async def list_connectors(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     await ensure_platform_connectors(db, user)
     rows = (await db.execute(select(Connector).where(Connector.user_id == user.id))).scalars().all()
+    await flag_locked(db, user.id, list(rows))
     cards = {}
     keys = [r.server_key for r in rows if r.server_key]
     if keys:
@@ -623,6 +624,13 @@ async def start_mcp_oauth(connector_id: uuid.UUID, user: User = Depends(current_
     creds = decrypt_json(row.credentials_enc)
     meta = creds.get("meta") or await discover_auth(row.server_url or "")
     client_id, client_secret = creds.get("client_id"), creds.get("client_secret")
+    if not client_id and meta.get("registration_endpoint"):
+        # Its app registration was saved with the sign-in, so when that can't be read, register again.
+        try:
+            reg = await register_client(meta["registration_endpoint"])
+            client_id, client_secret = reg.get("client_id"), reg.get("client_secret")
+        except PermissionError as exc:
+            raise HTTPException(400, str(exc)) from exc
     if not client_id:
         raise HTTPException(400, "This connector has no OAuth client. Remove it and add it again.")
     verifier, challenge = pkce_pair()

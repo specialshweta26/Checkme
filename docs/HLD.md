@@ -270,7 +270,7 @@ If a tool 401s, the connector is marked `auth_expired` and the user reconnects f
 | Latency | Inbox list does not classify on every GET; worker classifies in background. Badge poll is the SSE fallback |
 | Scale (personal) | One/few users. Inbox capped at 40 live cards. Agent recursion limit ~160 with retries |
 | Observability | Structured logs; optional NDJSON debug in agent/chat (remove after flows are confirmed) |
-| Resilience | Connector health `ok / auth_expired / down`. Tool errors returned to the model as `{error}` |
+| Resilience | Connector health `ok / auth_expired / down`. A saved sign-in the server's key can't open counts as `auth_expired`, so its owner is asked to reconnect. Tool errors returned to the model as `{error}` |
 
 ## 12. Risks and boundaries
 
