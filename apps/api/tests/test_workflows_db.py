@@ -466,6 +466,11 @@ async def test_workflows_can_be_built_changed_and_run_from_chat(wired):
         ctx.pending.clear()
         change = await wf.request_update(ctx, "chase", trigger={"type": "schedule", "schedule": {"kind": "daily", "at": "08:00"}}, enabled=False)
         assert "Every day at 08:00" in change["preview"]["text"] or "08:00" in change["preview"]["text"]
+        # The change is drawn as a card too, as it will be; asked for again, the new card replaces the first.
+        drawn = ctx.pending[0]["preview"]
+        assert drawn["kind"] == "workflow_change" and drawn["steps"] and "08:00" in drawn["trigger"] and drawn["enabled"] is False
+        await wf.request_update(ctx, "chase", trigger={"type": "schedule", "schedule": {"kind": "daily", "at": "08:00"}}, enabled=False)
+        assert len(ctx.pending) == 1
         p2 = read_confirm(ctx.pending[0]["token"])["payload"]
         upd = await wf.run_confirmed(ctx, p2["tool"], p2["args"])
         assert upd["ok"] and upd["enabled"] is False
