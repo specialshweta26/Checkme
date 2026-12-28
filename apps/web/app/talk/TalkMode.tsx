@@ -158,12 +158,14 @@ export function TalkMode({
         onReady: () => setPhase("listening"),
         onHeard: (t) => {
           setPhase("hearing");
-          setHeard((h) => (liveTurn.current === "user" ? h + t : t));
+          const same = liveTurn.current === "user"; // read now: React runs the update later
+          setHeard((h) => (same ? h + t : t));
           liveTurn.current = "user";
         },
         onSaid: (t) => {
           setPhase("speaking");
-          setSaid((s) => (liveTurn.current === "agent" ? s + t : t));
+          const same = liveTurn.current === "agent";
+          setSaid((s) => (same ? s + t : t));
           liveTurn.current = "agent";
           window.clearTimeout(liveQuiet.current);
           liveQuiet.current = window.setTimeout(() => {
@@ -250,6 +252,7 @@ export function TalkMode({
     if (live.current) {
       live.current.answer(liveAsk.current, text);
       liveAsk.current = null;
+      liveTurn.current = "";
       setSaid(text);
     } else void speak(text);
   }, [busy, messages, phase, settingsOpen, speak, setPhase]);
