@@ -1,12 +1,14 @@
 "use client";
 
-// The card under a chat reply that proposes a workflow (apps/api/app/workflows/chat_tools.py). The workflow is saved
-// as a draft that is off; Save & enable is the only way to turn it on (it approves the card's token).
+// The card under a chat reply that proposes a workflow, or a change to a saved one (apps/api/app/workflows/chat_tools.py).
+// A new workflow is saved as a draft that is off; Save & enable is the only way to turn it on. A change isn't saved
+// until Save change. Both buttons approve the card's token.
 
 import { WorkflowDiagram } from "./WorkflowDiagram";
 
 export type WorkflowProposal = {
-  kind: "workflow_proposal";
+  kind: "workflow_proposal" | "workflow_change";
+  enabled?: boolean;
   id: string;
   name: string;
   description?: string;
@@ -27,7 +29,7 @@ const MODE_WORDS: Record<string, string> = {
 };
 
 export function isWorkflowProposal(p: any): boolean {
-  return p?.preview?.kind === "workflow_proposal";
+  return p?.preview?.kind === "workflow_proposal" || p?.preview?.kind === "workflow_change";
 }
 
 export function WorkflowProposalCard({
@@ -41,6 +43,8 @@ export function WorkflowProposalCard({
   onSave: () => void;
   onDismiss: () => void;
 }) {
+  const change = proposal.kind === "workflow_change";
+  const label = change ? "Changed workflow" : "Proposed workflow";
   const href = (() => {
     try {
       const u = new URL(proposal.link);
@@ -50,9 +54,9 @@ export function WorkflowProposalCard({
     }
   })();
   return (
-    <section className="wf-proposal" aria-label={`Proposed workflow: ${proposal.name}`}>
+    <section className="wf-proposal" aria-label={`${label}: ${proposal.name}`}>
       <div className="wf-proposal-head">
-        <span className="wf-proposal-badge">Proposed workflow</span>
+        <span className="wf-proposal-badge">{label}</span>
         <strong>{proposal.name}</strong>
       </div>
       {proposal.description ? <p className="wf-proposal-desc">{proposal.description}</p> : null}
@@ -87,13 +91,17 @@ export function WorkflowProposalCard({
         </p>
       ) : null}
       </details>
-      <p className="faint wf-proposal-note">Saved as a draft that is off. Nothing runs until you save and enable it.</p>
+      <p className="faint wf-proposal-note">
+        {change
+          ? `This is how it will look. Nothing changes until you save it.${proposal.enabled === undefined ? "" : ` Saving also turns it ${proposal.enabled ? "on" : "off"}.`}`
+          : "Saved as a draft that is off. Nothing runs until you save and enable it."}
+      </p>
       <div className="wf-proposal-actions">
         <button className="btn small" type="button" disabled={busy} onClick={onSave}>
-          Save &amp; enable
+          {change ? "Save change" : "Save & enable"}
         </button>
         <a className="btn small secondary" href={href}>
-          Open canvas
+          {change ? "Open current version" : "Open canvas"}
         </a>
         <button className="btn small secondary" type="button" disabled={busy} onClick={onDismiss}>
           Not now

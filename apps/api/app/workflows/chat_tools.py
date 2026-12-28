@@ -150,26 +150,30 @@ def plain_steps(body: dict, agents: list) -> list[dict]:
     return out
 
 
-def _proposal_card(ctx, row: Workflow, agents: list, *, changed: bool = False) -> dict:
-    """The card for a saved proposal: Save & enable turns it on (ENABLE)."""
-    from app.agent.confirm import sign_confirm
-
-    body = {"name": row.name, "mode": row.mode, "steps": row.steps, "merge": row.merge, "trigger": row.trigger, "options": row.options}
-    lead = row.merge or {}
-    preview = {
-        "kind": "workflow_proposal",
+def _picture(ctx, kind: str, row: Workflow, body: dict, agents: list) -> dict:
+    """What the chat draws on a workflow's card. A newer card for the same workflow replaces the earlier one."""
+    ctx.pending[:] = [p for p in ctx.pending if not ((p.get("preview") or {}).get("kind") == kind and p["preview"].get("id") == str(row.id))]
+    lead = body.get("merge") or {}
+    return {
+        "kind": kind,
         "id": str(row.id),
-        "name": row.name,
-        "description": row.description or "",
-        "mode": row.mode,
-        "trigger": service.schedule_label(row.trigger or {}),
-        "lead": ({"name": lead.get("name") or "", "does": (lead.get("instruction") or "")[:240]} if row.mode in service.LEAD_MODES else None),
+        "name": body["name"],
+        "description": body.get("description") or "",
+        "mode": body["mode"],
+        "trigger": service.schedule_label(body.get("trigger") or {}),
+        "lead": ({"name": lead.get("name") or "", "does": (lead.get("instruction") or "")[:240]} if body["mode"] in service.LEAD_MODES else None),
         "steps": plain_steps(body, agents),
         "link": link(row.id),
         "text": _summary(body, agents),
     }
-    # A proposal corrected in the same turn replaces its earlier card.
-    ctx.pending[:] = [p for p in ctx.pending if not ((p.get("preview") or {}).get("kind") == "workflow_proposal" and p["preview"].get("id") == str(row.id))]
+
+
+def _proposal_card(ctx, row: Workflow, agents: list, *, changed: bool = False) -> dict:
+    """The card for a saved proposal: Save & enable turns it on (ENABLE)."""
+    from app.agent.confirm import sign_confirm
+
+    body = {k: getattr(row, k) for k in ("name", "description", "mode", "steps", "merge", "trigger", "options")}
+    preview = _picture(ctx, "workflow_proposal", row, body, agents)
     token = sign_confirm("tool", {"slug": SLUG, "tool": ENABLE, "args": {"id": str(row.id)}})
     ctx.pending.append({"needs_confirm": True, "token": token, "title": f"Save & enable workflow: {row.name}"[:200], "preview": preview})
     return {"status": "proposed", "id": str(row.id), "preview": {"text": preview["text"]}, "link": link(row.id),
@@ -185,13 +189,12 @@ def _blocked(ctx) -> str | None:
     return None
 
 
-def _card(ctx, tool: str, args: dict, title: str, text: str) -> dict:
+def _card(ctx, tool: str, args: dict, title: str, preview: dict) -> dict:
     from app.agent.confirm import sign_confirm
 
     token = sign_confirm("tool", {"slug": SLUG, "tool": tool, "args": args})
-    preview = {"text": text}
     ctx.pending.append({"needs_confirm": True, "token": token, "title": title[:200], "preview": preview})
-    return {"status": "awaiting_user_confirmation", "preview": preview,
+    return {"status": "awaiting_user_confirmation", "preview": {"text": preview["text"]},
             "note": "Show the user this summary and ask them to confirm on the card. Nothing is saved until they do."}  # fmt: skip
 
 
@@ -360,15 +363,16 @@ async def request_update(ctx, workflow: str, name: str = "", mode: str = "", ste
     except (LookupError, service.WorkflowError) as exc:
         return {"error": str(exc)}
     after = {
-        "name": changes.get("name", row.name), "mode": changes.get("mode", row.mode),
+        "name": changes.get("name", row.name), "description": changes.get("description", row.description), "mode": changes.get("mode", row.mode),
         "steps": changes.get("steps", row.steps), "merge": changes.get("merge", row.merge),
         "trigger": service.clean_trigger(changes["trigger"]) if "trigger" in changes else row.trigger,
         "options": {**(row.options or {}), **(changes.get("options") or {})},
     }  # fmt: skip
-    text = _summary(after, agents)
+    preview = _picture(ctx, "workflow_change", row, after, agents)
     if "enabled" in changes:
-        text += f"\nTurned {'on' if changes['enabled'] else 'off'}"
-    return _card(ctx, UPDATE, {"id": str(row.id), "changes": changes}, f"Change workflow: {row.name}", text)
+        preview["enabled"] = changes["enabled"]
+        preview["text"] += f"\nTurned {'on' if changes['enabled'] else 'off'}"
+    return _card(ctx, UPDATE, {"id": str(row.id), "changes": changes}, f"Change workflow: {row.name}", preview)
 
 
 async def run_confirmed(ctx, tool: str, args: dict) -> dict:
