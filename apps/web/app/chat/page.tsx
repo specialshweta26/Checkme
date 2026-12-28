@@ -56,6 +56,9 @@ function rememberedSession(agentId?: string | null, groupId?: string | null): { 
   return { id, at: Number(at) || 0 };
 }
 
+/** "New chat" asked for without saying whose: the first agent that loads. */
+const ANY_SCOPE = "*";
+
 /** Which conversation to open: the remembered one, unless a newer one in the scope has had activity since. */
 function chooseSession(scoped: ChatSessionRow[], stored: { id: string; at: number } | null, hinted?: string | null) {
   const newest = scoped[0];
@@ -311,7 +314,7 @@ export default function ChatPage() {
   async function openSession(id: string) {
     freshRef.current = "";
     const data = await loadSession(id);
-    if (!data) return;
+    if (!data) return false;
     const sess = data.session || {};
     const nextAgent = sess.group_id ? null : sess.agent_id || roster.default_agent_id || null;
     const nextGroup = sess.group_id || null;
@@ -329,7 +332,12 @@ export default function ChatPage() {
       window.history.replaceState(null, "", chatHref({ agent: nextAgent, group: nextGroup, conversation: id }));
     }
     resumeProgress(scopeKey(nextAgent, nextGroup), id, nextMessages);
+    return true;
   }
+
+  // The conversation a link asked for (?c=…), while and after it opens: the agent's newest chat must not replace it
+  // when the list loads. Resolves to false when that chat no longer exists.
+  const linkedRef = useRef<Promise<boolean> | null>(null);
 
   // A "new chat" link (?new=1): the agent whose last chat must not be reopened when its list loads. Cleared once the
   // user sends something or opens another chat.
@@ -350,6 +358,7 @@ export default function ChatPage() {
       viewsRef.current[key] = { sessionId: null, messages: [], pending: [] };
     }
     window.localStorage.removeItem(scopeStore(agentId, groupId));
+    window.history.replaceState(null, "", chatHref({ agent: agentId, group: groupId }));
     box.current?.focus();
   }
 
@@ -422,7 +431,7 @@ export default function ChatPage() {
       setAgentId(null);
     }
     if (q.get("new") === "1") {
-      freshRef.current = scopeKey(q.get("group") ? null : q.get("agent"), q.get("group"));
+      freshRef.current = scopeKey(q.get("group") ? null : q.get("agent"), q.get("group")) || ANY_SCOPE;
       setSessionId(null);
       setMessages([]);
       setPending([]);
@@ -430,7 +439,7 @@ export default function ChatPage() {
     }
     // A link to one conversation (chatHref({ conversation }), e.g. from the admin test scenarios) opens it.
     const conversation = q.get("c");
-    if (conversation && /^[0-9a-f-]{36}$/i.test(conversation)) openSession(conversation);
+    if (conversation && /^[0-9a-f-]{36}$/i.test(conversation)) linkedRef.current = openSession(conversation).catch(() => false);
   }, []);
 
   useEffect(() => {
@@ -844,6 +853,7 @@ export default function ChatPage() {
   const computer = [...messages].reverse().map((m) => computerFromMeta(m.meta)).find(Boolean) || null;
 
   function selectAgent(id: string) {
+    linkedRef.current = null;
     freshRef.current = "";
     persistView(scopeKey(agentId, groupId));
     setControlling(false);
@@ -865,6 +875,7 @@ export default function ChatPage() {
   }
 
   function selectGroup(id: string) {
+    linkedRef.current = null;
     freshRef.current = "";
     persistView(scopeKey(agentId, groupId));
     setControlling(false);
@@ -887,6 +898,9 @@ export default function ChatPage() {
 
   async function restoreScope(nextAgent: string | null, nextGroup: string | null, rows: ChatSessionRow[], nextRoster: WorkspaceRoster) {
     const wanted = scopeKey(nextAgent, nextGroup);
+    const linked = linkedRef.current;
+    if (linked && (await linked) && linkedRef.current === linked) return;
+    if (freshRef.current === ANY_SCOPE) freshRef.current = wanted;
     if (inflightRef.current.has(wanted) && viewsRef.current[wanted]) {
       if (scopeRef.current === wanted) showView(viewsRef.current[wanted]);
       return;
