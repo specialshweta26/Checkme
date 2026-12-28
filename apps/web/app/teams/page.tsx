@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { AppShell } from "../components/AppShell";
 import { apiError, getMe, type Me } from "../lib";
+import { PageHead } from "../components/PageHead";
+import { SelectBox } from "../components/SelectBox";
 
 // Teams (apps/api/app/teams/routes.py, docs/TEAMS.md): members and roles, invitations, shared skills, activity log.
 
@@ -106,15 +108,10 @@ export default function TeamsPage() {
     <AppShell me={me} current="teams">
       <div className="page">
         <div className="tasks-page">
-          <div className="page-hero">
-            <div>
-              <h1>Teams</h1>
-              <p className="muted">
-                Share skills with the people you work with. Your mail, calendar, connectors and memory stay yours: a skill you add from a team runs
-                with your own.
-              </p>
-            </div>
-          </div>
+          <PageHead
+            page="teams"
+            lead={<>Share skills with the people you work with. Your mail, calendar, connectors and memory stay yours: a skill you add from a team runs with your own.</>}
+          />
           {error ? <p className="err">{error}</p> : null}
           {msg ? <p className="notice">{msg}</p> : null}
 
@@ -158,7 +155,7 @@ export default function TeamsPage() {
                         <span className="faint">{m.email}</span>
                       </div>
                       {mine >= RANK.admin && m.role !== "owner" && m.user_id !== me?.user_id ? (
-                        <select
+                        <SelectBox aria-label="Role"
                           className="field"
                           value={m.role}
                           onChange={async (e) => done(await call(`/api/teams/${team.id}/members/${m.user_id}`, "PATCH", { role: e.target.value }), "Role changed.", "Couldn't change the role.")}
@@ -166,7 +163,7 @@ export default function TeamsPage() {
                           <option value="viewer">viewer</option>
                           <option value="member">member</option>
                           <option value="admin">admin</option>
-                        </select>
+                        </SelectBox>
                       ) : (
                         <span className="muted">{m.role}</span>
                       )}
@@ -183,11 +180,11 @@ export default function TeamsPage() {
                 {mine >= RANK.admin ? (
                   <form className="row wrap" onSubmit={invite}>
                     <input className="field" type="email" placeholder="colleague@company.com" value={email} onChange={(e) => setEmail(e.target.value)} />
-                    <select className="field" value={role} onChange={(e) => setRole(e.target.value as Role)}>
+                    <SelectBox aria-label="Role" className="field" value={role} onChange={(e) => setRole(e.target.value as Role)}>
                       <option value="member">member</option>
                       <option value="viewer">viewer</option>
                       {team.role === "owner" ? <option value="admin">admin</option> : null}
-                    </select>
+                    </SelectBox>
                     <button className="btn" type="submit" disabled={!email.trim()}>
                       Invite
                     </button>
@@ -234,14 +231,14 @@ export default function TeamsPage() {
                 </ul>
                 {mine >= RANK.member && shareable.length ? (
                   <div className="row wrap">
-                    <select className="field" value={share} onChange={(e) => setShare(e.target.value)}>
+                    <SelectBox aria-label="Skill to share" className="field" value={share} onChange={(e) => setShare(e.target.value)}>
                       <option value="">Share one of your skills…</option>
                       {shareable.map((s) => (
                         <option key={s.id} value={s.id}>
                           {s.name}
                         </option>
                       ))}
-                    </select>
+                    </SelectBox>
                     <button
                       className="btn"
                       disabled={!share}
@@ -350,14 +347,14 @@ function TeamWorkflows({
       </ul>
       {canShare && mine.length ? (
         <div className="row wrap">
-          <select className="field" value={pick} onChange={(e) => setPick(e.target.value)}>
+          <SelectBox aria-label="Agent" className="field" value={pick} onChange={(e) => setPick(e.target.value)}>
             <option value="">Share one of your workflows…</option>
             {mine.map((w) => (
               <option key={w.id} value={w.id}>
                 {w.name}
               </option>
             ))}
-          </select>
+          </SelectBox>
           <button
             className="btn"
             disabled={!pick}

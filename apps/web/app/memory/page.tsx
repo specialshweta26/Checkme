@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { apiError, getMe, type Me } from "../lib";
+import { PageHead, Tabs } from "../components/PageHead";
+import { SelectBox } from "../components/SelectBox";
 
 // What I know: the user's own memory (apps/api/app/memory_engine/routes.py, docs/MEMORY.md): what all their agents share
 // (about them, how they like answers, people, meetings), what only one agent uses, and what changed this week. The user
@@ -275,7 +277,7 @@ export default function MemoryPage() {
           {level && f.status === "active" && !isEditing ? (
             <label className="row faint memory-level">
               Used by
-              <select
+              <SelectBox aria-label="Used by"
                 value={f.agent?.id || ""}
                 disabled={!!busy}
                 onChange={(e) => {
@@ -296,7 +298,7 @@ export default function MemoryPage() {
                     Only {a.name}
                   </option>
                 ))}
-              </select>
+              </SelectBox>
             </label>
           ) : null}
         </div>
@@ -351,30 +353,24 @@ export default function MemoryPage() {
     );
   }
 
-  const TABS: [Tab, string][] = [
-    ["about", `About you (${facts.about.total})`],
-    ["style", "How I like answers"],
-    ["people", `People (${people.length})`],
-    ["meetings", `Meetings (${facts.meetings.total})`],
-    ["agent", `Only for one agent (${facts.agent.total})`],
-    ["week", "This week"],
+  const TABS: { id: Tab; label: string; count?: number }[] = [
+    { id: "about", label: "About you", count: facts.about.total },
+    { id: "style", label: "How I like answers" },
+    { id: "people", label: "People", count: people.length },
+    { id: "meetings", label: "Meetings", count: facts.meetings.total },
+    { id: "agent", label: "Only for one agent", count: facts.agent.total },
+    { id: "week", label: "This week" },
   ];
 
   return (
     <AppShell me={me} current="memory">
       <div className="page">
         <div className="tasks-page">
-          <div className="page-hero">
-            <div>
-              <span className="eyebrow">Profile</span>
-              <h1>What I know</h1>
-              <p className="muted">
-                What your assistant uses when it drafts replies, summarises mail and prepares you for meetings. Add what it should know, correct
-                what's wrong, or remove anything. Only you can see this page.
-              </p>
-            </div>
-            <div className="row">
-              <a className="btn secondary" href="/api/memory/download" download>
+          <PageHead
+            page="memory"
+            lead={<>What your assistant uses when it drafts replies, summarises mail and prepares you for meetings. Add what it should know, correct what's wrong, or remove anything. Only you can see this page.</>}
+          >
+            <a className="btn secondary" href="/api/memory/download" download>
                 Download
               </a>
               <button
@@ -388,8 +384,7 @@ export default function MemoryPage() {
               >
                 Reset
               </button>
-            </div>
-          </div>
+          </PageHead>
 
           {resetting ? (
             <section className="wf-section stack memory-reset" aria-label="Reset memory">
@@ -430,13 +425,7 @@ export default function MemoryPage() {
           ) : null}
 
           <div className="tasks-toolbar">
-            <div className="tasks-tabs">
-              {TABS.map(([id, label]) => (
-                <button key={id} className={`pill${tab === id ? " on" : ""}`} aria-pressed={tab === id} onClick={() => setTab(id)}>
-                  {label}
-                </button>
-              ))}
-            </div>
+            <Tabs label="Memory" value={tab} onChange={setTab} options={TABS} />
             <div className="tasks-filters">
               <input className="tasks-search" type="search" placeholder="Search" aria-label="Search your memory" value={query} onChange={(e) => setQuery(e.target.value)} />
             </div>

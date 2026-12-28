@@ -802,6 +802,35 @@ class PushSubscription(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class HealthLink(Base):
+    """The key a user's phone sends its health data with (docs/HEALTH.md). Only the key's hash is stored."""
+
+    __tablename__ = "health_links"
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    key_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    last_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    received: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+
+
+class HealthSample(Base):
+    """One reading or daily total from the user's phone or tracker, under the name it came with."""
+
+    __tablename__ = "health_samples"
+    __table_args__ = (UniqueConstraint("user_id", "ref", name="uq_health_samples_user_ref"), Index("ix_health_samples_user_day", "user_id", "day"))
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    ref: Mapped[str] = mapped_column(String(64))
+    metric: Mapped[str] = mapped_column(String(80))
+    unit: Mapped[str] = mapped_column(String(40), default="")
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    day: Mapped[date] = mapped_column(Date)
+    value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    source: Mapped[str] = mapped_column(String(120), default="")
+    data: Mapped[dict] = mapped_column(JSONB, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class PushKey(Base):
     """This installation's Web Push signing key (VAPID), made once; the private half is stored encrypted."""
 

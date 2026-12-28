@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState, type ReactElement } from "react";
 import { AppShell } from "../components/AppShell";
 import { IconArtifact, IconCopy, IconFile, IconLink, IconText } from "../components/ProfileIcons";
 import { chatHref, getMe, relativeTime, type Me } from "../lib";
+import { PageHead, Tabs } from "../components/PageHead";
 
 // Artifacts (GET /api/skills/artifacts, apps/api/app/skills/task_state.py artifact_feed): what the user's agents
 // produced while following skills (links, files, IDs, quotes), newest first, with the chat or task it came from.
@@ -91,26 +92,14 @@ export default function ArtifactsPage() {
     <AppShell me={me} current="artifacts">
       <div className="page">
         <div className="tasks-page">
-          <div className="page-hero">
-            <div>
-              <span className="eyebrow">Profile</span>
-              <h1>Artifacts</h1>
-              <p className="muted">
-                Links, files, IDs and notes your agents produced while working through a skill. Copy what you need, or open the chat it
-                came from to see how it was made.
-              </p>
-            </div>
-          </div>
+          <PageHead
+            page="artifacts"
+            lead={<>Links, files, IDs and notes your agents produced while working through a skill. Copy what you need, or open the chat it came from to see how it was made.</>}
+          />
 
           {items.length ? (
             <div className="tasks-toolbar">
-              <div className="tasks-tabs" role="tablist" aria-label="Kind">
-                {(Object.keys(NAME) as Filter[]).map((id) => (
-                  <button key={id} role="tab" aria-selected={filter === id} className={`pill${filter === id ? " on" : ""}`} onClick={() => setFilter(id)}>
-                    {NAME[id]} <span className="pill-count">{counts[id]}</span>
-                  </button>
-                ))}
-              </div>
+              <Tabs filter label="Kind" value={filter} onChange={setFilter} options={(Object.keys(NAME) as Filter[]).map((id) => ({ id, label: NAME[id], count: counts[id] }))} />
               <div className="tasks-filters">
                 <input className="tasks-search" type="search" aria-label="Search artifacts" placeholder="Search artifacts" value={query} onChange={(e) => setQuery(e.target.value)} />
               </div>

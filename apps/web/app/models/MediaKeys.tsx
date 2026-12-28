@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { apiError } from "../lib";
 import { HELLO, label, useDeviceVoices, type Choice, type VoiceOptions } from "../talk/VoiceSettings";
+import { SelectBox } from "../components/SelectBox";
 
 // Images, video, voice input and spoken replies on the Models page (docs/MEDIA.md, docs/VOICE.md): whose key does each,
 // with which model, and a button that tries it.
@@ -135,17 +136,17 @@ export function MediaKeys({ providers, keysVersion, onAdd }: { providers: Provid
         {main(title, kind === "image" ? "Ask for a picture in any chat, or pick Create image under +. Try it makes one small picture, for a few cents." : "Ask for a short clip in any chat. You approve the cost first.")}
         <label className="vault-field">
           <span>Key</span>
-          <select value={m.choice.key} disabled={!!busy} onChange={(e) => void choose(kind, e.target.value)}>
+          <SelectBox aria-label="Key" value={m.choice.key} disabled={!!busy} onChange={(e) => void choose(kind, e.target.value)}>
             <option value="">Automatic ({m.sources[0].name})</option>
             {m.sources.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-          </select>
+          </SelectBox>
         </label>
         <label className="vault-field">
           <span>Model</span>
-          <select value={m.choice.model} disabled={!!busy || !m.choice.key || !now.models.length} onChange={(e) => void choose(kind, m.choice.key, e.target.value)}>
+          <SelectBox aria-label="Model" value={m.choice.model} disabled={!!busy || !m.choice.key || !now.models.length} onChange={(e) => void choose(kind, m.choice.key, e.target.value)}>
             <option value="">Newest ({now.model})</option>
             {now.models.map((x) => <option key={x} value={x}>{x}</option>)}
-          </select>
+          </SelectBox>
         </label>
         {kind === "image" ? <button className="btn secondary small" type="button" disabled={!!busy} onClick={() => void tryImage()}>{busy === "image" ? "Making it…" : "Try it"}</button> : <span />}
         {problem(kind)}
@@ -178,9 +179,9 @@ export function MediaKeys({ providers, keysVersion, onAdd }: { providers: Provid
               {voice.listen.length ? (
                 <label className="vault-field">
                   <span>Key</span>
-                  <select value={voice.settings.listen} disabled={!!busy} onChange={(e) => void saveVoice("listen", { listen: e.target.value })}>
+                  <SelectBox aria-label="Key" value={voice.settings.listen} disabled={!!busy} onChange={(e) => void saveVoice("listen", { listen: e.target.value })}>
                     {voice.listen.map((c) => <option key={c.id} value={c.id}>{label(c)}</option>)}
-                  </select>
+                  </SelectBox>
                 </label>
               ) : adds(["openai"])}
               {problem("listen")}
@@ -189,16 +190,16 @@ export function MediaKeys({ providers, keysVersion, onAdd }: { providers: Provid
               {main("Text to voice", "How agents sound when they answer aloud. This device's voices are free.")}
               <label className="vault-field">
                 <span>Key</span>
-                <select value={speak} disabled={!!busy} onChange={(e) => void saveVoice("speak", { speak: e.target.value, voice: "" })}>
+                <SelectBox aria-label="Key" value={speak} disabled={!!busy} onChange={(e) => void saveVoice("speak", { speak: e.target.value, voice: "" })}>
                   {voice.speak.map((c) => <option key={c.id} value={c.id}>{label(c)}</option>)}
-                </select>
+                </SelectBox>
               </label>
               <label className="vault-field">
                 <span>Voice</span>
-                <select value={voice.settings.voice} disabled={!!busy} onChange={(e) => void saveVoice("speak", { voice: e.target.value })}>
+                <SelectBox aria-label="Voice" value={voice.settings.voice} disabled={!!busy} onChange={(e) => void saveVoice("speak", { voice: e.target.value })}>
                   <option value="">Default</option>
                   {voices.map((c) => <option key={c.id} value={c.id}>{label(c)}</option>)}
-                </select>
+                </SelectBox>
               </label>
               <button className="btn secondary small" type="button" disabled={!!busy} onClick={() => void hear()}>{busy === "speak" ? "Wait…" : "Hear it"}</button>
               {problem("speak")}

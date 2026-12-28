@@ -5,10 +5,9 @@
 .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin-bottom: 14px; }
 .head h1 { margin: 0; overflow-wrap: anywhere; }
 .head p { margin: 4px 0 0; overflow-wrap: anywhere; }
-.head > select, .filters select { width: auto; padding-right: 34px; }
+.head > :global(.select-trigger), .filters :global(.select-trigger) { width: auto; min-width: 160px; }
 section .head { margin-bottom: 0; }
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.filters select { width: auto; max-width: 220px; }
 .check { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
 .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; }
 .rows { display: grid; margin: 0; padding: 0; list-style: none; }

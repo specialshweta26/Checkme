@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { listWatches, type Watch, decisionStats, type DecisionStats } from "../lib";
+import { SelectBox } from "../components/SelectBox";
 
 export function DecisionPanel() {
   const [watches, setWatches] = useState<Watch[]>([]);
@@ -28,7 +29,7 @@ export function DecisionPanel() {
   return (
     <section className="routine-tile" style={{marginBottom: 20, padding: 18}} aria-label="OpenAI Decisions">
       <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap"}}>
-        <strong>OpenAI Decisions</strong>
+        <h2 style={{margin:0}}>OpenAI Decisions</h2>
         {stats && <span className="muted">{stats.enabled ? (modes[stats.mode] || "Comparing only " + (watches.find(w=>"watch:"+w.id===stats.mode)?.name || "one watch") + " for up to 30 minutes") : "Unavailable"}</span>}
         <button className="btn secondary small" disabled={busy} onClick={()=>void refresh()}>Refresh usage</button>
       </div>
@@ -39,10 +40,10 @@ export function DecisionPanel() {
           <button className="btn secondary small" disabled={!stats.enabled || busy} onClick={()=>void refresh("test")}>Test sample invoice</button>
         </div>
         {stats.enabled && stats.mode==="off" && watches.length>0 && <div style={{display:"flex",gap:8,marginTop:10,flexWrap:"wrap"}}>
-          <select className="btn secondary small" aria-label="Watch to compare" value={watch} onChange={e=>setWatch(e.target.value)}>
+          <SelectBox className="btn secondary small" aria-label="Watch to compare" value={watch} onChange={e=>setWatch(e.target.value)}>
             <option value="">Choose a watch</option>
             {watches.filter(w=>w.enabled).map(w=><option key={w.id} value={w.id}>{w.name}</option>)}
-          </select>
+          </SelectBox>
           <button className="btn secondary small" disabled={busy || !watch} onClick={()=>void refresh("watch:"+watch)}>Compare only this watch for 30 minutes</button>
         </div>}
         <p className="muted">Uses your OpenAI background key when configured. API charges may apply, including for the synthetic sample.</p>

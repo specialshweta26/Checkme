@@ -1528,17 +1528,15 @@ const APPROVE_REPLIES = new Set([
 ]);
 
 function firstName(me: Me | null) {
-  const raw = (me?.name || me?.email || "there").trim().split(/[\s@]+/)[0];
+  const raw = (me?.name || me?.email || "").trim().split(/[\s@]+/)[0];
   return raw ? raw[0].toUpperCase() + raw.slice(1) : "there";
 }
 
 function greeting(me: Me | null) {
   const first = firstName(me);
-  const hour = Number(
-    new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "numeric", hour12: false }).format(new Date()),
-  );
+  const hour = new Date().getHours(); // where the user is
   const when = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
-  return `${when}, ${first}`;
+  return first === "there" ? when : `${when}, ${first}`;
 }
 
 function prettyTool(raw: string) {

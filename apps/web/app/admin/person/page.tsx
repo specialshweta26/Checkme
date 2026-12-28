@@ -5,6 +5,7 @@ import { AppShell } from "../../components/AppShell";
 import { apiError, getMe, type Me } from "../../lib";
 import { performanceLabel, usageLabel, usageTitle, type TurnPerformance, type TurnUsage } from "../../usageLine";
 import css from "./person.module.css";
+import { SelectBox } from "../../components/SelectBox";
 
 // One person for an admin (apps/api/app/admin/observe.py, docs/ADMIN.md "One person"): agents, connectors, use, and what
 // ran for each reply and background job. No message text, tool inputs or results are sent here.
@@ -123,12 +124,12 @@ export default function PersonPage() {
                   <h1>{person.user.name || person.user.email}</h1>
                   <p className="muted">{person.user.email} · {person.user.provider} · {person.user.timezone} · joined {when(person.user.created_at)}{person.user.suspended ? " · suspended" : ""}</p>
                 </div>
-                <select className="field" value={days} onChange={(e) => setDays(Number(e.target.value))} aria-label="Period">
+                <SelectBox className="field" value={days} onChange={(e) => setDays(Number(e.target.value))} aria-label="Period">
                   <option value={1}>Last 24 hours</option>
                   <option value={7}>Last 7 days</option>
                   <option value={30}>Last 30 days</option>
                   <option value={90}>Last 90 days</option>
-                </select>
+                </SelectBox>
               </div>
 
               <section className="task-card stack">
@@ -185,10 +186,10 @@ export default function PersonPage() {
                 <div className={css.head}>
                   <strong>What ran</strong>
                   <div className={css.filters}>
-                    <select className="field" value={agent} onChange={(e) => setAgent(e.target.value)} aria-label="Agent">
+                    <SelectBox className="field" value={agent} onChange={(e) => setAgent(e.target.value)} aria-label="Agent">
                       <option value="">All agents</option>
                       {person.agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-                    </select>
+                    </SelectBox>
                     <label className={css.check}><input type="checkbox" checked={problems} onChange={(e) => setProblems(e.target.checked)} /> Failed only</label>
                   </div>
                 </div>

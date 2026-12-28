@@ -25,6 +25,9 @@ class GoalsAddInput(BaseModel):
 
     about: str = Field(default="", description="Two or three sentences: where they start from, what success looks like and by when, what to respect.")
     category: str = Field(default="", description="One word for the part of life it belongs to.")
+    icon: str = Field(default="", description="One emoji that fits this goal.")
+    uses_health: bool = Field(default=False, description="True when their phone's health data (health_read) shows how this goal is going and "
+                             "they agree you may look at it. Your check-ins then read it.")  # fmt: skip
     steps: list[str] = Field(default_factory=list, description="The plan you agreed on: short, concrete steps in order.")
     headline: str = Field(default="", description="Where it stands now and what comes next, one line under 90 characters.")
     rhythm: str = Field(default="", description="The check-ins they agreed to, in words, e.g. 'Mondays 9:30 after the weigh-in'.")
@@ -74,6 +77,9 @@ class GoalsUpdateInput(BaseModel):
     status: str | None = Field(default=None, description="active, done or retired (paused). Its routines and reminders stop with it.")
     about: str | None = Field(default=None, description="Their situation, target and limits, rewritten in full.")
     category: str | None = Field(default=None, description="One word for the part of life it belongs to.")
+    icon: str | None = Field(default=None, description="One emoji that fits this goal.")
+    uses_health: bool | None = Field(default=None, description="True when their phone's health data (health_read) shows how this goal is going and "
+                             "they agree you may look at it. Your check-ins then read it.")  # fmt: skip
     steps: list[str] | None = Field(default=None, description="The whole plan as it should be now, in order. Steps kept in the same words keep their tick.")
     headline: str | None = Field(default=None, description="Where it stands now and what comes next, one line.")
     rhythm: str | None = Field(default=None, description="The check-ins agreed, in words.")
@@ -123,7 +129,8 @@ def tools(ctx: Any) -> list[StructuredTool]:
         return _dumps({"goal": service.serialize(goal)})
 
     async def goals_add(text: str, why: str = "", about: str = "", category: str = "", steps: list[str] | None = None,
-                        headline: str = "", rhythm: str = "", next_check_in: str = "", any_hour: bool = False) -> str:  # fmt: skip
+                        headline: str = "", rhythm: str = "", next_check_in: str = "", any_hour: bool = False, icon: str = "",
+                        uses_health: bool = False) -> str:  # fmt: skip
         """Save a long-term goal the user states or asks you to follow (not a one-off task), with the plan you worked out together.
         First ask what you need, one short question at a time, three at most (skip what you already know). Then propose a plan of a
         few steps, when you will check in, and what you can set up for it: reminders of something to do (set_reminder), work that
@@ -141,7 +148,7 @@ def tools(ctx: Any) -> list[StructuredTool]:
         if goal.status == "active" or goal.status == "proposed":
             out["check_in_problem"] = await _plan(goal.short_id, about=about or None, category=category or None, steps=steps or None,
                                                   headline=headline or None, rhythm=rhythm or None, next_check_in=next_check_in or None,
-                                                  any_hour=any_hour or None)  # fmt: skip
+                                                  any_hour=any_hour or None, icon=icon or None, uses_health=uses_health or None)  # fmt: skip
             if not out["check_in_problem"]:
                 del out["check_in_problem"]
             goal = await service.get_goal(ctx.db, ctx.user.id, goal.short_id) or goal
@@ -152,7 +159,8 @@ def tools(ctx: Any) -> list[StructuredTool]:
 
     async def goals_update(id: str, text: str | None = None, status: str | None = None, about: str | None = None,  # noqa: A002
                            category: str | None = None, steps: list[str] | None = None, headline: str | None = None,
-                           rhythm: str | None = None, next_check_in: str | None = None, any_hour: bool | None = None) -> str:  # fmt: skip
+                           rhythm: str | None = None, next_check_in: str | None = None, any_hour: bool | None = None,
+                           icon: str | None = None, uses_health: bool | None = None) -> str:  # fmt: skip
         """Change a goal: its wording, plan, check-ins, or status (done, retired). Send only what changes. There is no delete.
         Use it to save the plan of a goal that has none, and whenever the plan or the check-ins should adapt."""
         ctx.used_tools.append("goals_update")
@@ -164,7 +172,7 @@ def tools(ctx: Any) -> list[StructuredTool]:
             return _dumps({"error": "This turn read outside content, so a goal can't be rewritten in it. Show the user the change and "
                                     "save it in your next turn, when they agree."})  # fmt: skip
         fields = {"about": about, "category": category, "steps": steps, "headline": headline, "rhythm": rhythm,
-                  "next_check_in": next_check_in, "any_hour": any_hour}  # fmt: skip
+                  "next_check_in": next_check_in, "any_hour": any_hour, "icon": icon, "uses_health": uses_health}  # fmt: skip
         out: dict = {}
         try:
             goal = await service.update_goal(ctx.db, ctx.user.id, id, text=text, status=status)

@@ -108,7 +108,10 @@ export function Select({ value, options, onChange, label, className = "", varian
     else if (e.key === "Home") setActive(0);
     else if (e.key === "End") setActive(last);
     else if (e.key === "Enter" || e.key === " ") choose(active);
-    else if (e.key === "Escape" || e.key === "Tab") return close(e.key === "Escape");
+    else if (e.key === "Escape" || e.key === "Tab") {
+      if (e.key === "Escape") e.stopPropagation(); // closes the list only, not the dialog it is in
+      return close(e.key === "Escape");
+    }
     else if (e.key.length === 1 && /\S/.test(e.key)) {
       const now = Date.now();
       typed.current = { text: (now - typed.current.at < 700 ? typed.current.text : "") + e.key.toLowerCase(), at: now };

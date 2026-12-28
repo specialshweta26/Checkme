@@ -38,6 +38,7 @@ import {
   type Meeting,
   type MeetingRow,
 } from "./api";
+import { PageHead } from "../components/PageHead";
 
 // Meetings (docs/MEETINGS.md): Lumio listens through the phone's microphone or, in Chrome on a computer, the call's tab
 // audio. It records in ~20-second clips, uploads each, and the transcript grows as they come back. Ask a question in
@@ -486,16 +487,10 @@ export default function MeetingsPage() {
             />
           ) : (
             <>
-              <div className="page-hero">
-                <div>
-                  <span className="eyebrow">Workspace</span>
-                  <h1>Meetings</h1>
-                  <p className="muted">
-                    Lumio listens, keeps a live transcript, answers your questions privately during the meeting, and writes the notes. Lumio can
-                    also send a notetaker bot to a Meet, Zoom, Teams or Webex call for you.
-                  </p>
-                </div>
-              </div>
+              <PageHead
+                page="meetings"
+                lead={<>Lumio listens, keeps a live transcript, answers your questions privately during the meeting, and writes the notes. Lumio can also send a notetaker bot to a Meet, Zoom, Teams or Webex call for you.</>}
+              />
               {notice ? <p className="notice">{notice}</p> : null}
               {error ? <p className="error">{error}</p> : null}
 

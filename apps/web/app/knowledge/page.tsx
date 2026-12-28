@@ -5,6 +5,8 @@ import { AppShell } from "../components/AppShell";
 import { apiError, getMe, type Me } from "../lib";
 import { Brain } from "./Brain";
 import { SharedMemory } from "./SharedMemory";
+import { PageHead } from "../components/PageHead";
+import { SelectBox } from "../components/SelectBox";
 
 // Organisation knowledge from a linked Memoryx project (docs/ORG_KNOWLEDGE.md). Agents search it with org_knowledge.
 
@@ -68,24 +70,14 @@ export default function KnowledgePage() {
     <AppShell me={me} current="knowledge">
       <div className="page">
         <div className="tasks-page wf-page">
-          <div className="page-hero">
-            <div>
-              <span className="eyebrow">Profile</span>
-              <h1>Memory and knowledge</h1>
-              <p className="muted">
-                Choose where your agents&apos; memory is kept, and link a{" "}
-                <a href="https://github.com/specialshweta26/Wiki_memory" target="_blank" rel="noreferrer">Memoryx</a> project so they can search your
-                company&apos;s documents, wiki and knowledge graph with the <code>org_knowledge</code> tool, citing the file and page. A team&apos;s
-                knowledge base is searched by every member&apos;s agents. Memoryx must be on a public https address that Lumio&apos;s server can reach (not
-                localhost).
-              </p>
-            </div>
-            <div className="routines-hero-actions">
-              <button className="btn" type="button" onClick={() => setEditing("new")} disabled={editing === "new"}>
+          <PageHead
+            page="knowledge"
+            lead={<>Choose where your agents&apos; memory is kept, and link a{" "} <a href="https://github.com/specialshweta26/Wiki_memory" target="_blank" rel="noreferrer">Memoryx</a> project so they can search your company&apos;s documents, wiki and knowledge graph with the <code>org_knowledge</code> tool, citing the file and page. A team&apos;s knowledge base is searched by every member&apos;s agents. Memoryx must be on a public https address that Lumio&apos;s server can reach (not localhost).</>}
+          >
+            <button className="btn" type="button" onClick={() => setEditing("new")} disabled={editing === "new"}>
                 Link a knowledge base
               </button>
-            </div>
-          </div>
+          </PageHead>
           {error ? <p className="err">{error}</p> : null}
           {rows !== null ? <MemoryProviders knowledge={rows} /> : null}
           <h2 className="kb-h2">Knowledge bases</h2>
@@ -317,14 +309,14 @@ function KBForm({ initial, teams, creating, onSave, onCancel }: { initial: Body;
       {creating && teams.length ? (
         <label className="wf-field">
           <span>Who uses it</span>
-          <select value={f.team_id || ""} onChange={(e) => set({ team_id: e.target.value })}>
+          <SelectBox aria-label="Team" value={f.team_id || ""} onChange={(e) => set({ team_id: e.target.value })}>
             <option value="">Only me</option>
             {teams.map((t) => (
               <option key={t.id} value={t.id}>
                 Team: {t.name} (every member&apos;s agents)
               </option>
             ))}
-          </select>
+          </SelectBox>
         </label>
       ) : null}
       {error ? <p className="err">{error}</p> : null}
@@ -405,21 +397,21 @@ function MemoryProviders({ knowledge }: { knowledge: KB[] }) {
       </div>
       <label className="wf-field">
         <span>Default for all agents</span>
-        <select value={p.default} onChange={(e) => save({ default: e.target.value }, "Default saved.")}>
+        <SelectBox aria-label="Default for all agents" value={p.default} onChange={(e) => save({ default: e.target.value }, "Default saved.")}>
           <option value="lumio">Lumio only</option>
           {usable.map((o) => (
             <option key={o.id} value={o.id}>
               Lumio + Memoryx: {o.name}
             </option>
           ))}
-        </select>
+        </SelectBox>
       </label>
       {p.agent_list.length ? (
         <div className="kb-agent-table" role="table" aria-label="Memory provider per agent">
           {p.agent_list.map((a) => (
             <label key={a.id} className="kb-agent-row" role="row">
               <span role="cell">{a.name}</span>
-              <select role="cell" value={p.agents[a.id] || ""} onChange={(e) => save({ agents: { [a.id]: e.target.value } }, `${a.name} saved.`)}>
+              <SelectBox aria-label={`Memory for ${a.name}`} value={p.agents[a.id] || ""} onChange={(e) => save({ agents: { [a.id]: e.target.value } }, `${a.name} saved.`)}>
                 <option value="">Use the default ({name(p.default)})</option>
                 <option value="lumio">Lumio only</option>
                 {usable.map((o) => (
@@ -427,7 +419,7 @@ function MemoryProviders({ knowledge }: { knowledge: KB[] }) {
                     Lumio + Memoryx: {o.name}
                   </option>
                 ))}
-              </select>
+              </SelectBox>
             </label>
           ))}
         </div>

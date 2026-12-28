@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { apiError } from "../lib";
+import { SelectBox } from "../components/SelectBox";
 
 // What people share on purpose in a linked Memoryx project (docs/ORG_KNOWLEDGE.md "Shared memory"): notes the team
 // reads at once, and company facts a Memoryx administrator approves first.
@@ -131,10 +132,10 @@ export function SharedMemory({ kbId }: { kbId: string }) {
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && !busy && add()}
           />
-          <select aria-label="Who to share with" value={level} onChange={(e) => setLevel(e.target.value as "team" | "company")}>
+          <SelectBox aria-label="Who to share with" value={level} onChange={(e) => setLevel(e.target.value as "team" | "company")}>
             {data.team ? <option value="team">Share with {data.team.name || "the team"}</option> : null}
             <option value="company">Propose for the company</option>
-          </select>
+          </SelectBox>
           <button className="btn small" type="button" onClick={add} disabled={busy || !text.trim()}>
             {busy ? "Saving…" : level === "team" ? "Share" : "Propose"}
           </button>

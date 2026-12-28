@@ -22,6 +22,7 @@ import {
   type Mode,
   type Palette,
 } from "../appearance";
+import { PageHead } from "../components/PageHead";
 
 // Theme Studio (docs/APPEARANCE.md): pick a preset or custom theme, edit its colours for the mode on screen, choose
 // fonts and the background. Editing a preset saves the change as a new custom theme, so presets never change.
@@ -108,12 +109,10 @@ export default function ThemeStudioPage() {
   return (
     <AppShell me={me} current="theme">
       <div className="page ap-page ts-page">
-        <div className="page-hero">
-          <div>
-            <h1>Theme Studio</h1>
-            <p className="muted">Fully customize colours and fonts, or pick a preset theme.</p>
-          </div>
-        </div>
+        <PageHead
+          page="theme"
+          lead={<>Fully customize colours and fonts, or pick a preset theme.</>}
+        />
         <SaveStatus />
 
         <SettingsCard>

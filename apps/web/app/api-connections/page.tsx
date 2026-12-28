@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { apiConnectionsApi, getMe, loadWorkspace, type ApiConnection, type ApiConnectionBody, type Me, type WorkspaceAgent } from "../lib";
+import { PageHead } from "../components/PageHead";
 
 // Saved HTTP APIs that agents call with the http_request tool (docs/AGENT_BUILDER.md "API connections").
 
@@ -43,21 +44,14 @@ export default function ApiConnectionsPage() {
     <AppShell me={me} current="apis">
       <div className="page">
         <div className="tasks-page wf-page">
-          <div className="page-hero">
-            <div>
-              <span className="eyebrow">Profile</span>
-              <h1>API connections</h1>
-              <p className="muted">
-                Save an HTTP API once and your agents can call it with the <code>http_request</code> tool, in chat and in workflow steps. Reads run
-                at once; anything that changes data asks you first.
-              </p>
-            </div>
-            <div className="routines-hero-actions">
-              <button className="btn" type="button" onClick={() => setEditing("new")} disabled={editing === "new"}>
+          <PageHead
+            page="apis"
+            lead={<>Save an HTTP API once and your agents can call it with the <code>http_request</code> tool, in chat and in workflow steps. Reads run at once; anything that changes data asks you first.</>}
+          >
+            <button className="btn" type="button" onClick={() => setEditing("new")} disabled={editing === "new"}>
                 Add API
               </button>
-            </div>
-          </div>
+          </PageHead>
           {error ? <p className="err">{error}</p> : null}
           {editing === "new" ? (
             <ApiForm

@@ -22,6 +22,7 @@ import {
 import { Select } from "../components/Select";
 import { BackButton, Directory, type Entry } from "./Directory";
 import s from "./connectors.module.css";
+import { PageHead } from "../components/PageHead";
 
 type Connector = {
   id: string;
@@ -410,7 +411,7 @@ export default function ConnectorsPage() {
             <BackButton onClick={back} label="Back to connectors" />
           </div>
         ) : (
-          <h1 className={s.title}>Connectors</h1>
+          <PageHead page="connectors" lead="Apps and systems your agents can use. Connect one here, and choose which agents may use it." />
         )}
         {error ? <p className="err">{error}</p> : null}
         {notice ? <p className="ok">{notice}</p> : null}

@@ -1,87 +1,68 @@
+/* Ideas, Goals and Health share this. The page itself, its header and its tabs come from globals.css. */
 .page {
-  max-width: 1120px;
-  margin: auto;
-  width: 100%;
-  padding: clamp(20px, 4vw, 56px);
-  color: var(--text);
-  overflow-y: auto;
-  height: 100%;
   overflow-wrap: anywhere;
 }
 .page section {
   margin: 32px 0;
 }
-.page h1,
 .page h2,
 .page h3,
 .dialog h2,
 .dialog h3 {
   line-height: 1.2;
-  letter-spacing: -0.03em;
   margin: 0 0 14px;
 }
-.page h1 {
-  font-size: clamp(36px, 4vw, 54px);
-  margin: 8px 0;
-}
-.page h2,
 .dialog h2 {
-  font-size: 22px;
+  font-size: var(--text-xl);
 }
-.page p,
+.dialog h3 {
+  font-size: var(--text-base);
+  margin-bottom: 8px;
+}
+.dialog section {
+  margin: 20px 0;
+}
+:where(.page) p,
 .dialog p,
 .preview span {
   color: var(--muted);
   line-height: 1.55;
   margin: 0 0 14px;
 }
-.page a,
-.page button,
-.dialog button {
+/* Low weight on purpose: the shared .btn and .pill styles win wherever they are used. */
+:where(.page, .dialog) button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: var(--control-md);
+  padding: 0 var(--space-4);
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
   color: var(--text);
-  font: inherit;
-  text-decoration: none;
-  border: 1px solid var(--line-strong);
-  border-radius: 12px;
-  background: var(--panel);
-  padding: 9px 14px;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
   cursor: pointer;
-  transition: background 0.16s;
+  transition: background var(--motion-fast);
 }
-.page button:disabled {
+:where(.page, .dialog) button:disabled {
   opacity: 0.5;
   cursor: default;
 }
-.page button:hover,
-.page a:hover,
-.page button[aria-pressed="true"],
-.dialog button:hover {
-  background: var(--accent-soft);
-  color: var(--accent);
+:where(.page, .dialog) button:hover:not(:disabled) {
+  background: var(--lift);
 }
-.page button.primary,
-.dialog button.primary {
-  background: var(--accent);
-  color: white;
-  padding: 12px 20px;
-  font-weight: 600;
-}
-.hero,
 .row,
 .actions,
-.filters,
 .step {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
 }
-.hero,
 .row {
   justify-content: space-between;
-}
-.hero {
-  margin-bottom: 24px;
 }
 .row {
   font-size: 13px;
@@ -174,11 +155,16 @@
 }
 .actions button,
 .idea .row button {
+  min-height: 36px;
   background: transparent;
   border: 0;
   padding: 6px;
 }
 .idea button.preview {
+  display: block;
+  min-height: 0;
+  color: inherit;
+  font-weight: 400;
   text-align: left;
   background: none;
   border: none;
@@ -198,13 +184,8 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.filters {
-  margin: 16px 0 22px;
-  gap: 6px;
-}
-.filters button {
-  font-size: 13px;
-  border-radius: 30px;
+.page input[type="search"] {
+  margin-bottom: 14px;
 }
 .page input[type="search"],
 .dialog input,
@@ -265,16 +246,7 @@
   color: var(--danger);
 }
 @media (max-width: 700px) {
-  .page {
-    padding: 18px;
-  }
   .actions {
     gap: 3px;
-  }
-}
-/* The page scrolls inside the window; without a height of its own a long list made the whole app taller than it. */
-@media (min-width: 861px) {
-  .page {
-    height: 100dvh;
   }
 }

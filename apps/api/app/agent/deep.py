@@ -4283,6 +4283,9 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
     from app.goals import tools as goal_tools  # long-term goals (docs/GOALS.md)
 
     tools.extend(goal_tools.tools(ctx))
+    from app.health import tools as health_tools  # what the user's phone sends (docs/HEALTH.md)
+
+    tools.extend(health_tools.tools(ctx))
     tools.extend(
         [
         StructuredTool.from_function(

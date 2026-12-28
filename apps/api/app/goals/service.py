@@ -68,6 +68,8 @@ def coach_view(goal: Goal) -> dict:
         "rhythm": coach.get("rhythm") or "",
         "next_check_in": at.isoformat() if at and goal.status == "active" else None,
         "check_ins": "off" if coach.get("off") else "resting" if coach.get("resting") else "on",
+        "icon": coach.get("icon") or "",
+        "uses_health": bool(coach.get("uses_health")),
         "session_id": coach.get("session_id"),
         "agent_id": coach.get("agent_id"),
     }

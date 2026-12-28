@@ -1,4 +1,5 @@
 "use client";
+import { SelectBox } from "./SelectBox";
 
 // What a model can do (apps/api/app/model_keys/capabilities.py) and OpenAI's processing tiers, shared by the Models
 // page and an agent's Model section. Unknown abilities aren't shown; a model known not to call tools can't run agents.
@@ -51,13 +52,13 @@ export const REASONING_HINT: Record<string, string> = {
 export function ReasoningSelect({ levels, value, onChange, disabled }: { levels: Tier[]; value: string; onChange: (v: string) => void; disabled?: boolean }) {
   return (
     <>
-      <select value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} aria-label="Reasoning">
+      <SelectBox value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} aria-label="Reasoning">
         {levels.map((t) => (
           <option key={t.key} value={t.key}>
             {t.name}
           </option>
         ))}
-      </select>
+      </SelectBox>
       <em className="models-caps">{REASONING_HINT[value] || ""}</em>
     </>
   );
@@ -66,13 +67,13 @@ export function ReasoningSelect({ levels, value, onChange, disabled }: { levels:
 export function TierSelect({ tiers, value, onChange, disabled }: { tiers: Tier[]; value: string; onChange: (v: string) => void; disabled?: boolean }) {
   return (
     <>
-      <select value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} aria-label="Processing tier">
+      <SelectBox value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} aria-label="Processing tier">
         {tiers.map((t) => (
           <option key={t.key} value={t.key}>
             {t.name}
           </option>
         ))}
-      </select>
+      </SelectBox>
       <em className="models-caps">{TIER_HINT[value] || ""}</em>
     </>
   );

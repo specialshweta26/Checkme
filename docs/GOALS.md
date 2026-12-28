@@ -15,7 +15,9 @@ agents sees the same list; another user never does.
   `PATCH /api/goals/{id} {text?, status?}`. There is no delete: finished goals are `done`, dropped ones `retired`.
 - **The Goals page:** says what each goal stands at, in one line. "Plan it with me" and the areas under "Create a goal" start
   a chat with the words already sent; nothing has to be filled in. A goal's sheet shows its story, plan, what is running for it
-  (check-ins, routines, reminders, events), its activity, and Talk about it, Done, Pause, Rename, Delete.
+  (check-ins, routines, reminders, events), its activity, and Talk about it, Done, Pause, Rename, Delete. Each goal is a card with
+  its icon (`coach.icon`, one emoji the agent picks), a ring that fills as steps are done, and the last seven days it moved.
+- **Health:** when the user agrees, a goal's check-ins read their phone's data (`uses_health`, [HEALTH.md](HEALTH.md)).
 - **Daily Digest:** a Goals panel under the digest: add, edit in place, mark done, retire, and Accept or Dismiss a
   suggested goal.
 - **Agent tools:** `goals_list`, `goals_add`, `goals_update`, `goals_log` (`app/goals/tools.py`). No delete tool. The agent asks at
