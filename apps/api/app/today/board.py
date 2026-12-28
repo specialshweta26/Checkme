@@ -191,6 +191,8 @@ def assemble(
             {
                 "id": f"job:{job.get('id')}",
                 "kind": "job",
+                "work": clip(job.get("title") or "", 160),  # what the job is for, in the user's words
+                "need": "Has a plan for you to check" if job.get("status") == "planned" else ask or "Needs your OK",
                 **who,
                 "title": who["agent_name"],
                 "detail": detail,

@@ -49,13 +49,15 @@ async def test_digest_lists_todos_finished_runs_and_what_runs_next(factory):  # 
 
     user, promise, bill = await _seed(factory)
     needs = [
-        {"id": "job:1", "kind": "job", "detail": "Needs your approval", "agent_name": "Tutor", "href": "/approvals"},
+        {"id": "job:1", "kind": "job", "work": "Plan the trip", "need": "Needs your OK", "detail": "Needs your approval", "agent_name": "Tutor", "href": "/approvals"},
         {"id": "reply:1", "kind": "reply", "asks": False, "detail": "All done", "agent_name": "Tutor", "href": "/chat"},
         {"id": "reply:2", "kind": "reply", "asks": True, "detail": "Which class?", "agent_name": "Tutor", "href": "/chat"},
     ]
     async with factory() as db:
         d = await service.build(db, user, _board(NOON, needs), NOON)
     assert [t["id"] for t in d["todo"]] == ["job:1", "reply:2", f"bill:{bill}", f"commitment:{promise}"]
+    assert (d["todo"][0]["title"], d["todo"][0]["detail"]) == ("Plan the trip", "Tutor · Needs your OK")
+    assert service.events_view([{"title": "Call", "attendees": ["Mira Shah <mira@example.com>", "ravi@example.com"]}])[0]["people"] == ["Mira Shah", "ravi@example.com"]
     assert [t["overdue"] for t in d["todo"]] == [False, False, True, False]
     assert sorted((r["title"], r["ok"], r["detail"]) for r in d["done"]) == [("Lesson summary", False, "No file"), ("Lesson summary", True, "Three lessons")]
     assert [r["title"] for r in d["routines"]] == ["Lesson summary"]
