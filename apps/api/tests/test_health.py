@@ -79,3 +79,48 @@ async def test_link_send_read_and_erase(factory):
         assert (await service.overview(db, other))["measures"] == {}
         await service.disconnect(db, user.id, erase=True)
         assert await service.owner(db, key) is None and (await service.overview(db, user))["measures"] == {}
+
+
+async def test_figures_from_the_phone_are_not_remembered(factory, monkeypatch):
+    """The reply that reads them, and later replies in that chat, never reach memory. What the user says still does."""
+    from app.agent import memory_extract as extract
+    from app.memory_engine import episodes, memoryx
+    from app.models import ChatMessage, ChatSession, Goal, MemoryExtractJob, User, WorkspaceAgent
+
+    learned, whole = [], []
+
+    async def fake_extract(user_text, assistant_text, known, saved):
+        learned.append((user_text, assistant_text))
+        return {"discard": True}
+
+    async def whole_turn(*args, **kwargs):
+        whole.append(args)
+        return 0
+
+    monkeypatch.setattr(extract, "_extract_json", fake_extract)
+    monkeypatch.setattr(episodes, "record_turn", whole_turn)
+    monkeypatch.setattr(memoryx, "queue_chat", whole_turn)
+    async with factory() as db:
+        user = User(email="h3@x.test", primary_provider="dev")
+        db.add(user)
+        await db.flush()
+        agent = WorkspaceAgent(user_id=user.id, name="Coach")
+        chats = [ChatSession(user_id=user.id, title=t) for t in ("health", "other", "goal")]
+        db.add_all([agent, *chats])
+        await db.flush()
+        health, other, goal = (c.id for c in chats)
+        db.add(Goal(user_id=user.id, short_id="g1", text="Walk more", coach={"session_id": str(goal), "uses_health": True}))
+
+        async def turn(chat, rid, said, answer, used=()):
+            db.add_all([ChatMessage(session_id=chat, user_id=user.id, request_id=rid, role="user", content=said),
+                        ChatMessage(session_id=chat, user_id=user.id, request_id=rid, role="assistant", content=answer, meta={"used_tools": list(used)})])
+            await db.flush()
+            job = MemoryExtractJob(user_id=user.id, agent_id=agent.id, session_id=chat, request_id=rid, status="queued", payload={})
+            assert await extract.process_job(db, job) == "done"
+
+        await turn(health, "r1", "How is my weight? I want to reach 75 kg", "80.3 kg today", ["health_read"])
+        await turn(health, "r2", "Put that in a table please", "| Today | 80.3 kg |")
+        await turn(goal, "r3", "How did I do?", "9,600 steps on Sunday")
+        assert [a for _u, a in learned] == ["", "", ""] and learned[0][0].endswith("75 kg") and not whole
+        await turn(other, "r4", "I live in Pune now", "Noted")
+        assert learned[-1] == ("I live in Pune now", "Noted") and len(whole) == 2
