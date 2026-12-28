@@ -1,7 +1,7 @@
 "use client";
 
 import { DeployPlatforms } from "../components/DeployPlatforms";
-import { FormEvent, memo, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { AppShell } from "../components/AppShell";
 import { ChannelsPanel } from "../components/ChannelsPanel";
 import { AgentAvatar } from "../components/AgentAvatar";
@@ -19,6 +19,8 @@ import {
   type WorkspaceAgent,
 } from "../lib";
 import { Select } from "../components/Select";
+import { BackButton, Directory, type Entry } from "./Directory";
+import s from "./connectors.module.css";
 
 type Connector = {
   id: string;
@@ -56,15 +58,18 @@ type MarketApp = {
   tools_count?: number;
   auth_kind?: string;
   auth_schemes?: string[];
+  categories?: string[];
 };
 
 type RailItem =
-  | { key: string; kind: "connector"; title: string; logo?: string; connected: boolean; connector: Connector }
-  | { key: string; kind: "app"; title: string; logo?: string; connected: boolean; app: MarketApp }
-  | { key: string; kind: "github"; title: string; connected: boolean }
-  | { key: string; kind: "deploy"; title: string; connected: boolean }
-  | { key: string; kind: "mcp"; title: string; connected: boolean }
-  | { key: string; kind: "whatsapp"; title: string; connected: boolean };
+  | { key: string; kind: "connector"; title: string; connector: Connector }
+  | { key: string; kind: "app"; title: string; app: MarketApp }
+  | { key: string; kind: "github" | "deploy" | "mcp" | "whatsapp"; title: string };
+
+const HEALTH_NOTE: Record<string, string> = {
+  auth_expired: "Sign-in expired. Reconnect to keep using it.",
+  pending: "Finish signing in to use it.",
+};
 
 export default function ConnectorsPage() {
   const [me, setMe] = useState<Me | null>(null);
@@ -81,7 +86,7 @@ export default function ConnectorsPage() {
   const [editing, setEditing] = useState<string>("");
   const [apps, setApps] = useState<MarketApp[]>([]);
   const [marketReady, setMarketReady] = useState<boolean | null>(null);
-  const [marketQuery, setMarketQuery] = useState("");
+  const [marketLoading, setMarketLoading] = useState(true);
   const [connecting, setConnecting] = useState("");
   const [notice, setNotice] = useState("");
   const [agents, setAgents] = useState<WorkspaceAgent[]>([]);
@@ -89,7 +94,7 @@ export default function ConnectorsPage() {
   const [toolkitAssignments, setToolkitAssignments] = useState<Record<string, string[]>>({});
   const [assigning, setAssigning] = useState("");
   const [github, setGithub] = useState<GithubStatus | null>(null);
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(""); // the open connector; "" shows the directory
   const [channels, setChannels] = useState<ChannelsOverview | null>(null);
 
   const loadWhatsapp = useCallback(() => {
@@ -166,15 +171,20 @@ export default function ConnectorsPage() {
     }
     refresh();
     loadGithub();
-    loadMarket("");
+    loadMarket();
+    if (q.get("deploy")) setSelected("deploy");
   }, []);
 
-  async function loadMarket(q: string) {
-    const res = await fetch(`/api/connectors/marketplace?query=${encodeURIComponent(q)}`, { credentials: "include" });
-    if (!res.ok) return;
-    const data = await res.json();
-    setMarketReady(Boolean(data.configured));
-    setApps(data.apps || []);
+  async function loadMarket() {
+    try {
+      const res = await fetch("/api/connectors/marketplace?query=", { credentials: "include" });
+      if (!res.ok) return;
+      const data = await res.json();
+      setMarketReady(Boolean(data.configured));
+      setApps(data.apps || []);
+    } finally {
+      setMarketLoading(false);
+    }
   }
 
   async function connectApp(slug: string, credentials?: Record<string, string>, agentIds?: string[]) {
@@ -189,7 +199,7 @@ export default function ConnectorsPage() {
       }
       if (data.connected) {
         setNotice(`${data.name || slug} connected. Agents can use it from chat.`);
-        await loadMarket(marketQuery);
+        await loadMarket();
         await refresh();
         return data;
       }
@@ -213,7 +223,7 @@ export default function ConnectorsPage() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Could not disconnect");
-      await loadMarket(marketQuery);
+      await loadMarket();
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -295,108 +305,127 @@ export default function ConnectorsPage() {
       setError(typeof data.detail === "string" ? data.detail : "Could not remove connector");
       return;
     }
+    back();
     refresh();
   }
+
+  // Opening a connector is a step in the browser's history, so Back (and a phone's back gesture) returns to the list.
+  function open(key: string) {
+    setNotice("");
+    setError("");
+    setSelected(key);
+    window.history.pushState({ connector: key }, "");
+    document.querySelector(".page.conn-page")?.scrollTo?.({ top: 0 });
+    window.scrollTo({ top: 0 });
+  }
+
+  function back() {
+    if (window.history.state?.connector) window.history.back();
+    else setSelected("");
+  }
+
+  useEffect(() => {
+    const pop = (e: PopStateEvent) => setSelected(e.state?.connector || "");
+    window.addEventListener("popstate", pop);
+    return () => window.removeEventListener("popstate", pop);
+  }, []);
 
   function draftFor(c: Connector) {
     return drafts[c.id] || { alias: c.alias || "", description: c.description || "" };
   }
 
-  const rail = useMemo<RailItem[]>(() => {
-    const items: RailItem[] = rows.map((c) => ({
-      key: `conn:${c.id}`,
-      kind: "connector",
-      title: c.alias || c.name,
-      connected: c.enabled && c.health === "ok",
-      connector: c,
-    }));
-    items.push({ key: "github", kind: "github", title: "GitHub", connected: Boolean(github?.connected) });
-    items.push({
-      key: "channels",
-      kind: "whatsapp",
-      title: "Messaging channels",
-      connected: Boolean(channels?.channels?.some((c) => c.links.length)),
-    });
-    items.push({ key: "deploy", kind: "deploy", title: "Deploy", connected: false });
-    items.push({ key: "mcp", kind: "mcp", title: "Add MCP", connected: false });
-    const taken = new Set(
-      rows.flatMap((c) => [c.slug, c.provider].map((value) => String(value || "").toLowerCase()).filter(Boolean)),
-    );
+  const { items, own, catalog } = useMemo(() => {
+    const items = new Map<string, RailItem>();
+    const own: Entry[] = [];
+    const catalog: Entry[] = [];
+    for (const c of rows) {
+      if (c.slug === "github") continue; // shown once, as GitHub below, with its real account status
+      const key = `conn:${c.id}`;
+      const title = c.alias || c.name;
+      items.set(key, { key, kind: "connector", title, connector: c });
+      const attention = !c.enabled ? "Turned off" : c.health === "ok" ? "" : HEALTH_NOTE[c.health] || c.health_detail || "Not responding right now.";
+      own.push({ key, title, logo: connectorLogo(c), connected: c.enabled && c.health === "ok", attention, note: c.description || (c.tool_count ? `${c.tool_count} tools` : "") });
+    }
+    const add = (key: string, kind: "github" | "deploy" | "mcp" | "whatsapp", title: string, note: string, connected: boolean, action: string) => {
+      items.set(key, { key, kind, title });
+      own.push({ key, title, note, connected, action, logo: <OwnMark kind={kind} /> });
+    };
+    add("mcp", "mcp", "Add an MCP server", "Your company's own system or any MCP address", false, "Add");
+    add("github", "github", "GitHub", "Repositories, pull requests and code", Boolean(github?.connected), "Connect");
+    add("channels", "whatsapp", "Messaging channels", "WhatsApp, Slack and other places your agents can write to you", Boolean(channels?.channels?.some((c) => c.links.length)), "Set up");
+    add("deploy", "deploy", "Deploy platforms", "Keys your Coder uses to deploy", false, "Set up");
+    const taken = new Set(rows.flatMap((c) => [c.slug, c.provider].map((value) => String(value || "").toLowerCase()).filter(Boolean)));
     taken.add("composio");
     taken.add("github");
     for (const app of apps) {
       const slug = String(app.slug || "").toLowerCase();
       if (!slug || taken.has(slug)) continue;
-      items.push({
-        key: `app:${app.slug}`,
-        kind: "app",
+      const key = `app:${app.slug}`;
+      items.set(key, { key, kind: "app", title: app.name, app });
+      catalog.push({
+        key,
         title: app.name,
-        logo: app.logo,
+        note: app.description,
+        logo: app.logo ? <img src={app.logo} alt="" loading="lazy" decoding="async" /> : undefined,
         connected: Boolean(app.connected),
-        app,
+        category: app.categories?.[0],
       });
     }
-    return items;
+    return { items, own, catalog };
   }, [rows, apps, github, channels]);
 
-  const filteredRail = useMemo(() => {
-    const q = marketQuery.trim().toLowerCase();
-    if (!q) return rail;
-    return rail.filter((item) => item.title.toLowerCase().includes(q) || item.key.toLowerCase().includes(q));
-  }, [rail, marketQuery]);
+  const githubRow = rows.find((c) => c.slug === "github");
 
-  useEffect(() => {
-    if (filteredRail.some((item) => item.key === selected)) return;
-    const live = filteredRail.find((item) => item.connected && item.kind !== "github");
-    const next = live || filteredRail.find((item) => item.kind === "app") || filteredRail[0];
-    if (next) setSelected(next.key);
-  }, [filteredRail, selected]);
+  function assignConnector(id: string, nextIds: string[], previous: string[]) {
+    setAssignments((cur) => ({ ...cur, [id]: nextIds }));
+    setAssigning(id);
+    setError("");
+    void assignConnectorAgents(id, nextIds)
+      .then((next) => setAssignments((cur) => ({ ...cur, [id]: next.agent_ids || nextIds })))
+      .catch((err: any) => {
+        setAssignments((cur) => ({ ...cur, [id]: previous }));
+        setError(err.message || "Could not update agents");
+      })
+      .finally(() => setAssigning(""));
+  }
 
-  useEffect(() => {
-    document.querySelector(".conn-icon.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [selected]);
+  const current = selected ? items.get(selected) : undefined;
 
-  const current = filteredRail.find((item) => item.key === selected) || filteredRail[0];
+  function connectFromList(key: string) {
+    const item = items.get(key);
+    // One tap for a normal sign-in; anything that needs a key or a choice opens its page.
+    if (item?.kind === "app" && appAuth(item.app) !== "api_key") void connectApp(item.app.slug);
+    else if (item?.kind === "github" && github?.configured) void connectGithub();
+    else open(key);
+  }
 
   return (
     <AppShell me={me} current="connectors">
       <div className="page conn-page">
-        <div className="conn-hero page-hero">
-          <div>
-            <h1>Connectors</h1>
-            <p className="muted">Choose an app, then pick which agents can use it.</p>
+        <div className={s.page}>
+        {selected ? (
+          <div className={s.top}>
+            <BackButton onClick={back} label="Back to connectors" />
           </div>
-          <form
-            className="conn-search"
-            onSubmit={(e) => {
-              e.preventDefault();
-              loadMarket(marketQuery);
-            }}
-          >
-            <input
-              type="search"
-              placeholder="Search apps"
-              value={marketQuery}
-              onChange={(e) => setMarketQuery(e.target.value)}
-            />
-          </form>
-        </div>
+        ) : (
+          <h1 className={s.title}>Connectors</h1>
+        )}
         {error ? <p className="err">{error}</p> : null}
         {notice ? <p className="ok">{notice}</p> : null}
-        {marketReady === false ? (
+        {!selected && marketReady === false ? (
           <p className="muted">Add a Composio platform API key on the server to list every marketplace app here.</p>
         ) : null}
-        <div className="conn-board">
-          <section className="conn-catalog">
-            <div className="conn-catalog-head">
-              <strong>Apps</strong>
-              <span className="muted">{filteredRail.length}</span>
-            </div>
-            <CatalogRail items={filteredRail} selected={selected} onSelect={setSelected} />
-          </section>
-          <section className="conn-inspector">
+        {!selected ? (
+          <Directory own={own} apps={catalog} loading={marketLoading} busy={connecting ? (connecting === "github" ? "github" : `app:${connecting}`) : ""} onOpen={open} onConnect={connectFromList} />
+        ) : (
+          <section className={s.detail}>
             {current?.kind === "github" ? (
-              <GithubDetail github={github} connecting={connecting === "github"} onConnect={connectGithub} />
+              <>
+                <GithubDetail github={github} connecting={connecting === "github"} onConnect={connectGithub} />
+                {githubRow ? (
+                  <AgentAssign agents={agents} restricted={assignments[githubRow.id] || []} assigning={assigning === githubRow.id} onToggle={(nextIds, previous) => assignConnector(githubRow.id, nextIds, previous)} />
+                ) : null}
+              </>
             ) : current?.kind === "whatsapp" ? (
               <ChannelsPanel onChange={loadWhatsapp} />
             ) : current?.kind === "deploy" ? (
@@ -469,69 +498,28 @@ export default function ConnectorsPage() {
                 onSave={() => saveDescribe(current.connector)}
                 onPatch={(body) => patch(current.connector.id, body)}
                 onRemove={() => remove(current.connector.id)}
-                onAssign={(nextIds, previous) => {
-                  const id = current.connector.id;
-                  setAssignments((cur) => ({ ...cur, [id]: nextIds }));
-                  setAssigning(id);
-                  setError("");
-                  void assignConnectorAgents(id, nextIds)
-                    .then((next) => setAssignments((cur) => ({ ...cur, [id]: next.agent_ids || nextIds })))
-                    .catch((err: any) => {
-                      setAssignments((cur) => ({ ...cur, [id]: previous }));
-                      setError(err.message || "Could not update agents");
-                    })
-                    .finally(() => setAssigning(""));
-                }}
+                onAssign={(nextIds, previous) => assignConnector(current.connector.id, nextIds, previous)}
               />
             ) : (
-              <p className="muted">Select an app to see details.</p>
+              <p className="muted">{marketLoading ? "Loading…" : "That connector isn't here any more."}</p>
             )}
           </section>
+        )}
         </div>
       </div>
     </AppShell>
   );
 }
 
-const CatalogRail = memo(function CatalogRail({
-  items,
-  selected,
-  onSelect,
-}: {
-  items: RailItem[];
-  selected: string;
-  onSelect: (key: string) => void;
-}) {
-  return (
-    <div className="conn-icons" role="list">
-      {items.map((item) => (
-        <button
-          key={item.key}
-          type="button"
-          role="listitem"
-          aria-pressed={item.key === selected}
-          className={`conn-icon${item.key === selected ? " on" : ""}${item.connected ? " live" : ""}`}
-          title={item.title}
-          aria-label={item.title}
-          onClick={() => onSelect(item.key)}
-        >
-          <RailMark item={item} />
-          <span className="conn-icon-name">{item.title}</span>
-        </button>
-      ))}
-    </div>
-  );
-});
+function appAuth(app: MarketApp) {
+  return app.auth_kind || ((app.auth_schemes || []).includes("API_KEY") ? "api_key" : "oauth");
+}
 
-const RailMark = memo(function RailMark({ item }: { item: RailItem }) {
-  if (item.kind === "app" && item.logo) {
-    return <img src={item.logo} alt="" loading="lazy" decoding="async" width={36} height={36} />;
-  }
-  if (item.kind === "connector" && item.connector.slug === "gmail") return <GoogleMark />;
-  if (item.kind === "connector" && (item.connector.slug === "outlook" || item.connector.provider === "microsoft")) return <MicrosoftMark />;
-  const letter = (item.title || "?").slice(0, 1).toUpperCase();
-  return <span className="conn-icon-mark">{letter}</span>;
-});
+function connectorLogo(c: Connector): ReactNode {
+  if (c.slug === "gmail" || c.provider === "gmail") return <GoogleMark />;
+  if (c.slug === "outlook" || c.provider === "microsoft") return <MicrosoftMark />;
+  return undefined;
+}
 
 function AgentAssign({
   agents,
@@ -613,8 +601,9 @@ function ConnectorDetail({
   return (
     <div className="conn-tile conn-detail-card">
       <header>
+        <span className="conn-icon-mark lg">{connectorLogo(c) || (c.alias || c.name).slice(0, 1).toUpperCase()}</span>
         <strong>{c.alias || c.name}</strong>
-        <span className={`badge ${c.health === "ok" ? "ok" : "down"}`}>{c.health}</span>
+        <span className={`badge ${c.health === "ok" ? "ok" : "down"}`}>{c.health === "ok" ? "Connected" : HEALTH_NOTE[c.health] || c.health}</span>
       </header>
       <p>{c.description || "No description yet. Add one so chat knows when to use this."}</p>
       <div className="conn-count">
@@ -688,8 +677,7 @@ function AppDetail({
   onAssign: (slug: string, nextIds: string[], previous: string[]) => void;
 }) {
   const restricted = assignments[app.slug] || [];
-  const kind = app.auth_kind || ((app.auth_schemes || []).includes("API_KEY") ? "api_key" : "oauth");
-  const needsKey = kind === "api_key" && !app.connected;
+  const needsKey = appAuth(app) === "api_key" && !app.connected;
   const [apiKey, setApiKey] = useState("");
   return (
     <div className="conn-tile conn-detail-card">
@@ -699,9 +687,9 @@ function AppDetail({
           <strong>{app.name}</strong>
           <div className="conn-count">@{app.slug}{app.tools_count != null ? ` · ${app.tools_count} tools` : ""}</div>
         </div>
-        <span className={`badge ${app.connected ? "ok" : "down"}`}>{app.connected ? "connected" : "available"}</span>
+        <span className={`badge ${app.connected ? "ok" : "down"}`}>{app.connected ? "Connected" : "Not connected"}</span>
       </header>
-      <p className="conn-detail-copy">{app.description || "Composio marketplace app. Choose agents, then connect so they can use it from chat."}</p>
+      <p className="conn-detail-copy">{app.description || "Connect it, then your agents can use it from chat."}</p>
       {needsKey ? (
         <label className="conn-key-field">
           API key
@@ -782,6 +770,21 @@ function GithubDetail({
         </div>
       ) : null}
     </div>
+  );
+}
+
+const OWN_ICONS = {
+  mcp: "M12 5v14M5 12h14",
+  github: "M9 19c-4 1.2-4-2.2-6-2.6M15 21v-3.4c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12 12 0 0 0-6.2 0C6.500 2.900 5.400 3.200 5.400 3.200a4.200 4.200 0 0 0-.1 3.200A4.600 4.600 0 0 0 4 9.600c0 4.600 2.700 5.700 5.500 6-.6.6-.6 1.200-.5 2V21",
+  whatsapp: "M6 16.500 4 20l4.200-1.400A8 8 0 1 0 6 16.500Z",
+  deploy: "M12 15V4m0 0L8 8m4-4 4 4M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4",
+};
+
+function OwnMark({ kind }: { kind: keyof typeof OWN_ICONS }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d={OWN_ICONS[kind]} />
+    </svg>
   );
 }
 

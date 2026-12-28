@@ -12,4 +12,6 @@ RUN pip install --no-cache-dir -e /packages/connector_core -e /packages/gmail_mc
 ENV PYTHONUNBUFFERED=1
 ENV PPTX_NODE_MODULES=/app/pptx/node_modules
 EXPOSE 8000
+ARG GIT_COMMIT=""
+ENV GIT_COMMIT=$GIT_COMMIT
 CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

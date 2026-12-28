@@ -346,5 +346,5 @@ app.include_router(nudges_router, prefix="/api")
 async def health():
     import os
 
-    # The commit this process runs (Render sets RENDER_GIT_COMMIT): shows when a deploy is live.
-    return {"ok": True, "commit": (os.environ.get("RENDER_GIT_COMMIT") or "")[:12]}
+    # The commit this process runs (built into the image, or set by Render): shows when a deploy is live.
+    return {"ok": True, "commit": (os.environ.get("GIT_COMMIT") or os.environ.get("RENDER_GIT_COMMIT") or "")[:12]}
