@@ -5034,6 +5034,7 @@ button.routine-tile:hover { border-color: var(--line-strong); }
 .voice-error { font-size: 0.75rem; color: var(--err, #e5484d); align-self: center; max-width: 180px; }
 .voice-dots { font-weight: 700; letter-spacing: 1px; }
 /* Admin console (app/admin/page.tsx) */
+.task-card.stack { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
 .admin-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
 .admin-stats .task-card { display: flex; flex-direction: column; gap: 4px; }
 .admin-stats strong { font-size: 1.375rem; }

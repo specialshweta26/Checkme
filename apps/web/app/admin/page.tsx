@@ -236,7 +236,7 @@ export default function AdminPage() {
           <div className="page-hero">
             <div>
               <h1>Admin console</h1>
-              <p className="muted">People, today&apos;s use, invites, reply times and the audit log.</p>
+              <p className="muted">People, today&apos;s use, invites, reply times and the audit log. Open a person to see their agents and what each one ran.</p>
             </div>
           </div>
 
@@ -294,7 +294,7 @@ export default function AdminPage() {
               {people.map((p) => (
                 <div className="admin-row" role="row" key={p.id}>
                   <div className="stack">
-                    <span>{p.name || p.email} {p.admin ? <span className="faint">· admin</span> : null}</span>
+                    <span><a href={`/admin/person?id=${p.id}`}>{p.name || p.email}</a> {p.admin ? <span className="faint">· admin</span> : null}</span>
                     <span className="faint">{p.email} · {p.provider} · joined {when(p.created_at)} · last sign-in {when(p.last_sign_in)}</span>
                   </div>
                   <span className={p.over_cap ? "err" : "muted"}>

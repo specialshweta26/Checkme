@@ -93,6 +93,40 @@ async def users(q: str = "", _: User = Depends(admin_user), db: AsyncSession = D
     ]  # fmt: skip
 
 
+async def _person(db: AsyncSession, user_id: uuid.UUID) -> User:
+    target = await db.get(User, user_id)
+    if target is None:
+        raise HTTPException(404, "No such user.")
+    return target
+
+
+@router.get("/users/{user_id}")
+async def one_person(user_id: uuid.UUID, request: Request, days: int = 30, admin: User = Depends(admin_user), db: AsyncSession = Depends(get_db)):
+    """One person's agents, connectors and use (app/admin/observe.py). Never what was written."""
+    from app.admin import observe
+
+    target = await _person(db, user_id)
+    await observe.note_view(db, admin, target, request)
+    return await observe.person(db, target, max(1, min(days, 90)))
+
+
+@router.get("/users/{user_id}/activity")
+async def one_persons_activity(user_id: uuid.UUID, agent: str = "", before: datetime | None = None, problems: bool = False,
+                               _: User = Depends(admin_user), db: AsyncSession = Depends(get_db)):  # fmt: skip
+    from app.admin import observe
+
+    if before is not None and before.tzinfo is None:
+        before = before.replace(tzinfo=timezone.utc)
+    return await observe.activity(db, await _person(db, user_id), agent, before, problems)
+
+
+@router.get("/users/{user_id}/jobs/{job_id}")
+async def one_persons_job(user_id: uuid.UUID, job_id: uuid.UUID, _: User = Depends(admin_user), db: AsyncSession = Depends(get_db)):
+    from app.admin import observe
+
+    return {"steps": await observe.job_steps(db, await _person(db, user_id), job_id)}
+
+
 class SuspendIn(BaseModel):
     suspended: bool
 

@@ -16,6 +16,23 @@ Only people whose email is in `ADMIN_EMAILS` (comma-separated, on `checkme-api`)
   Microsoft and SSO sign-in are refused. Their tasks and background work stop, because they count as over the daily
   cap. Restore clears it. You can't suspend yourself.
 
+## One person
+
+Open a name under People (`/admin/person?id=…`, `apps/api/app/admin/observe.py`) for 1, 7, 30 or 90 days of:
+
+- **Agents:** each one's model, replies, failures, jobs, tokens and cost.
+- **Tokens per day**, by model and feature, and how much of the input came from the cache.
+- **Connectors** with their health, active routines, workflows, and which services they added their own key for.
+- **What ran:** every reply and background job, latest first, with the same line the person sees under a reply (tokens,
+  read plan, estimated costs, database, model and connector time). Open one for its tools in order, each with its time
+  and whether it worked, the connector calls, and the time by stage. Filter by agent, or show failures only.
+
+It never returns message text, titles, tool inputs or results, reasoning or keys; error messages have secrets hidden and
+are cut to 300 characters. Opening the page writes `admin_viewed_account` to the audit log (once an hour per admin and
+person), which the person sees in their own activity download.
+
+API: `GET /api/admin/users/{id}?days=`, `/activity?agent=&problems=&before=`, `/jobs/{job_id}`.
+
 ## Reply times
 
 Every chat reply saves where its time went in its `meta.timing`:
