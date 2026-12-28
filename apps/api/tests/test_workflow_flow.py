@@ -222,7 +222,7 @@ ADD = "if not isinstance(input, list):\n    raise ValueError('needs a list')\nle
 async def test_a_draft_whose_code_cant_read_what_people_type_is_sent_back(monkeypatch):
     code = {"id": "c", "name": "Count", "type": "code", "config": {"code": ADD}, "after": ["trigger"]}
     bad = {"name": "W", "mode": "flow", "steps": [code], "sample_input": "Fern 9 days, Ivy 7 days"}
-    good = {**bad, "steps": [agent("r", "trigger", output_schema={"type": "array"}), {**code, "config": {"code": "len(prev)"}, "after": ["r"]}]}
+    good = {**bad, "steps": [agent("r", "trigger", output_schema={"type": "array"}, example=["Fern", "Ivy"]), {**code, "config": {"code": "len(prev)"}, "after": ["r"]}]}
     out, asked = await _draft(monkeypatch, [bad, good])
     assert len(asked) == 2 and '"Count" failed' in asked[1] and "needs a list" in asked[1]
     assert [s["id"] for s in out["body"]["steps"]] == ["r", "c"]
@@ -253,3 +253,55 @@ async def test_a_draft_that_misses_part_of_the_request_is_sent_back(monkeypatch)
     for odd in (RuntimeError("down"), {}, {"problems": "?"}, []):
         out, asked = await _draft(monkeypatch, [first], reviews=[odd])
         assert len(asked) == 1 and out["body"]["name"] == "W"
+
+
+READ = agent("r", "trigger", name="Read", output_schema={"type": "object"}, example={"plants": [{"name": "Fern", "days": 9}]})
+
+
+async def test_every_calculation_in_a_draft_is_tried_on_example_results(monkeypatch):
+    def wf(code, **more):
+        steps = [{**READ, **more}, {"id": "c", "name": "Overdue", "type": "code", "config": {"code": code}, "after": [flow_edge("r")]}, agent("w", "c")]
+        return {"name": "W", "mode": "flow", "steps": steps, "sample_input": "Fern 9 days"}
+
+    good = wf("[p['name'] for p in prev['plants'] if p['days'] > 7]")
+    for bad, said in ((wf("return prev"), "outside function"), (wf("[p['age'] for p in prev['plants']]"), "KeyError"),
+                      (wf("len(prev)", example=None), 'an "example"')):  # fmt: skip
+        out, asked = await _draft(monkeypatch, [bad, good])
+        assert len(asked) == 2 and said in asked[1], asked
+    _, asked = await _draft(monkeypatch, [good])
+    assert len(asked) == 1
+    # So is one that starts on a schedule, with nothing typed.
+    out, asked = await _draft(monkeypatch, [{**wf("prev['nope']"), "sample_input": ""}, good])
+    assert len(asked) == 2 and "KeyError" in asked[1]
+    # A plain chain is tried too, by step name; the example never reaches the saved step.
+    chain = {**good, "mode": "sequential", "steps": [{k: v for k, v in s.items() if k != "after"} for s in good["steps"]]}
+    chain["steps"][1]["config"] = {"code": "steps['Read']['plants'][0]['name']"}
+    out, asked = await _draft(monkeypatch, [chain])
+    assert len(asked) == 1 and "example" not in out["body"]["steps"][0]
+
+
+async def test_a_trial_doesnt_blame_a_path_it_had_to_guess(monkeypatch):
+    path = {"id": "c", "name": "Sum", "type": "code", "config": {"code": "prev['total'] + 1"}, "after": [flow_edge("s:bill")]}
+    out, asked = await _draft(monkeypatch, [{"name": "W", "mode": "flow", "steps": [READ, switch("s", "r"), path], "sample_input": "hello"}])
+    assert len(asked) == 1
+    field = {"id": "q", "name": "Any", "type": "if", "config": {"condition": {"type": "field", "path": "plants", "op": "exists"}}, "after": [flow_edge("r")]}
+    ok = {**path, "after": [flow_edge("q:yes")], "config": {"code": "len(prev['plants'])"}}
+    other = {**path, "id": "d", "name": "Other", "after": [flow_edge("q:no")]}  # not taken on this sample, so not tried
+    out, asked = await _draft(monkeypatch, [{"name": "W", "mode": "flow", "steps": [READ, field, ok, other], "sample_input": "hello"}])
+    assert len(asked) == 1, asked
+
+
+async def test_things_asked_for_at_the_same_time_must_really_run_together(monkeypatch):
+    def review(a, b):
+        return {"asked": [{"n": 1, "what": "skills", "step": a, "same_time_as": [2]}, {"n": 2, "what": "red flags", "step": b, "same_time_as": [1]}], "problems": []}
+
+    one = {"name": "W", "mode": "flow", "steps": [agent("a", "trigger"), agent("q", "a")]}
+    turn = {"name": "W", "mode": "flow", "steps": [agent("a", "trigger"), agent("b", "a"), agent("q", "b")]}
+    both = {"name": "W", "mode": "flow", "steps": [agent("a", "trigger"), agent("b", "trigger"), agent("q", "a", "b")]}
+    out, asked = await _draft(monkeypatch, [one, turn, both], reviews=[review("a", "a"), review("a", "b")])
+    assert len(asked) == 3 and all(x.count("at the same time") == 1 for x in asked[1:]) and len(out["body"]["steps"]) == 3
+    _, asked = await _draft(monkeypatch, [both], reviews=[review("a", "b")])
+    assert len(asked) == 1
+    for odd in ([{"n": 1, "step": "zz", "same_time_as": [9, 1]}, "x"], "x", [{"n": 1, "same_time_as": 5}]):
+        _, asked = await _draft(monkeypatch, [both], reviews=[{"asked": odd}])
+        assert len(asked) == 1
