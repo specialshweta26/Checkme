@@ -246,6 +246,10 @@ async def _weak(cleaned: dict, raw: dict, current: dict | None) -> str:
         return ""
     if mode != flow.MODE:
         steps = [{**s, "after": [{"from": steps[i - 1]["id"] if i else flow.TRIGGER}]} for i, s in enumerate(steps)]
+    if clash := flow.clashing_ends(steps):
+        a, b = (s["name"] for s in clash)
+        return (f'"{a}" and "{b}" belong to different paths, but both would run every time, because each also runs after a step that always '
+                "runs. Put that shared work on each path, or in one last step after both paths.")  # fmt: skip
     return await _trial(steps, [r if isinstance(r, dict) else {} for r in raw.get("steps") or []], sample)
 
 
