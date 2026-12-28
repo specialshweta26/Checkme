@@ -37,7 +37,7 @@ SYSTEM = """You design workflows for a visual builder. Reply with one JSON objec
  "summary": one or two plain sentences telling the user what you built,
  "needs": [short things the user must connect or fill in before it works; not things they already have; [] when there is nothing]}
 
-An agent step: {"name": 2-4 words, "instruction": what to do and what to hand on, "role"?, "agent"?: one of the user's agent names (leave out for the default), "tools"?: [names from the user's tools and APIs, only to limit the step], "knowledge"?: [names of knowledge bases it should search], "hand_over"?: [agent names it may pass part of the work to], "model"?: "fast" for simple steps, "condition"?: {"type": "contains"|"not_contains"|"judge", "value": text or yes/no question}, "for_each"?: {"from": "previous"|"input"}, "retry"?: {"attempts": 2}, "output_schema"?: a JSON Schema with "type", when a step after it reads its fields, "example"?: what it would hand on for your sample_input, as JSON that fits the output_schema; needed on every agent, api and sub_workflow step whose result code or a transform reads}
+An agent step: {"name": 2-4 words, "instruction": what to do and what to hand on, "role"?, "agent"?: one of the user's agent names (leave out for the default), "tools"?: [names from the user's tools and APIs, only to limit the step], "knowledge"?: [names of knowledge bases it should search], "hand_over"?: [agent names it may pass part of the work to], "model"?: "fast" for simple steps, "condition"?: {"type": "field", "path": "a.b", "op": "=="|"!="|">"|">="|"<"|"<="|"exists"|"empty"|"not_empty", "value"?} on a field of the result before it, or {"type": "judge", "value": yes/no question a model answers about it}, "for_each"?: {"from": "previous"|"input"}, "retry"?: {"attempts": 2}, "output_schema"?: a JSON Schema with "type", when a step after it reads its fields, "example"?: what it would hand on for your sample_input, as JSON that fits the output_schema; needed on every agent, api and sub_workflow step whose result code or a transform reads}
 In a "flow" the steps are connected freely. Give every step an "id" and "after": a list of what it runs after, each {"from": step id or "trigger", "port"?: branch}. Steps with the same "after" run at the same time; a step after several waits for all of them that run. Two steps only branch, and pass on what they got: {"id", "name", "type": "if", "config": {"condition": a condition as below}} with the ports "yes" and "no", and {"id", "name", "type": "switch", "config": {"instruction": how to choose, "cases": [{"id", "name", "when"}]}} with its case ids as ports. No loops. {"name", "type": "merge", "config": {"how": "concat"|"object"|"zip"}} joins without an agent; an agent step after several steps gets all their outputs. "on_error": "continue" on a step lets the run go on when that step fails.
 A step without an agent, in flow, single, sequential and parallel only: {"name", "type": "transform", "config": {"from": "previous", "pick"?: path, "template"?: "{{field}} ..."}} | {"name", "type": "dedup", "config": {"from": "previous", "key"?: field}} (lets through only items not handled before) | {"name", "type": "sub_workflow", "config": {"workflow": name of another workflow the user has, "from": "previous"}} | {"name", "type": "code", "config": {"code": python without imports; input, prev and steps hold data; last line is the result}}
 
@@ -49,6 +49,8 @@ Rules:
 - For requested public POST or PATCH use type api with config method, url and from "previous" (JSON payload from code). The user reviews writes. For multiple writes use batch true with a list of {"body":object,"key":unique string,"id":optional numeric target ID} and a fixed URL optionally ending in /{id}. Use verify true for a fresh GET after PATCH. Never infer approval. Use an agent for desktop or unsupported tasks.
 - A step sees only the results of the steps it runs after. One that reviews, compares or combines others comes after all of them, once.
 - When the request says what should happen in different cases, use a flow with an if or switch and give every case its own step that writes its result, also the case where nothing was found. A "condition" on a step only skips it, and the run then ends with whatever came before, so use it only when the other case needs no result.
+- Branch on a field whenever the step before hands on data: a boolean or a fixed choice in its output_schema, or a value code worked out. Use judge for text. Never branch on whether a word appears.
+- "output_schema" is only for a result a later step reads by field. A step whose result the person reads has none and writes plain text.
 - Things the request wants done at the same time are separate steps with the same "after".
 - Use "flow" when the work branches, joins or splits in any way, "sequential" for a plain chain, and "supervisor" only when the plan can't be known ahead. A workflow that is already a flow stays one: keep the "after" of steps the change doesn't touch, and reconnect the ones around a step you add or remove.
 - The trigger is what the request says starts it. "When X comes in / arrives / happens" is never manual: use mail when it comes by email from a sender, domain or name the request gives, page for a change on a web page, and otherwise webhook, with a line in "needs" on what should call it. Manual only when nothing says when it runs.
@@ -220,6 +222,19 @@ TRIED = ("code", "transform", "merge")  # blocks that only work on data, so tryi
 async def _weak(cleaned: dict, raw: dict, current: dict | None) -> str:
     """What the builder accepts but wouldn't work as asked, told to the model; "" when nothing was found."""
     mode, steps = cleaned["mode"], cleaned["steps"]
+    def matches(wf: dict) -> list[tuple]:
+        """Conditions that look for a word in text: "no urgent symptoms" has "urgent" in it."""
+        found = []
+        for s in wf.get("steps") or []:
+            for c in (s.get("condition"), (s.get("config") or {}).get("condition")):
+                if isinstance(c, dict) and c.get("type") in ("contains", "not_contains"):
+                    found.append((s.get("id"), c["type"], c.get("value")))
+        return found
+
+    if new := [m for m in matches(cleaned) if m not in matches(current or {})]:
+        name = next(s["name"] for s in steps if s["id"] == new[0][0])
+        return (f'"{name}" decides by whether the text has the word "{new[0][2]}" in it, which is also true of a sentence that says the '
+                "opposite. Check a field of the result before it, or ask a yes/no question with judge.")  # fmt: skip
     if mode in ("parallel", "router") and mode != (current or {}).get("mode"):
         return f'Use mode "flow" instead of "{mode}", with "after" on every step, so each step gets the results it needs.'
     sample = raw.get("sample_input") or ""
@@ -289,6 +304,18 @@ async def _trial(steps: list[dict], raw_steps: list[dict], sample: str) -> str:
     return wrong[0] if wrong else ""
 
 
+def _read_by_people(cleaned: dict, current: dict | None) -> None:
+    """A step nothing comes after writes the run's result, so it answers in plain text: without a schema, unless the
+    person's own workflow already had one there."""
+    kept = {s.get("id") for s in (current or {}).get("steps") or [] if s.get("output_schema")}
+    steps = cleaned["steps"]
+    read = {e["from"] for s in steps for e in s.get("after") or []} if cleaned["mode"] == flow.MODE else {s["id"] for s in steps[:-1]}
+    if cleaned["mode"] in (flow.MODE, "single", "sequential"):
+        for s in steps:
+            if (s.get("type") or "agent") == "agent" and s["id"] not in read and s["id"] not in kept:
+                s.pop("output_schema", None)
+
+
 async def _missed(asked: str, cleaned: dict, call) -> str:
     """What the request wants and the draft doesn't do, found by a second look; "" when it's fine or can't be checked."""
     shown = {k: cleaned[k] for k in ("mode", "steps", "merge", "trigger", "options") if cleaned.get(k)}
@@ -354,6 +381,7 @@ async def draft(db: AsyncSession, user: User, prompt: str, current: dict | None 
             msgs = [*msgs, {"role": "assistant", "content": json.dumps(raw, ensure_ascii=False)[:12000]},
                     {"role": "user", "content": f"The builder refused that: {problem} Send the whole corrected JSON."}]  # fmt: skip
             continue
+        _read_by_people(cleaned, current)
         weak = await _weak(cleaned, raw, current)
         if not weak and tries_left:
             weak = await _missed(messages(prompt, cat, current)[1]["content"], cleaned, call)

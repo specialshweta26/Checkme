@@ -168,6 +168,16 @@ async def run(*, name: str, steps: list[dict], recs: list[dict], run_input: str,
             return "taken" if spec_of[src["id"]].get("on_error") == "continue" else "not_taken"
         return "waiting"
 
+    def leads(sid: str) -> list[dict]:
+        """The connections that decide whether a step runs. One on a path of a decision that is also connected to
+        something before that decision only reads it: the path decides."""
+        after = spec_of[sid].get("after") or []
+        above: set[str] = set()
+        for e in after:
+            if e.get("port"):
+                above |= {TRIGGER, *ancestors(steps, e["from"])}
+        return [e for e in after if e.get("port") or e["from"] not in above]
+
     def inputs(sid: str) -> list[dict]:
         """The outputs that reach a step. A decision, and a step its own condition skipped, pass on what they got."""
         out: list[dict] = []
@@ -227,7 +237,7 @@ async def run(*, name: str, steps: list[dict], recs: list[dict], run_input: str,
                     rec = rec_of[s["id"]]
                     if rec["status"] != "pending" or s["id"] in busy:
                         continue
-                    states = [state(e) for e in s.get("after") or []]
+                    states = [state(e) for e in leads(s["id"])]
                     if all(x == "not_taken" for x in states):
                         rec.update(status="skipped", unreached=True,
                                    skip_reason="The run took another path." if states else "Nothing is connected to it.")  # fmt: skip

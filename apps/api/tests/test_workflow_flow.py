@@ -246,7 +246,8 @@ async def test_a_new_draft_says_what_each_step_waits_for(monkeypatch):
 
 async def test_a_draft_that_misses_part_of_the_request_is_sent_back(monkeypatch):
     first = {"name": "W", "mode": "sequential", "steps": [{"name": "Read", "instruction": "r"}]}
-    fixed = {"name": "W", "mode": "flow", "steps": [check("q", "trigger"), agent("y", "q:yes"), agent("n", "q:no")]}
+    ask = {**check("q", "trigger"), "config": {"condition": {"type": "judge", "value": "Is it urgent?"}}}
+    fixed = {"name": "W", "mode": "flow", "steps": [ask, agent("y", "q:yes"), agent("n", "q:no")]}
     out, asked = await _draft(monkeypatch, [first, fixed], reviews=[{"problems": ["Nothing is written when it isn't urgent."]}])
     assert len(asked) == 2 and "isn't urgent" in asked[1] and len(out["body"]["steps"]) == 3
     # A review that fails or answers something else never costs the person their draft.
@@ -305,3 +306,38 @@ async def test_things_asked_for_at_the_same_time_must_really_run_together(monkey
     for odd in ([{"n": 1, "step": "zz", "same_time_as": [9, 1]}, "x"], "x", [{"n": 1, "same_time_as": 5}]):
         _, asked = await _draft(monkeypatch, [both], reviews=[{"asked": odd}])
         assert len(asked) == 1
+
+
+async def test_a_step_on_a_path_runs_only_when_the_path_is_taken_whatever_else_it_reads():
+    steps = [agent("c", "trigger"), check("q", "c", value="overdue"), agent("plan", "q:yes", "c"), agent("fine", "c", "q:no", "trigger")]
+    for said, ran, not_run in (("2 overdue", "plan", "fine"), ("none", "fine", "plan")):
+        res = await go(*steps, reply={"c": said})
+        assert res.st[ran] == "succeeded" and res.st[not_run] == "skipped" and res.output == f"out-{ran}"
+        assert said in res.prompts[ran]
+    # A join after both paths still runs, and so does one that takes either path.
+    res = await go(*steps, agent("log", "plan", "fine", "c"), agent("any", "q:yes", "q:no", "c"), reply={"c": "none"})
+    assert res.st["log"] == res.st["any"] == "succeeded"
+
+
+async def test_a_true_or_false_field_picks_the_path():
+    q = {"id": "q", "name": "Q", "type": "if", "after": [flow_edge("a")]}
+    for wanted in (True, "true", "True"):
+        cond = {"condition": {"type": "field", "path": "urgent", "op": "==", "value": wanted}}
+        for urgent, ran in ((True, "y"), (False, "n")):
+            res = await go(agent("a", "trigger", output_schema={"type": "object"}), {**q, "config": cond}, agent("y", "q:yes"), agent("n", "q:no"),
+                           reply={"a": json.dumps({"urgent": urgent, "why": "no urgent symptoms"})})  # fmt: skip
+            assert res.st[ran] == "succeeded" and list(res.st.values()).count("skipped") == 1
+
+
+async def test_a_draft_never_branches_on_a_word_and_ends_in_plain_text(monkeypatch):
+    a = agent("a", "trigger", output_schema={"type": "object"}, example={"urgent": False})
+    ends = [agent("y", "q:yes", output_schema={"type": "object"}), agent("n", "q:no")]
+    word = {"name": "W", "mode": "flow", "steps": [a, check("q", "a", value="urgent"), *ends], "sample_input": "yearly check up"}
+    field = {"id": "q", "name": "Q", "type": "if", "config": {"condition": {"type": "field", "path": "urgent", "op": "==", "value": True}}, "after": [flow_edge("a")]}
+    out, asked = await _draft(monkeypatch, [word, {**word, "steps": [a, field, *ends]}])
+    assert len(asked) == 2 and 'the word "urgent"' in asked[1]
+    got = {s["id"]: s for s in out["body"]["steps"]}
+    assert "output_schema" in got["a"] and "output_schema" not in got["y"]
+    # What the person already has stays: their own word check and their own schema.
+    out, asked = await _draft(monkeypatch, [word], {"mode": "flow", "steps": clean(*word["steps"])["steps"]})
+    assert len(asked) == 1 and "output_schema" in {s["id"]: s for s in out["body"]["steps"]}["y"]
