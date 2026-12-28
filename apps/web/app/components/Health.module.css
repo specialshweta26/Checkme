@@ -18,6 +18,7 @@
 .copy { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
 .copy small { flex: none; width: 66px; color: var(--muted); }
 .copy code { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+.hidden { flex: 1; min-width: 0; color: var(--muted); font-size: 13px; }
 .steps { margin: 0 0 16px; padding-left: 22px; line-height: 1.55; }
 .steps li { margin: 8px 0; padding-left: 4px; }
 .inline { padding: 0; border: 0; background: none; color: var(--accent); text-decoration: underline; }
@@ -26,7 +27,7 @@
 @media (max-width: 700px) {
   .state, .copy { flex-wrap: wrap; }
   .state button { flex: 1 1 100%; min-height: 44px; }
-  .copy code { flex: 1 1 100%; order: 3; }
+  .copy code, .copy .hidden { flex: 1 1 100%; order: 3; }
   .copy small { flex: 1; }
   .measures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
