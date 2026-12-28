@@ -383,3 +383,24 @@ async def test_a_step_that_loses_the_database_starts_again_only_if_it_did_nothin
             await runner.make_step_runner("u", "W")({"name": "S"}, "p", untrusted=False)
         assert len(tries) == expected
         assert scope.STEP_TOOLS.get() is None
+
+
+async def test_what_the_person_asked_to_get_must_reach_the_last_step(monkeypatch):
+    def review(included, step="note", to_read=True):
+        return {"asked": [{"n": 1, "what": "a note for the nurse", "step": step, "same_time_as": [], "to_read": to_read, "included": included}], "problems": []}
+
+    def wf(last):
+        return {"name": "W", "mode": "flow", "steps": [agent("note", "trigger"), {**agent("log", "note"), "instruction": last}]}
+
+    lost, kept = wf("Write one line for the log."), wf("Include the full  note, then write one line for the log.")
+    # Not included, and words that aren't in the step: both sent back.
+    for said in ("", "include the full note"):
+        out, asked = await _draft(monkeypatch, [lost, kept], reviews=[review(said), review("include the full note")])
+        assert len(asked) == 2 and "never sees" in asked[1] and out["body"]["steps"][1]["instruction"].startswith("Include")
+    # Written by the last step itself, or only material for another piece: fine.
+    for fine in (review("", step="log"), review("", to_read=False), {"asked": [{"n": 1, "step": "note"}, "x"], "problems": []}):
+        _, asked = await _draft(monkeypatch, [lost], reviews=[fine])
+        assert len(asked) == 1
+    chain = {"name": "W", "mode": "sequential", "steps": [{k: v for k, v in s.items() if k != "after"} for s in lost["steps"]]}
+    _, asked = await _draft(monkeypatch, [chain, kept], reviews=[review("")])
+    assert len(asked) == 2
