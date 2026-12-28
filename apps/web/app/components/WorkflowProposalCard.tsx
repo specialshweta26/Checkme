@@ -13,11 +13,12 @@ export type WorkflowProposal = {
   mode: string;
   trigger: string;
   lead?: { name: string; does: string } | null;
-  steps: { name: string; type?: string; who: string; does: string; extras?: string[] }[];
+  steps: { id?: string; after?: string[]; name: string; type?: string; who: string; does: string; extras?: string[] }[];
   link: string;
 };
 
 const MODE_WORDS: Record<string, string> = {
+  flow: "Connected steps",
   single: "One agent",
   sequential: "Steps in order",
   parallel: "Steps at the same time, then merged",

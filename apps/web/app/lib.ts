@@ -1124,7 +1124,7 @@ export async function approveChatApproval(item: ApprovalItem) {
 
 // ---------------------------------------------------------------- Workflows (docs/AGENT_BUILDER.md)
 
-export type WorkflowMode = "single" | "sequential" | "parallel" | "router" | "supervisor";
+export type WorkflowMode = "flow" | "single" | "sequential" | "parallel" | "router" | "supervisor";
 export type StepScope = { connectors?: string[]; skills?: string[]; apis?: string[]; knowledge?: string[] };
 /** The model one step runs on: Lumio's small model, or a model on one of the user's own keys. */
 export type StepModel = { use?: "fast"; key_id?: string; model?: string };
@@ -1159,8 +1159,13 @@ export type WorkflowStep = {
   model?: StepModel | null;
   /** Agents this step may hand part of its work to. */
   handoff?: string[];
+  /** In a flow: what this step runs after. `port` is the way out of a step that branches. */
+  after?: WorkflowAfter[];
+  /** In a flow: "continue" lets the run go on when this step fails. */
+  on_error?: "continue";
 };
-export type WorkflowStepType = "agent" | "api" | "code" | "transform" | "dedup" | "sub_workflow" | "merge";
+export type WorkflowAfter = { from: string; port?: string };
+export type WorkflowStepType = "agent" | "api" | "code" | "transform" | "dedup" | "sub_workflow" | "merge" | "if" | "switch";
 export type WorkflowBlockConfig = {
   method?: string; url?: string; body?: string; batch?: boolean; verify?: boolean;
   code?: string;
@@ -1172,6 +1177,9 @@ export type WorkflowBlockConfig = {
   key?: string;
   how?: "concat" | "object" | "zip";
   workflow_id?: string;
+  condition?: StepCondition | null;
+  instruction?: string;
+  cases?: { id: string; name: string; when?: string }[];
 };
 export type WorkflowNote = { text: string; at?: string; run_id?: string | null };
 export type WorkflowSchedule = { kind: "interval" | "daily" | "weekdays" | "weekly"; at?: string; weekday?: number; every_minutes?: number };

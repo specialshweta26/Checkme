@@ -4188,10 +4188,12 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
     ) -> str:
         """Propose a new workflow: it is saved as a draft that is off and can't run, and the user turns it on with Save &
         enable on the proposal card (never say it's on before that). Start from a template key, or give
-        everything. mode: single | sequential | parallel | router | supervisor. steps: [{name, instruction, role?, agent?
+        everything. mode: flow | single | sequential | parallel | router | supervisor. steps: [{name, instruction, role?, agent?
         (an agent's name; empty = Chief), tools? (connector or API names it is limited to), knowledge? (knowledge base
         names: documents and their knowledge graph), hand_over? (agent names it may pass part of the work to), model?
-        ("fast" for a cheaper model on simple steps), condition?, output_schema?, for_each?, retry?}], at most 8. Leave the
+        ("fast" for a cheaper model on simple steps), condition?, output_schema?, for_each?, retry?}], at most 20. Use flow for anything that branches or joins: each step then also has id and
+        after: [{from: step id or "trigger", port?}], and may be {id, name, type: if, config: {condition}} (ports yes, no) or
+        {id, name, type: switch, config: {instruction, cases: [{id, name, when}]}} (ports: the case ids). Leave the
         optional ones out unless the user asked or they clearly help. A step can instead be
         a non-agent block: {name, type: code|transform|dedup|sub_workflow|merge, config} (code: {code: python over input,
         prev, steps}; transform: {from, pick?, rename?, template?}; dedup: {from, path?, key?}; sub_workflow:

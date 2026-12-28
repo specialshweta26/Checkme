@@ -59,7 +59,7 @@ Step-by-step instructions for users are in [WORKFLOWS_GUIDE.md](WORKFLOWS_GUIDE.
 - **Run history** (`workflow_runs` table) keeps each step's status, input, output, tools used, timing, error and
   conversation. A run that a restart interrupted is marked failed when the server starts again.
 - **Limits:**
-  - 8 steps per workflow and 30 workflows per user.
+  - 20 steps per workflow and 30 workflows per user.
   - 3 runs at once per user.
   - 64 KB of webhook payload.
   - 20 runs per workflow per hour from webhooks.
@@ -181,6 +181,29 @@ as a list.
 - **Positions** are in `options.layout` with a marker key `_h`. Layouts without it were made for the older top-to-bottom
   canvas and are ignored.
 - **Runs:** each node shows the latest run's status, and finished lines turn green.
+
+- **Connections:** every arrangement but the supervisor's can be rewired here (`flow.ts`). The first such change turns
+  the workflow into mode `flow` with the same connections. Lines lead to the result by themselves from each last step.
+
+## Connections
+
+Mode `flow` (`apps/api/app/workflows/flow.py`) runs steps along connections the user drew. Each step keeps
+`after: [{"from": step id or "trigger", "port"?}]`; `port` is the way out of a step that branches.
+
+- **Order:** a step runs once every connection into it is settled and at least one was taken. Up to 6 steps run at once.
+- **What a step gets:** the output of every step connected to it. A block reads one as it is, and several joined.
+- **`if`:** `config: {"condition"}` (the same checks as a step's own condition), ways out `yes` and `no`.
+- **`switch`** (Choose a path): `config: {"instruction", "cases": [{"id", "name", "when"}]}`, 2 to 8 cases; a quick model
+  decision picks one. If it can't be asked, the first is used and the run says so.
+- Both pass on what they got. Steps only reachable by a way not taken are skipped, and so are unconnected ones.
+- **`merge`** joins what is connected to it. Other blocks can still name any step before them in `from`.
+- **`on_error: "continue"`:** the run goes on when the step fails, and the next steps are told. Without it a failure ends
+  the run; steps already running finish first.
+- **Result:** what the last step on each path made, with headings when there are several.
+- **Approvals** hold only their own path. State is worked out from the step records, so a run resumes after an approval
+  or a restart without doing finished steps again.
+- **Checks on save:** no loops, no unknown steps or ways out. Unconnected steps are allowed; the editor points them out.
+- **Without `after`** (steps written by an agent or by hand) a step follows the one before it in the list.
 
 ## Agent plug-ins
 

@@ -100,6 +100,17 @@ get a draft that is off. Look it over, then press **Save & enable**.
 The canvas draws your workflow from left to right: what starts it, each step, and where the result goes.
 
 - Click any box to change it. Click **+** on a line to add a step there.
+- **Connect steps:** drag from the dot on a step's right side to another step. Or press the dot, then the step: easier on
+  a phone. Drop the line on an empty spot to add a new step there.
+- **Remove a connection:** press the bin on the line (point at the line first with a mouse), or click the line and press
+  Delete. A step's settings also list what it **runs after** and what comes **then**.
+- **Branch and join:** connect one step to several and they run at the same time. Connect several to one and it waits
+  for all of them, and gets all their results.
+- **If** goes one way for yes and another for no. **Choose a path** picks the one path that fits.
+- Point at a step (or tap it) to **duplicate** or **remove** it. **Undo** and **Redo** are beside the zoom buttons.
+- Move a step by dragging it; with a finger, hold it for a moment first. **Tidy up** lines everything up again.
+- A step with a dashed orange edge isn't connected to the start, so it won't run.
+- Changing connections in Sequential, Parallel or Router turns the workflow into a **Free flow** that does the same work.
 - The round icons under an agent are what it can use: its **model**, **memory**, **knowledge**, **databases**, **tools**
   and the agents it can **hand over** to.
 - Click **Result** to send it by email, Slack, Teams, WhatsApp or another linked channel.
@@ -108,7 +119,7 @@ The canvas draws your workflow from left to right: what starts it, each step, an
 
 ### 3. Add and edit the steps
 
-1. Click **+ Add step** (or **+ Add branch** in parallel mode). A workflow can have up to 8 steps.
+1. Click **+ Add step** (or **+ Add branch** in parallel mode). A workflow can have up to 20 steps.
 2. Click a step in the diagram to open its settings:
    - **Name:** a short label, such as *Research* or *Draft reply*.
    - **Agent (its memory, tools and skills are used):** which of your agents runs this step. Leave it on your Chief,
@@ -279,7 +290,7 @@ text in it can't make an agent send or change anything without your approval.
 
 ## Limits
 
-- 30 workflows per person, and 8 steps per workflow.
+- 30 workflows per person, and 20 steps per workflow.
 - 3 runs at the same time per person.
 - A schedule can't repeat more often than every 15 minutes.
 - Webhooks: 64 KB per payload, and 20 runs per workflow per hour.

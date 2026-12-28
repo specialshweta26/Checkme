@@ -307,6 +307,60 @@ TEMPLATES: list[dict] = [
             "instruction": "Answer the question in the input with a one-page brief: summary, findings with sources, recommendation and open questions. Use the researcher for facts first, then the analyst, then the writer if useful.",
         },
     },
+    {
+        "key": "request_desk",
+        "category": "Support",
+        "name": "Request desk",
+        "summary": "Sorts each request, takes the path that fits, checks the draft and leaves you one reply to approve.",
+        "mode": "flow",
+        "trigger": {"type": "manual"},
+        "needs": ["a request to work on"],
+        "sample_input": "I was charged twice for my order last week and the second charge still hasn't been returned.",
+        "steps": [
+            {
+                "id": "sort",
+                "name": "Sort the request",
+                "type": "switch",
+                "config": {
+                    "instruction": "By what the person needs first.",
+                    "cases": [
+                        {"id": "money", "name": "Payment", "when": "Charges, invoices, refunds and prices"},
+                        {"id": "problem", "name": "Problem", "when": "Something is broken, late or missing"},
+                        {"id": "question", "name": "Question", "when": "Anything else, such as how something works"},
+                    ],
+                },
+                "after": [{"from": "trigger"}],
+            },
+            {
+                "id": "pay",
+                "name": "Payment reply",
+                "role": "Careful accounts assistant.",
+                "instruction": "Draft a reply about the payment matter. Say what must be checked first and never promise a refund. " + _NO_SEND,
+                "after": [{"from": "sort", "port": "money"}],
+            },
+            {
+                "id": "fix",
+                "name": "Problem reply",
+                "role": "Patient support agent.",
+                "instruction": "Work out the likely cause, then draft a reply with clear steps to try and what to send back if they don't help. " + _NO_SEND,
+                "after": [{"from": "sort", "port": "problem"}],
+            },
+            {
+                "id": "answer",
+                "name": "Answer",
+                "role": "Helpful support agent.",
+                "instruction": "Answer the question from what you know about the business and its documents. Say plainly what you couldn't find. " + _NO_SEND,
+                "after": [{"from": "sort", "port": "question"}],
+            },
+            {
+                "id": "check",
+                "name": "Check the reply",
+                "role": "Support lead.",
+                "instruction": "Check the draft for tone, promises and anything unsupported. Return the final reply, then one line on what the user should verify. " + _NO_SEND,
+                "after": [{"from": "pay"}, {"from": "fix"}, {"from": "answer"}],
+            },
+        ],
+    },
 ]
 
 TEMPLATES.append(FULFILMENT)

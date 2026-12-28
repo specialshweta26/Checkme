@@ -47,6 +47,7 @@ const PATHS: Record<string, ReactNode> = {
       <path d="M12 8V4.5M9.5 13v1M14.5 13v1M2.5 12.5v3M21.5 12.5v3" />
     </>
   ),
+  api: <path d="M9.5 14.5 14.5 9.5M8 11 6 13a3.5 3.5 0 0 0 5 5l2-2M16 13l2-2a3.5 3.5 0 0 0-5-5l-2 2" />,
   code: <path d="m8.5 7-5 5 5 5M15.5 7l5 5-5 5" />,
   transform: <path d="M4 8h14M15 5l3.5 3L15 11M20 16H6M9 13l-3.5 3L9 19" />,
   dedup: <path d="M4 6h16l-6 7v5.5l-4-2V13L4 6Z" />,
@@ -59,6 +60,17 @@ const PATHS: Record<string, ReactNode> = {
   ),
   merge: <path d="M4 6h3c4 0 4 6 8 6h5M4 18h3c4 0 4-6 8-6M17 9l3 3-3 3" />,
   router: <path d="M4 12h5c4 0 4-6 8-6h3M9 12c4 0 4 6 8 6h3M17.5 3.5 20 6l-2.5 2.5M17.5 15.5 20 18l-2.5 2.5" />,
+  if: <path d="M12 3.5 20.5 12 12 20.5 3.5 12 12 3.5ZM10.3 10.2a1.8 1.8 0 1 1 2.6 1.6c-.6.3-.9.7-.9 1.3M12 15.6v.1" />,
+  switch: <path d="M4 12h4M8 12c4 0 3-7 8-7h4M8 12h12M8 12c4 0 3 7 8 7h4" />,
+  trash: <path d="M5 7h14M10 7V4.5h4V7M7 7l.8 12h8.4L17 7M10.3 10.5v5M13.7 10.5v5" />,
+  copy: (
+    <>
+      <rect x="8.5" y="8.5" width="11" height="11" rx="2.2" />
+      <path d="M15.5 5.5v-1h-11v11h1" />
+    </>
+  ),
+  undo: <path d="M8 5 4 9l4 4M4 9h10a5.5 5.5 0 0 1 0 11h-3" />,
+  redo: <path d="m16 5 4 4-4 4M20 9H10a5.5 5.5 0 0 0 0 11h3" />,
   supervisor: <path d="m12 4 2.3 4.9 5.2.7-3.8 3.7 1 5.3L12 16l-4.7 2.6 1-5.3L4.5 9.6l5.2-.7L12 4Z" />,
   result: <path d="M5 12.5 10 17.5 19.5 7" />,
   model: (

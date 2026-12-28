@@ -446,7 +446,7 @@ async def execute(
     steps = list(workflow.get("steps") or [])
     notes = list(workflow.get("notes") or [])
     name = workflow.get("name") or "Workflow"
-    from . import collection
+    from . import collection, flow
     from app import execution
     recs = records if records is not None else new_records(workflow)
     lock = asyncio.Lock()
@@ -629,7 +629,11 @@ async def execute(
         await changed()
         return ok
 
-    async def run_one(i: int, spec: dict, rec: dict, where: str, prev: dict | None, untrusted: bool) -> bool:
+    async def run_one(i: int, spec: dict, rec: dict, where: str, prev: dict | None, untrusted: bool, *,
+                      before: list | None = None, inputs: list | None = None, for_people: bool | None = None) -> bool:
+        """``before``, ``inputs`` and ``for_people`` come from a flow, where the steps before one aren't recs[:i]."""
+        chained = mode == "sequential" or before is not None
+        before = recs[:i] if before is None else before
         plan = execution.plan(spec.get("instruction"), step=spec, previous=prev)
         rec["execution_plan"] = plan.label
         if plan.stages == ("collect",):
@@ -641,20 +645,24 @@ async def execute(
         elif plan.direct:
             spec = dict(spec, type="planned", _plan=plan)
         if (spec.get("type") or "agent") != "agent":
-            ran = {r["id"]: r for r in recs[:i] if r["status"] == "succeeded"} if mode in ("single", "sequential") else {}
-            return await block(spec, rec, prev, ran, [r["id"] for r in recs[:i]])
-        history = collection.context(recs[:i]) if mode == "sequential" else []
+            ran = {r["id"]: r for r in before if r["status"] == "succeeded"} if chained or mode == "single" else {}
+            if inputs is not None and spec.get("type") == "merge":
+                spec = dict(spec, config={**(spec.get("config") or {}), "from": []})  # joins what is connected to it
+            return await block(spec, rec, prev, ran, [r["id"] for r in (before if inputs is None else inputs)])
+        history = collection.context(before) if chained else []
         if history:
             earlier = [(name, value if isinstance(value,str) else json.dumps(value)) for name,value in history]
             spec = dict(spec, _history=history)
             if prev and prev.get("backend")=="worker_join":
                 spec["_joined"] = prev
         else:
-            earlier = [(prev["name"], passed_on(prev))] if prev else []
+            earlier = [(r["name"], passed_on(r)) for r in (inputs if inputs is not None else [prev] if prev else [])]
+        if for_people is None:
+            for_people = not (mode == "sequential" and read_as_data(steps, i))
         if spec.get("for_each"):
             return await loop(spec, rec, prev, where, earlier, untrusted)
         return await one(i, spec, rec, build_prompt(name, spec, where, run_input, earlier, notes,
-                                                    for_people=not (mode == "sequential" and read_as_data(steps, i))), untrusted)
+                                                    for_people=for_people), untrusted)
 
     async def gate(spec: dict, rec: dict, prev: dict | None) -> bool:
         """Check a step's condition. False marks it skipped, with the reason."""
@@ -675,6 +683,10 @@ async def execute(
 
     if not steps:
         return {"status": "failed", "output": "", "error": "This workflow has no steps.", "steps": recs}
+
+    if mode == flow.MODE:
+        return await flow.run(name=name, steps=steps, recs=recs, run_input=run_input, run_one=run_one, gate=gate, decide=decide,
+                              changed=changed, untrusted=untrusted_input)  # fmt: skip
 
     if mode in ("single", "sequential"):
         run_steps = steps[:1] if mode == "single" else steps

@@ -22,12 +22,12 @@ from sqlalchemy import select
 
 from app.config import get_settings
 from app.models import Workflow, WorkspaceAgent
-from app.workflows import plugins, service, templates
+from app.workflows import flow, plugins, service, templates
 
 SLUG = "__lumio_workflows__"
 CREATE, UPDATE, ENABLE = "workflow_create", "workflow_update", "workflow_enable"
 _STEP_KEYS = ("id", "name", "role", "instruction", "agent_id", "scope", "condition", "output_schema", "for_each", "retry",
-              "type", "config", "handoff")
+              "type", "config", "handoff", "after", "on_error")
 DELIVER_KEYS = ("on", "email", "channel", "channels")  # never a webhook address: those are typed on the page
 
 
@@ -94,8 +94,9 @@ def _summary(body: dict, agents: list) -> str:
         lines.append(f"Router: {lead.get('instruction') or 'picks the step that fits'}"[:300])
     if mode == "supervisor":
         lines.append(f"Supervisor goal: {lead.get('instruction') or ''}"[:300])
+    runs_after = flow.describe(body.get("steps") or []) if mode == flow.MODE else []
     for i, s in enumerate(body.get("steps") or []):
-        extra = []
+        extra = [f"after {runs_after[i]}"] if runs_after else []
         if s.get("condition"):
             extra.append("only if a condition holds")
         if s.get("for_each"):
@@ -128,8 +129,10 @@ def plain_steps(body: dict, agents: list) -> list[dict]:
 
     names = {str(a.id): a.name for a in agents}
     out = []
+    runs_after = flow.describe(body.get("steps") or []) if body.get("mode") == flow.MODE else []
     for i, s in enumerate(body.get("steps") or []):
-        extras = [x for x, on in (("only if a condition holds", s.get("condition")), ("once per item", s.get("for_each")),
+        extras = [f"after {runs_after[i]}"] if runs_after else []
+        extras += [x for x, on in (("only if a condition holds", s.get("condition")), ("once per item", s.get("for_each")),
                                   ("returns JSON", s.get("output_schema")),
                                   (f"retries x{(s.get('retry') or {}).get('attempts')}", s.get("retry")),
                                   ("fast model", (s.get("model") or {}).get("use") == "fast"),
@@ -140,6 +143,8 @@ def plain_steps(body: dict, agents: list) -> list[dict]:
         else:
             out.append({"name": s.get("name") or f"Step {i + 1}", "who": names.get(str(s.get("agent_id") or ""), "Chief"),
                         "does": (s.get("instruction") or "")[:240], "extras": extras})  # fmt: skip
+        if runs_after:  # for the card's picture
+            out[-1].update(id=s.get("id"), after=[e["from"] for e in s.get("after") or []])
     return out
 
 

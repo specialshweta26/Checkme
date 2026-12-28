@@ -20,7 +20,7 @@ from typing import Any, Awaitable, Callable
 from app.workflows import sandbox
 from app.workflows.engine import get_path, parse_json
 
-TYPES = ("agent", "api", "code", "transform", "dedup", "sub_workflow", "merge")
+TYPES = ("agent", "api", "code", "transform", "dedup", "sub_workflow", "merge", "if", "switch")
 BLOCK_TYPES = TYPES[1:]
 MERGE_HOW = ("concat", "object", "zip")
 MAX_DEPTH = 3  # sub_workflow: a workflow inside a workflow inside a workflow
@@ -198,6 +198,13 @@ def describe(step: dict) -> str:
         return f"joins {what} ({cfg.get('how') or 'concat'})"
     if kind == "sub_workflow":
         return f"runs another workflow with {_src(cfg.get('from'))}"
+    if kind == "if":
+        c = cfg.get("condition") or {}
+        what = {"contains": f'the text has "{c.get("value")}"', "not_contains": f'the text doesn\'t have "{c.get("value")}"',
+                "field": f"{c.get('path')} {c.get('op')} {c.get('value') or ''}".strip()}.get(c.get("type"), c.get("value") or "")  # fmt: skip
+        return f"goes one way for yes, another for no: {what}"
+    if kind == "switch":
+        return "picks one path: " + ", ".join(x["name"] for x in cfg.get("cases") or [])
     return "a step"
 
 
