@@ -39,7 +39,7 @@ agents sees the same list; another user never does.
   set up in chat, with the user.
 - **Where it lands:** in the goal's chat, as a normal message the user answers, and as a `goal` nudge (docs/NUDGES.md). That chat's turns
   carry the goal in full and always have the goal tools, so an answer as short as "89.4" is logged.
-- **Restraint:** quiet hours unless the user asked for that hour, not while they are typing in that chat, at most four a day over all goals,
+- **Restraint:** quiet hours unless the user asked for that hour, not while they are writing in that chat, at most four a day over all goals,
   the background budget. After three unanswered in a row it writes at most weekly; after five it rests until they come back to the goal.
 - **Ending:** done, paused or deleted goals pause their routines and drop their reminders; starting again resumes the routines.
 - **Store:** `goals.coach` (JSONB) and `goals.checkin_at`; the log is `loop_notes` with kind `activity`.

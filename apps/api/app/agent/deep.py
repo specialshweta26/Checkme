@@ -3321,7 +3321,7 @@ class StaffInput(BaseModel):
             "today_briefing, ask_inbox, scan_commitments, list_commitments, scan_admin, "
             "schedule_task, list_scheduled_tasks, update_scheduled_task (scheduled tasks: UUID ids), create_automation, "
             "update_automation (automations: the number ids list_automations shows), list_automations, learn_voice, or "
-            "set_reminder (a plain reminder at a time, when nothing needs doing: args text plus when (ISO with offset) or in_minutes, and goal_id when it is for one of the user's goals)."
+            "set_reminder (a plain reminder at a time, when nothing needs doing: args text (a few words) plus when (ISO with offset) or in_minutes, and goal_id when it is for one of the user's goals; not for checking in on a goal, which goals_update sets)."
         )
     )
     args: dict[str, Any] = Field(
@@ -3338,7 +3338,7 @@ class ScheduleTaskInput(BaseModel):
         default="",
         description="Optional: the name of another of the user's agents that should own and run it (e.g. Coder). Empty means you.",
     )
-    goal_id: str = Field(default="", description="The id of the user's long-term goal this work is for, if any.")
+    goal_id: str = Field(default="", description="The id of the user's long-term goal this work is for, if any. Not for checking in on a goal: goals_update sets that.")
 
 
 class AggregateInput(BaseModel):

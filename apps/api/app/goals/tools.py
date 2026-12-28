@@ -77,7 +77,7 @@ class GoalsUpdateInput(BaseModel):
     steps: list[str] | None = Field(default=None, description="The whole plan as it should be now, in order. Steps kept in the same words keep their tick.")
     headline: str | None = Field(default=None, description="Where it stands now and what comes next, one line.")
     rhythm: str | None = Field(default=None, description="The check-ins agreed, in words.")
-    next_check_in: str | None = Field(default=None, description="ISO time when you should next write to them about it.")
+    next_check_in: str | None = Field(default=None, description="ISO time of the next check-in: you write to them then by yourself. The only way to set or move a check-in.")
     any_hour: bool | None = Field(default=None, description="True only if they asked for check-ins inside their quiet hours.")
 
 
@@ -126,9 +126,9 @@ def tools(ctx: Any) -> list[StructuredTool]:
                         headline: str = "", rhythm: str = "", next_check_in: str = "", any_hour: bool = False) -> str:  # fmt: skip
         """Save a long-term goal the user states or asks you to follow (not a one-off task), with the plan you worked out together.
         First ask what you need, one short question at a time, three at most (skip what you already know). Then propose a plan of a
-        few steps, when you will check in, and what you can set up for it: reminders (set_reminder), work that repeats
-        (schedule_task), calendar events. When they agree, save it here with all fields and set those up, passing the goal's id as
-        goal_id. From then on you write to them first at the check-ins."""
+        few steps, when you will check in, and what you can set up for it: reminders of something to do (set_reminder), work that
+        repeats (schedule_task), calendar events. Only when they agree, save it here with all fields and set those up, passing the
+        goal's id as goal_id. Check-ins need nothing set up: at next_check_in you write to them first, by yourself."""
         ctx.used_tools.append("goals_add")
         if ctx.db is None:
             return _dumps({"error": "Goals aren't available here."})

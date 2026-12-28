@@ -42,7 +42,7 @@ REST_AFTER = 5  # then it stops writing first until the user comes back to the g
 MAX_LINKS = 30
 
 
-TALKING = timedelta(minutes=10)  # they are in that chat right now: don't write over them
+TALKING = timedelta(minutes=5)  # they are in that chat right now: don't write over them
 
 
 def _quietly(goal: Goal) -> None:
@@ -318,19 +318,24 @@ async def turn_note(db: AsyncSession, user: User, session_id, goals: list[Goal],
         else:
             lines.append("When they report on it, save it with goals_log (and tick finished steps), then answer like a coach who "
                          "remembers: what it means against the start and the target, and the one next thing. Adjust the plan "
-                         "with goals_update when it no longer fits.")  # fmt: skip
+                         "with goals_update when it no longer fits. " + CHECK_INS)  # fmt: skip
         parts.append("\n".join(lines))
     if asked:
         parts.append("## You recently asked the user about a goal; this message may be the answer (then goals_log it)\n" + "\n".join(asked))
     return "\n\n".join(parts)
 
 
+CHECK_INS = (
+    "Checking in is part of the goal: at next_check_in you write to them by yourself and then choose the next time from the rhythm. "
+    "So set or move a check-in only with goals_update (rhythm, next_check_in), never with a reminder or a routine, or they are asked twice."
+)
+
 PLAN_FIRST = (
     "It has no plan yet. Work it out with them: ask what you need one short question at a time (where they are now, what "
     "success looks like and by when, what gets in the way), three questions at most. Then propose a short plan and ask if it "
-    "suits them. Once they agree, save it with goals_update (about, steps, headline, rhythm, next_check_in) and set up the "
-    "reminders, routines or calendar events you agreed on, passing goal_id."
-)
+    "suits them; set nothing up before they agree. Then save it with goals_update (about, steps, headline, rhythm, "
+    "next_check_in) and set up the reminders, routines or calendar events you agreed on, passing goal_id. "
+) + CHECK_INS
 
 
 def _age(iso: Any, now: datetime) -> timedelta:

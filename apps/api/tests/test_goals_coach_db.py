@@ -108,7 +108,7 @@ async def test_an_answer_in_the_chat_resets_the_count(factory):
         db.add(ChatMessage(session_id=uuid.UUID(sess), user_id=user.id, role="user", content="89.4", created_at=NOW + timedelta(hours=1)))
         await db.commit()
     model = _says()
-    talking = await coach.check_in(factory, goal.id, NOW + timedelta(hours=1, minutes=5), model=model)
+    talking = await coach.check_in(factory, goal.id, NOW + timedelta(hours=1, minutes=3), model=model)
     assert not talking["sent"] and not model.prompts  # they are writing there now
     await coach.check_in(factory, goal.id, NOW + timedelta(days=1), model=model)
     assert "89.4" in model.prompts[0] and (await _get(factory, goal)).coach["unanswered"] == 1

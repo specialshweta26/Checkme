@@ -272,3 +272,9 @@
     gap: 3px;
   }
 }
+/* The page scrolls inside the window; without a height of its own a long list made the whole app taller than it. */
+@media (min-width: 861px) {
+  .page {
+    height: 100dvh;
+  }
+}
