@@ -25,7 +25,7 @@ from app.agent.memory import (
 from app.llm import chat_complete, small_model
 from app.memory_engine import standing
 from app.memory_engine.standing import AGENT_ONLY_MARK
-from app.models import ChatMessage, MemoryExtractJob, User, WorkspaceAgent
+from app.models import ChatMessage, Goal, MemoryExtractJob, User, WorkspaceAgent
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +49,7 @@ async def enqueue_extract(
     user_text: str = "",
     assistant_text: str = "",
     peer: bool = False,
+    used_tools: list | None = None,
 ) -> MemoryExtractJob | None:
     if not agent_id or not (request_id or "").strip():
         return None
@@ -72,6 +73,7 @@ async def enqueue_extract(
             "user_text": user_text or "",
             "assistant_text": assistant_text or "",
             "peer": bool(peer),
+            "used_tools": sorted({str(t) for t in used_tools or []}),
         },
     )
     db.add(row)
@@ -88,6 +90,7 @@ async def enqueue_turn(
     user_text: str = "",
     assistant_text: str = "",
     thread: list | None = None,
+    used_tools: list | None = None,
 ) -> None:
     agent_id = getattr(agent, "id", None)
     await enqueue_extract(
@@ -98,6 +101,7 @@ async def enqueue_turn(
         request_id,
         user_text=user_text,
         assistant_text=assistant_text,
+        used_tools=used_tools,
     )
     seen = {str(agent_id)} if agent_id else set()
     for item in thread or []:
@@ -120,6 +124,7 @@ async def enqueue_turn(
             user_text=user_text,
             assistant_text=item.get("text") or "",
             peer=True,
+            used_tools=used_tools,
         )
     wake()
 
@@ -139,6 +144,27 @@ FORGET_TOOLS = {"forget_memory"}
 # A turn with one of these adds nothing of its own to memory: it forgot something, or it told one agent something the
 # others must not learn (already saved for that agent by the tool).
 QUIET_TOOLS = FORGET_TOOLS | {AGENT_ONLY_MARK}
+# The Health page promises that phone data isn't added to memory (docs/HEALTH.md). In a chat that has it, only what the
+# user says is learned from, never the agent's reply.
+HEALTH_TOOL = "health_read"
+
+
+async def _tells_health(db: AsyncSession, job: MemoryExtractJob) -> bool:
+    """Whether this chat has had the user's health data in it: an agent read it in this turn or an earlier one, or a goal
+    that follows it checks in here. A later reply can repeat the figures without reading them again."""
+    if HEALTH_TOOL in ((job.payload or {}).get("used_tools") or []):
+        return True
+    if not job.session_id:
+        return False
+    read = await db.scalar(
+        select(ChatMessage.id)
+        .where(ChatMessage.user_id == job.user_id, ChatMessage.session_id == job.session_id,
+               ChatMessage.meta.contains({"used_tools": [HEALTH_TOOL]}))
+        .limit(1)
+    )  # fmt: skip
+    return read is not None or await db.scalar(
+        select(Goal.id).where(Goal.user_id == job.user_id, Goal.coach.contains({"session_id": str(job.session_id), "uses_health": True})).limit(1)
+    ) is not None
 
 
 async def _turn_texts(db: AsyncSession, job: MemoryExtractJob) -> tuple[str, str]:
@@ -391,7 +417,10 @@ async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
         job.status = "done"
         job.last_error = ""
         return job.status
-    if not pending:
+    health = await _tells_health(db, job)
+    if health:
+        assistant_text = ""
+    if not pending and not health:
         try:
             from app.memory_engine import memoryx
 
@@ -416,7 +445,7 @@ async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
 
         # A reply that left an action waiting for approval is half a story ("prepared it, not posted"). Saved as an
         # episode it outlives the approval and later contradicts what happened, so only finished turns are episodes.
-        if not pending:
+        if not pending and not health:
             await record_turn(db, user, agent, user_text, assistant_text, session_id=job.session_id)
     except Exception:  # noqa: BLE001 - a failed episode write must not fail the extract job
         log.info("episode memory skipped", exc_info=True)

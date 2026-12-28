@@ -34,5 +34,7 @@ same reading again updates it, so a shortcut may run as often as it likes.
 
 ## Privacy
 
-Per user, like everything else. Agents are told not to save the figures as memories. The tables have a `user_id`, so the data
+Per user, like everything else. The figures are not added to memory: in a chat where `health_read` ran, or
+where a goal that follows health data checks in, memory learns only from what the user says, not from the reply, and the turn is not kept as an
+episode or sent to Memoryx (`app/agent/memory_extract.py`). The tables have a `user_id`, so the data
 download and account deletion cover them.
