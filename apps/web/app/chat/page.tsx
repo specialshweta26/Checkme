@@ -6,7 +6,6 @@ import { WorkflowProposalCard, isWorkflowProposal } from "../components/Workflow
 import { FormEvent, Fragment, useEffect, useRef, useState, type CSSProperties } from "react";
 import { dayLabel, msgFull, msgTime, replyDelay, startsNewDay } from "./time";
 import { AttachmentWidget } from "../AttachmentWidget";
-import { ChiefAlerts } from "../components/ChiefAlerts";
 import { AppShell } from "../components/AppShell";
 import { chatAttachments, ComputerIcon, computerFromMeta, ScreenRail } from "../components/ComputerPanel";
 import { cardsFromMeta, ConnectCards } from "../components/ConnectCard";
@@ -63,7 +62,7 @@ function chooseSession(scoped: ChatSessionRow[], stored: { id: string; at: numbe
   return kept?.id || newest?.id || hinted || null;
 }
 
-/** A task typed on Today. Cleared once, so opening that agent's chat sends it into the current thread. */
+/** A task typed on the Daily Digest. Cleared once, so opening that agent's chat sends it into the current thread. */
 function takePendingTask(agentId?: string | null) {
   if (!agentId || typeof window === "undefined") return "";
   const raw = window.sessionStorage.getItem("lumio.pendingTask") || "";
@@ -1017,8 +1016,6 @@ export default function ChatPage() {
         </div>
         <div className="transcript">
           <div className="thread">
-            {/* Mail that needs the user, on Chief only; not part of the conversation the model reads. */}
-            {!activeGroup && (activeAgent?.kind || "custom") === "default" ? <ChiefAlerts /> : null}
             {reconnecting && <p role="status">Reconnecting to Checkme…</p>}
             {notice ? <p className="notice">{notice}</p> : null}
             {messages.length === 0 && !busyHere && !activeGroup ? <GetStarted me={me} onPick={(p) => setText(p)} /> : null}

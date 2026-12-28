@@ -1,13 +1,13 @@
 """Goal reflect (docs/GOALS.md "Goal reflect"): once a week, or when the user asks, propose small changes to the
-goal list. Nothing is applied until the user accepts it on Today.
+goal list. Nothing is applied until the user accepts it on the Daily Digest.
 
 - **Evidence:** only what the user did and said themselves over the last 14 days: their own chat messages and the
   titles of the work they asked for. No mail or web content, so outside text can't steer the proposals.
 - **Proposals** (at most four, minimal): ``add`` (a goal the user has clearly started), ``done`` (clearly
   achieved), ``retire`` (clearly dropped) or ``reword``. An ``add`` becomes a ``proposed`` goal (Accept or Dismiss
-  on Today, as for an agent's suggestion). The others are ``reflect`` notes with Accept (apply) or Dismiss.
+  on the Daily Digest, as for an agent's suggestion). The others are ``reflect`` notes with Accept (apply) or Dismiss.
 - It runs weekly in the background loop's pass for users with goals, under a row lock, and counts against the daily
-  background budget. "Suggest changes" on Today runs it now (at most every 10 minutes).
+  background budget. "Suggest changes" on the Daily Digest runs it now (at most every 10 minutes).
 """
 
 from __future__ import annotations

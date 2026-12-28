@@ -14,7 +14,7 @@ type Proposal = { id: number; op: "done" | "retire" | "reword"; goal_id: string;
 
 const OP_LABEL: Record<Proposal["op"], string> = { done: "Mark done", retire: "Retire", reword: "Reword" };
 
-/** Long-term goals on Today (docs/GOALS.md): what the user is working toward. Every agent reads the active ones.
+/** Long-term goals on the Daily Digest (docs/GOALS.md): what the user is working toward. Every agent reads the active ones.
  * Goals an agent suggested wait here for Accept; nothing an agent proposes goes live on its own. */
 export function GoalsPanel({ onActive }: { onActive?: (count: number) => void } = {}) {
   const [goals, setGoals] = useState<Goal[]>([]);

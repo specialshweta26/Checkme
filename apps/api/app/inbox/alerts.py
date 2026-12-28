@@ -1,4 +1,4 @@
-"""Cards in Chief's window for mail that really needs the user: a reply or response from a key contact, something
+"""Cards on the Daily Digest for mail that really needs the user: a reply or response from a key contact, something
 urgent, or something about a promise the user made. Built from the inbox triage that already ran (no extra model call)
 and kept out of the chat history, so they never cost tokens or crowd the conversation.
 
@@ -87,3 +87,14 @@ async def open_alerts(db: AsyncSession, user_id) -> list[InboxItem]:
     order = {"promise": 0, "urgent": 1, "key_contact": 2}
     shown.sort(key=lambda r: order.get(r.alert_reason, 3))
     return shown[:MAX_CARDS]
+
+
+async def other_replies(db: AsyncSession, user_id, shown: set, limit: int = 20) -> list[InboxItem]:
+    """The rest of the past week's mail waiting for the user's reply, newest first; cards they put off stay off."""
+    since = datetime.now(timezone.utc) - timedelta(days=7)
+    rows = (await db.execute(
+        select(InboxItem).where(InboxItem.user_id == user_id, InboxItem.status == "pending", InboxItem.classification.in_(NEEDS_USER),
+                                InboxItem.alert_state != "dismissed", InboxItem.created_at >= since)
+        .order_by(InboxItem.created_at.desc()).limit(limit + len(shown))
+    )).scalars().all()
+    return [r for r in rows if r.id not in shown][:limit]

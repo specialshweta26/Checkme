@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isLumioDesktop, relativeTime } from "../lib";
 
-// Nudges (docs/NUDGES.md): reminders Lumio sends by itself, shown in the notification bell and on Today. While the
+// Nudges (docs/NUDGES.md): reminders Lumio sends by itself, shown in the notification bell and on the Daily Digest. While the
 // app is open in a browser, a new one also shows as a browser notification (the desktop app gets its own from the
 // server, so it is skipped there).
 
@@ -198,7 +198,7 @@ export function BellNudges({ nudges }: { nudges: Nudge[] }) {
     <div className="notify-nudges">
       <div className="notify-panel-head">
         <strong>Reminders</strong>
-        <a href="/today#nudges">All reminders</a>
+        <a href="/digest#nudges">All reminders</a>
       </div>
       {open.length === 0 ? (
         <p className="muted notify-empty">Nothing to remind you about right now.</p>

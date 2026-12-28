@@ -86,7 +86,7 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
    - The mark moves only when a tick succeeds.
 5. **Morning briefing.**
    - Once a day at the user's local 07:30, on by default but switchable, using the four buckets.
-   - Shown on Today and optionally delivered through the user's default channel (WhatsApp today).
+   - Shown on the Daily Digest and optionally delivered through the user's default channel (WhatsApp today).
 6. **Goal reflect.** A weekly or on-demand pass that proposes goal changes. They are shown for one-click accept and
    not applied silently.
 
@@ -348,7 +348,7 @@ licensed GPL, so **Checkme re-implements its ideas in its own code and copies no
 ## Live test: group 1 (19 December 2026, production `cb2d787`)
 
 **Passed:**
-- Goals: added one on Today, and the chat agent read it back (`goals_list`).
+- Goals: added one on the Daily Digest, and the chat agent read it back (`goals_list`).
 - Morning briefing: "Brief me now" built Highlights, Action items and FYI from real jobs, approvals and mail.
 - Background loop: it ticked on its own after the deploy, and "Check now" ran a clean second tick (ticks 2, no error).
   The model chose skip, since nothing new matched the test goal.

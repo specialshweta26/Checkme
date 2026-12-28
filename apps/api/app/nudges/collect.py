@@ -71,8 +71,8 @@ async def commitments(db: AsyncSession, user: User, now: datetime) -> list[dict]
     tz = user.timezone or ""
     for c in rows:
         who = f" You promised {clip(c.counterparty, 80)}." if c.counterparty else ""
-        href = await _mail_href(db, user.id, c.message_id) or "/today"
-        base = {"kind": "commitment", "href": href, "action": "Open" if href == "/today" else "Open the email",
+        href = await _mail_href(db, user.id, c.message_id) or "/digest"
+        base = {"kind": "commitment", "href": href, "action": "Open" if href == "/digest" else "Open the email",
                 "due_at": c.due_at, "source": {"commitment_id": c.id}}  # fmt: skip
         if c.due_at > now:
             out.append({**base, "key": f"commitment:{c.id}:soon:{_stamp(c.due_at)}", "title": f"Due {when_text(c.due_at, tz, now)}: {clip(c.text, 160)}",
@@ -96,10 +96,10 @@ async def bills(db: AsyncSession, user: User, now: datetime) -> list[dict]:
     for b in rows:
         what = "Renews" if b.kind == "subscription" else "Due"
         amount = f" ({clip(b.amount, 30)})" if b.amount else ""
-        href = await _mail_href(db, user.id, b.message_id) or "/today"
+        href = await _mail_href(db, user.id, b.message_id) or "/digest"
         out.append({
             "kind": "bill", "key": f"bill:{b.id}:soon:{_stamp(b.due_at)}", "due_at": b.due_at, "href": href,
-            "action": "Open the email" if href != "/today" else "Open",
+            "action": "Open the email" if href != "/digest" else "Open",
             "title": f"{what} {when_text(b.due_at, user.timezone or '', now)}: {clip(b.vendor or b.kind, 80)}{amount}",
             "body": clip(b.notes, 200) if b.notes else f"A {b.kind} from your mail is coming due.", "source": {"admin_item_id": b.id},
         })  # fmt: skip
@@ -198,7 +198,7 @@ async def goals(db: AsyncSession, user: User, now: datetime) -> list[dict]:
                 "kind": "goal", "key": f"goal:{g.id}:checkin:{_week(now, user.timezone or '')}",
                 "title": f"Check in on your goal: {clip(g.text, 150)}",
                 "body": f"Nothing has moved on it for {days} days. Is it still on, or should it change?",
-                "href": "/today#goals", "action": "Check in", "source": {"goal_id": g.short_id},
+                "href": "/digest#goals", "action": "Check in", "source": {"goal_id": g.short_id},
             })  # fmt: skip
     paused = (
         await db.execute(

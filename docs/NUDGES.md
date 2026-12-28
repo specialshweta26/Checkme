@@ -4,7 +4,7 @@ Lumio notices things that are coming due and tells you, without being asked. Eac
 title, a line of context, and a link to act on it.
 
 Code: `apps/api/app/nudges/` (`service.py`, `collect.py`, `engine.py`, `routes.py`). Web: the bell
-(`apps/web/app/components/Nudges.tsx`) and Reminders on Today (`apps/web/app/today/NudgesPanel.tsx`).
+(`apps/web/app/components/Nudges.tsx`) and Reminders on the Daily Digest (`apps/web/app/today/NudgesPanel.tsx`).
 
 ## Kinds
 
@@ -13,13 +13,14 @@ invented.
 
 | Kind | What triggers it | Link |
 |---|---|---|
-| `commitment` | An open commitment from your mail (`Commitment`, found by `scan_commitments`) due in the next 24 hours, and again once it's overdue (up to 3 days back) | The email in the inbox, else Today |
+| `digest` | Your day: a morning update and one at 18:30 (docs/DIGEST.md) | The Daily Digest |
+| `commitment` | An open commitment from your mail (`Commitment`, found by `scan_commitments`) due in the next 24 hours, and again once it's overdue (up to 3 days back) | The email in the inbox, else the Daily Digest |
 | `bill` | A bill, invoice or renewal (`AdminItem`, from `scan_admin`, which now saves the due date) due in the next 3 days | The email |
 | `meeting` | A calendar event starting soon. It comes 10 minutes before by default and carries the call link if there is one | Join (the call link) or Meetings |
 | `brief` | A meeting with other people. "Prepare the brief" comes an hour before by default | Meetings, where "Prepare brief" writes it |
-| `goal` | An active goal with nothing noted for a week gets one check-in per week. A conversation goal paused by its token budget gets one nudge too | Today → Goals, or the chat |
+| `goal` | An active goal with nothing noted for a week gets one check-in per week. A conversation goal paused by its token budget gets one nudge too | Daily Digest → Goals, or the chat |
 | `task` | Background work waiting 30 minutes or more for your approval or answer, and board cards waiting for your OK | Approvals, or the chat |
-| `reminder` | A reminder you set: on Today ("Remind me to…"), by asking any agent, or through `POST /api/nudges/reminders` | Today, or the chat it was set from |
+| `reminder` | A reminder you set: on the Daily Digest ("Remind me to…"), by asking any agent, or through `POST /api/nudges/reminders` | Daily Digest, or the chat it was set from |
 
 Calendars are read through `app.meetings.service.upcoming`: Gmail and Outlook connectors, plus Composio calendars.
 Agents set reminders with the staff tool `set_reminder` (`text`, plus `when` as an ISO time or `in_minutes`). A
@@ -31,7 +32,7 @@ schedule, docs/GOALS.md).
 ## Where nudges arrive
 
 - **In the app, always.** The bell in the sidebar or top bar shows new reminders above new mail, with the count on
-  the bell. Today has the full list, the ones coming up, settings, and a box to add your own. When you open the bell,
+  the bell. The Daily Digest has the full list, the ones coming up, settings, and a box to add your own. When you open the bell,
   its reminders count as seen.
 - **In the browser.** While Lumio is open in a browser tab and you have allowed notifications ("Show reminders as
   browser notifications" in the bell), a new nudge also shows as a browser notification. Clicking it opens the link.
@@ -46,7 +47,7 @@ The last two are **pushes**. Each can be turned off. At most 6 pushes go out per
 
 ## Settings
 
-Stored per user in `nudge_states.settings`. Change them from Today → Reminders → the settings button, or with
+Stored per user in `nudge_states.settings`. Change them from the Daily Digest → Reminders → the settings button, or with
 `PATCH /api/nudges/settings`.
 
 | Setting | Default | Meaning |

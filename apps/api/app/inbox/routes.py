@@ -215,12 +215,15 @@ async def rephrase_draft(
 
 
 @router.get("/alerts")
-async def inbox_alerts(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
-    """Cards for Chief's window: mail that needs a reply and is from a key contact, urgent, or about a promise."""
-    from app.inbox.alerts import LABELS, open_alerts
+async def inbox_alerts(every: bool = False, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Mail that needs a reply, for the Daily Digest: from a key contact, urgent or about a promise first. ``every`` adds
+    the rest of the past week's mail waiting for a reply."""
+    from app.inbox.alerts import LABELS, open_alerts, other_replies
 
     names, slugs = service._connector_labels(await service.mail_connectors(db, user))
     items = await open_alerts(db, user.id)
+    if every:
+        items += await other_replies(db, user.id, {i.id for i in items})
     return {"alerts": [{**service.serialize(i, names.get(i.connector_id, ""), slugs.get(i.connector_id, "")),
                         "alert_label": LABELS.get(i.alert_reason, "")} for i in items]}
 
@@ -231,7 +234,7 @@ class AlertIn(BaseModel):
 
 @router.post("/{item_id}/alert")
 async def update_alert(item_id: uuid.UUID, body: AlertIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
-    """'Not now' on a card: it leaves Chief's window (the email stays in the inbox)."""
+    """'Not now' on a card: it leaves the Daily Digest (the email stays in the inbox)."""
     if body.state != "dismissed":
         raise HTTPException(400, "Only dismissing a card is supported.")
     try:

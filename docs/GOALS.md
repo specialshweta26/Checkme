@@ -13,13 +13,13 @@ agents sees the same list; another user never does.
   The same words twice fold into one goal.
 - **API:** `GET /api/goals` (active and proposed; `?all=true` for every goal), `POST /api/goals {text}`,
   `PATCH /api/goals/{id} {text?, status?}`. There is no delete: finished goals are `done`, dropped ones `retired`.
-- **Today:** a Goals panel under the four columns: add, edit in place, mark done, retire, and Accept or Dismiss a
+- **Daily Digest:** a Goals panel under the digest: add, edit in place, mark done, retire, and Accept or Dismiss a
   suggested goal.
 - **Agent tools:** `goals_list`, `goals_add`, `goals_update` (`app/goals/tools.py`). No delete tool.
 - **Turn context:** the active goals go into the per-turn context message (`app/agent/turn_context.py`), capped at
   about 500 tokens (2,000 chars). Proposed goals never do. A failed read leaves the block out; the turn goes on.
 - **Safety:** after a turn has read third-party content (a page, an email, a webhook), `goals_add` saves the goal as
-  `proposed`, so it waits on Today for the user's Accept, and `goals_update` can't reword or reactivate a goal.
+  `proposed`, so it waits on the Daily Digest for the user's Accept, and `goals_update` can't reword or reactivate a goal.
   Outside text can't plant a goal that then steers every later turn.
 
 ## 2. Conversation goal and token budget
@@ -72,7 +72,7 @@ model's private scratch list): it is stored, shown, and kept between turns.
 
 Every 15 minutes or more, for each user with an active goal, the worker checks what changed and weighs it against
 their goals (`app/goals/loop.py`). It runs in the worker process next to the other background loops.
-`BACKGROUND_LOOP=false` turns it off everywhere; each user can switch it off on Today.
+`BACKGROUND_LOOP=false` turns it off everywhere; each user can switch it off on the Daily Digest.
 
 - **No stacking:** a user's tick takes a lease (`loop_states.lease_until`) in one atomic `UPDATE`, only when it is due
   (15 minutes since the last). Two worker processes can't both run it, and a slow tick can't overlap the next one.
@@ -83,8 +83,8 @@ their goals (`app/goals/loop.py`). It runs in the worker process next to the oth
 - **Decide:** with no new mail, jobs or watch hits, no model is called. The calendar alone isn't news. Otherwise the
   small model returns `skip | note | escalate` for each active goal. Only well-formed decisions about known goals are
   kept.
-- **Act, safely:** a `note` is one line shown on Today. An `escalate` opens a **plan card**: a background job parked
-  as `planned`, which shows under "Needs you" on Today and on Approvals and runs only when the user starts it (then
+- **Act, safely:** a `note` is one line shown on the Daily Digest. An `escalate` opens a **plan card**: a background job parked
+  as `planned`, which shows under "Needs you" on the Daily Digest and on Approvals and runs only when the user starts it (then
   it still asks before sending or changing anything). It is capped at two per tick, with one open plan per goal. The
   loop itself never sends anything.
 - **Mark:** it moves to the end of the window only when the tick succeeds. A model error or a used-up daily
@@ -92,7 +92,7 @@ their goals (`app/goals/loop.py`). It runs in the worker process next to the oth
   count as background use.
 - **API:** `GET /api/goals/loop` (state and recent notes), `PATCH /api/goals/loop/settings {enabled}`,
   `POST /api/goals/loop/run` (Check now, at most once a minute), `PATCH /api/goals/loop/notes/{id} {status}`.
-- **Today:** a "Background check" panel under Goals: last check time, Check now, an on/off switch, notes (with
+- **Daily Digest:** a "Background check" panel under Goals: last check time, Check now, an on/off switch, notes (with
   dismiss) and proposed plans (with Review).
 
 ## 5. Morning briefing
@@ -114,17 +114,17 @@ Once a day at the user's local morning (07:30 by default, in the user's timezone
 - **Once a day:** a row lock on the user's `loop_states` row and `settings.briefed_on` (the local date) make sure two
   workers can't both write it. A briefing missed by more than 4 hours (the worker was down) waits for tomorrow. It
   covers the time since the last briefing, at most 24 hours.
-- **Settings** (`loop_states.settings`): on by default once the user has opened Today, the local time, and "Also send
+- **Settings** (`loop_states.settings`): on by default once the user has opened the Daily Digest, the local time, and "Also send
   it to WhatsApp" (off by default, needs a linked number). The send uses the channel's normal delivery: inside
   WhatsApp's 24-hour window it goes now; outside it, it is held until the user writes and a notification template
   is sent.
 - **API:** `GET /api/goals/briefing` (latest briefing and settings), `PATCH /api/goals/briefing/settings
-  {on?, time?, channel?}`, and `POST /api/goals/briefing/run` ("Brief me now": shown on Today, never sent).
-- **Today:** a Morning briefing card at the top of the row under the four columns, with Brief me now and settings.
+  {on?, time?, channel?}`, and `POST /api/goals/briefing/run` ("Brief me now": shown on the Daily Digest, never sent).
+- **Daily Digest:** a Morning briefing card at the top of the row under the digest, with Brief me now and settings.
 
 ## 6. Goal reflect
 
-Once a week, or when the user clicks "Suggest changes" on Today, a small model proposes changes to the goal list
+Once a week, or when the user clicks "Suggest changes" on the Daily Digest, a small model proposes changes to the goal list
 (`app/goals/reflect.py`). **Nothing is applied until the user accepts it.**
 
 - **Evidence:** only the user's own chat messages and the titles of work they asked for over the last 14 days. No

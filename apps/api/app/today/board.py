@@ -139,14 +139,6 @@ def _approval_line(pending) -> str:
     return title or preview
 
 
-def _mail_owner(agents: list[dict], default_id: str | None) -> dict:
-    for row in agents:
-        blob = f"{row.get('name') or ''} {row.get('title') or ''} {row.get('focus') or ''}".lower()
-        if "inbox" in blob or "mail" in blob:
-            return row
-    return _agent_map(agents).get(str(default_id or "")) or (agents[0] if agents else {})
-
-
 def assemble(
     *,
     now: datetime,
@@ -165,7 +157,7 @@ def assemble(
     default_id = next((str(a["id"]) for a in agents if a.get("kind") == "default"), None)
     if not default_id and agents:
         default_id = str(agents[0]["id"])
-    mail = _mail_owner(agents, default_id)
+    mail = by_agent.get(str(default_id or "")) or (agents[0] if agents else {})
 
     needs: list[dict] = []
     seen_need: set[str] = set()
@@ -257,6 +249,7 @@ def assemble(
             {
                 "id": f"reply:{agent_id}",
                 "kind": "reply",
+                "asks": bool(ask or pending),  # it's waiting for an answer or an OK, not just finished talking
                 **who,
                 "title": who["agent_name"],
                 "detail": detail,

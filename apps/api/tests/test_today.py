@@ -134,7 +134,7 @@ def test_today_splits_replies_work_finished_and_routines():
     need_ids = [row["id"] for row in board["needs_you"]]
     assert "job:j-wait" in need_ids
     assert "mail:m1" in need_ids
-    assert any(row["title"] == "Inbox Triage" and "Contract needs a reply" in row["detail"] for row in board["needs_you"])
+    assert any(row["title"] == "Chief" and "Contract needs a reply" in row["detail"] for row in board["needs_you"])
     assert any("Has a question for you" in row["detail"] for row in board["needs_you"] if row["id"] == "job:j-wait")
 
     work_agents = {row["agent_name"] for row in board["working"]}

@@ -452,7 +452,7 @@ async def delete_agent(db: AsyncSession, user: User, agent_id: uuid.UUID) -> Non
     The default agent cannot be deleted. The remote Letta agent is deleted when
     it is not Chief's shared id; a Letta outage does not block the local delete.
     Chat sessions, jobs, and skills for this bot are removed too, so a deleted
-    bot does not stay in Today or in Recent.
+    bot does not stay in the Daily Digest or in Recent.
     """
     row = await get_agent(db, user, agent_id)
     if row.kind == "default":

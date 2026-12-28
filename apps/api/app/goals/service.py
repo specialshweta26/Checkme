@@ -1,10 +1,10 @@
 """Long-term goals (docs/GOALS.md): what the user is working toward, shared by all of their agents.
 
 - At most ``MAX_ACTIVE`` active goals per user, each with a short stable id (``g4k2``) the agent and the app use.
-- The user adds, edits, finishes and retires goals on Today. Agents read them every turn (a small block in the turn's
+- The user adds, edits, finishes and retires goals on the Daily Digest. Agents read them every turn (a small block in the turn's
   context, ``context_block``) and can add or edit them with tools.
 - A goal an agent writes after reading third-party content (a web page, an email) can't go live on its own: it is
-  saved as ``proposed`` and waits on Today for the user's one-click accept. Proposed goals never reach the prompt.
+  saved as ``proposed`` and waits on the Daily Digest for the user's one-click accept. Proposed goals never reach the prompt.
 """
 
 from __future__ import annotations

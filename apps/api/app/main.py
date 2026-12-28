@@ -336,6 +336,9 @@ app.include_router(memory_providers_router, prefix="/api")
 from app.goals.routes import router as goals_router  # noqa: E402
 
 app.include_router(goals_router, prefix="/api")
+from app.digest.routes import router as digest_router  # noqa: E402
+
+app.include_router(digest_router, prefix="/api")
 from app.nudges.routes import router as nudges_router  # noqa: E402
 
 app.include_router(nudges_router, prefix="/api")

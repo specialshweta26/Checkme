@@ -19,7 +19,7 @@ type Settings = { on: boolean; time: string; channel: boolean; briefed_on: strin
 
 const ORDER: Bucket[] = ["highlights", "actions", "mentions", "fyi"];
 
-/** The morning briefing on Today (docs/GOALS.md): four buckets built from the user's own records, never invented.
+/** The morning briefing on the Daily Digest (docs/GOALS.md): four buckets built from the user's own records, never invented.
  * A quiet day is one line. Settings: on/off, the local time, and sending it to WhatsApp. */
 export function BriefingPanel() {
   const [briefing, setBriefing] = useState<Briefing | null>(null);

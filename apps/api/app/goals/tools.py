@@ -1,7 +1,7 @@
 """Agent tools for the user's long-term goals, and the goals block in each turn's context (docs/GOALS.md).
 
-There is no delete tool: the agent can mark a goal done or retired, and the user sees every change on Today. After the
-turn has read third-party content, a goal the agent adds or rewrites is only proposed: the user accepts it on Today.
+There is no delete tool: the agent can mark a goal done or retired, and the user sees every change on the Daily Digest. After the
+turn has read third-party content, a goal the agent adds or rewrites is only proposed: the user accepts it on the Daily Digest.
 """
 
 from __future__ import annotations
@@ -85,7 +85,7 @@ def tools(ctx: Any) -> list[StructuredTool]:
             return _dumps({"error": str(exc)})
         out: dict = {"goal": service.serialize(goal)}
         if goal.status == "proposed":
-            out["note"] = "Saved as a proposal: the user accepts it on Today. Tell them."
+            out["note"] = "Saved as a proposal: the user accepts it on the Daily Digest. Tell them."
         return _dumps(out)
 
     async def goals_update(id: str, text: str | None = None, status: str | None = None) -> str:  # noqa: A002
@@ -96,7 +96,7 @@ def tools(ctx: Any) -> list[StructuredTool]:
         if status is not None and status not in ("active", "done", "retired"):
             return _dumps({"error": "status is active, done or retired."})
         if _tainted(ctx) and (text is not None or status == "active"):
-            return _dumps({"error": "This turn read outside content, so a goal can't be rewritten now. Ask the user to change it on Today."})
+            return _dumps({"error": "This turn read outside content, so a goal can't be rewritten now. Ask the user to change it on the Daily Digest."})
         try:
             goal = await service.update_goal(ctx.db, ctx.user.id, id, text=text, status=status)
         except service.GoalError as exc:
