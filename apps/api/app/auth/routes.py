@@ -313,13 +313,17 @@ async def me(user: User = Depends(current_user), db: AsyncSession = Depends(get_
 
     conns = (await db.execute(select(Connector).where(Connector.user_id == user.id))).scalars().all()
     accounts = (await db.execute(select(Account).where(Account.user_id == user.id))).scalars().all()
+    from app.auth import access
+
+    admin = access.is_admin(user)
     return {
         "user_id": str(user.id),
         "email": user.email,
         "name": user.display_name,
         "primary_provider": user.primary_provider,
         "timezone": user.timezone,
-        "admin": __import__("app.auth.access", fromlist=["is_admin"]).is_admin(user),
+        "admin": admin,
+        "admin_setup": not admin and await access.may_claim_admin(db, user),
         "accounts": [{"provider": a.provider, "email": a.email} for a in accounts],
         "connectors": [
             {"id": str(c.id), "name": c.alias or c.name, "slug": c.slug, "provider": c.provider, "health": c.health, "enabled": c.enabled}

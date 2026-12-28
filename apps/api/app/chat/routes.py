@@ -52,6 +52,11 @@ class ChatIn(BaseModel):
     resume_request_id: str | None = None
     # Said in a voice conversation: the answer is read aloud (docs/VOICE.md).
     spoken: bool = False
+    # Picked in the message box for this message only (app/chat/picks.py): search | research | image, a connector's
+    # slug, and more thinking.
+    tool: str = ""
+    app: str = ""
+    think: bool = False
 
 
 class CancelIn(BaseModel):
@@ -303,6 +308,12 @@ async def chat(
     from app.voice.spoken import SPOKEN
 
     SPOKEN.set(bool(body.spoken))
+    from app import llm_gateway
+    from app.chat import picks
+
+    pick = picks.read(body.tool, body.app, body.think)
+    picks.PICK.set(pick)
+    llm_gateway.THINK_HARDER.set(pick.think)
     uploads = [item for item in (body.attachments or []) if isinstance(item, dict) and item.get("key")]
     if not text and not uploads:
         raise HTTPException(400, "Empty message")
@@ -354,7 +365,7 @@ async def chat(
     from app.chat import quick
 
     # Small talk gets an instant reply: no agent run, and it never stops a task that is running in this chat.
-    if quick.instant(text, uploads=bool(uploads), confirms=bool(body.confirmations), group=group is not None,
+    if not pick and quick.instant(text, uploads=bool(uploads), confirms=bool(body.confirmations), group=group is not None,
                      resuming=bool(body.resume_request_id)):  # fmt: skip
         return await _instant_reply(db, user, sess, workspace_agent, text, body.progress_id)
     from app.goals import thread as thread_goal
@@ -388,6 +399,7 @@ async def chat(
         {k: item.get(k) for k in ("key", "filename", "content_type", "kind", "download_url", "preview_url", "previewable", "size") if item.get(k) is not None}
         for item in uploads
     ]
+    user_meta = {**({"uploads": public_uploads} if public_uploads else {}), **({"pick": pick.meta()} if pick else {})} or None
     history_rows = (
         await db.execute(
             select(ChatMessage)
@@ -479,7 +491,7 @@ async def chat(
         user.id,
         request_id,
         text,
-        user_meta={"uploads": public_uploads} if public_uploads else None,
+        user_meta=user_meta,
         progress_id=body.progress_id if progress is not None else None,
         agent=workspace_agent,
         group=group,
@@ -668,7 +680,7 @@ async def chat(
                 text,
                 result["text"],
                 meta,
-                user_meta={"uploads": public_uploads} if public_uploads else None,
+                user_meta=user_meta,
                 thread=result.get("thread"),
                 working_message=working_message,
             )

@@ -885,22 +885,29 @@ input[type="search"]::-webkit-search-cancel-button { cursor: pointer; }
   box-shadow: var(--focus-ring), 10px 14px 28px rgba(22, 38, 76, 0.1);
   transform: translateY(-1px);
 }
-.composer-row {
-  display: grid;
-  grid-template-columns: 40px minmax(0, 1fr) 44px;
-  gap: 10px;
-  align-items: end;
-}
-/* With the voice button the row has four controls: give it its own column so Send stays on the same line. */
-.composer-row:has(.voice-btn) { grid-template-columns: 40px minmax(0, 1fr) 40px 44px; }
+/* Text on top, controls below: the same on a phone and a wide screen (components/ComposerMenu.tsx). */
+.composer-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+
+.composer-row > * { flex: none; }
+.composer-row > .composer-gap { flex: 1 1 0; min-width: 0; }
+.composer-row .model-picker { flex: 0 1 auto; }
+.composer-row .model-picker small { position: absolute; right: 12px; bottom: 100%; padding: 4px 8px; }
+.composer-row .select-trigger { max-width: min(240px, 42vw); min-height: 40px; }
+.composer-row .attach-icon { border-radius: 50%; }
+.composer-row .voice-btn { background: transparent; box-shadow: none; }
+.composer-row .voice-btn:hover { background: var(--lift); }
+.composer-row .send { border-radius: 50%; }
+.attach-chip-shot { width: 32px; height: 32px; border-radius: 7px; object-fit: cover; }
 .composer textarea {
+  width: 100%;
+  field-sizing: content;
   border: 0;
   border-radius: 0;
   background: transparent;
   resize: none;
-  min-height: 48px;
-  max-height: 180px;
-  padding: 10px 0;
+  min-height: 44px;
+  max-height: 200px;
+  padding: 10px 8px 6px;
   outline: none;
 }
 .composer textarea:focus-visible { outline: none; }
@@ -2676,14 +2683,12 @@ body.lumio-desktop .screen-rail.overlay.fullscreen {
   .prose pre { font-size: 0.75rem; }
   .composer-wrap { padding: 6px 10px calc(8px + env(safe-area-inset-bottom)); }
   .composer { padding: 7px; border-radius: calc(18px * var(--radius-k, 1)); }
-  .composer-row { grid-template-columns: 36px minmax(0, 1fr) 42px; gap: 6px; }
-  .composer-row:has(.voice-btn) { grid-template-columns: 36px minmax(0, 1fr) 36px 42px; }
   /* Task card header: let the buttons drop under the title instead of running off the screen. */
   .job-head { flex-wrap: wrap; row-gap: 6px; }
   .job-title { flex: 1 1 calc(100% - 70px); }
   .composer textarea { min-height: 44px; max-height: 140px; font-size: 1rem; }
   .send { width: 42px; height: 42px; }
-  .attach-icon { width: 36px; height: 42px; }
+  .attach-icon { width: 40px; height: 40px; }
   .page { padding: 20px 16px calc(36px + env(safe-area-inset-bottom)); }
 }
 
@@ -5040,6 +5045,13 @@ button.routine-tile:hover { border-color: var(--line-strong); }
 .admin-stats strong { font-size: 1.375rem; }
 .admin-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .admin-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.admin-row-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+@media (max-width: 640px) { .admin-row-actions { justify-content: flex-start; } .admin-row-actions .btn { min-height: 40px; } }
+.tasks-page > .task-card + .task-card { margin-top: 14px; }
+.admin-setup { max-width: 620px; margin-top: 16px; }
+.admin-setup ol { margin: 0; padding-left: 20px; display: grid; gap: 8px; }
+.admin-setup .btn { min-height: 44px; }
+.admin-setup .who { overflow-wrap: anywhere; }
 .admin-table { display: flex; flex-direction: column; }
 .admin-row { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line, rgba(127,127,127,.2)); }
 .row.spread { justify-content: space-between; }
@@ -5854,6 +5866,5 @@ input[type="range"].ap-range {
   .sbx-image { width: 100%; }
 }
 
-.chat-goal-slot {display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;padding-inline:8px}
+.chat-goal-slot:not(:empty) {display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;padding-inline:8px}
 .chat-goal-slot .cgoal {flex:1 1 200px;min-width:0;padding-inline:6px}
-.chat-goal-slot > label {margin-left:auto;order:2}

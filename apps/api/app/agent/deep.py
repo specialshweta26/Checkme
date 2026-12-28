@@ -6051,11 +6051,18 @@ async def _run_deep_agent(
     )
     if not getattr(get_settings(), "fast_path_enabled", True) or teammate_depth or job is not None:
         plan = fast_path.TurnPlan(fast_path.DEEP, "fast path off for this run")
+    from app.chat import picks
+
+    # What the user picked in the message box: their own message only, not a teammate's or a job's run.
+    pick = picks.PICK.get() if job is None and not teammate_depth else picks.Pick()
+    if pick.tool and not confirmations:
+        plan = fast_path.TurnPlan(pick.kind, "picked in the message box")
     timer.kind = plan.kind
     simple_turn = (
         fast_path.is_simple_turn(query, has_uploads="attachment_key=" in (query or "") or bool(images), confirmations=bool(confirmations))
         and not teammate_depth
         and job is None
+        and not pick
     )
     # Memory recall has its own database session: start it now, while connectors, the scratchpad and skills load.
     memory_task = asyncio.create_task(_load_memory_bounded(db, user, query, workspace_agent, "", light=simple_turn))
@@ -6317,6 +6324,8 @@ async def _run_deep_agent(
     )  # fmt: skip
     # Before the prompt: the rules for a left-out group are left out with its tools (app/agent/prompt_rules.py).
     ctx.hidden_tools = await tool_scope.sticky(session_id, ctx.hidden_tools, teammate_depth or job is not None)
+    if pick.group:
+        ctx.hidden_tools = [g for g in ctx.hidden_tools if g != pick.group]
     interactive = (
         job is None and connector_plan.STEP.get() is None and not teammate_depth
         and not ctx.task_state and not matched_skills
@@ -6343,7 +6352,7 @@ async def _run_deep_agent(
         hidden=ctx.hidden_tools,
         reply_style=style or "detailed",
     )
-    if not matched_skills and not ctx.task_state:
+    if not matched_skills and not ctx.task_state and not pick.tool:
         # A saved skill's own steps win over the fast-path hint.
         hint = fast_path.prompt_hint(plan, detailed=style == "detailed")
         if hint and plan.kind == fast_path.QUICK_WEB and _data_sources(ctx):
@@ -6378,7 +6387,7 @@ async def _run_deep_agent(
         candidate = await data_intent(connector_plan.request(ctx,query) or "",read_binding.local_day(ctx))
         if candidate and candidate.standalone_connector_read:
             independent = candidate
-    if not matched_skills and not ctx.task_state and not images and (not recent_files or independent) and not confirmations:
+    if not matched_skills and not ctx.task_state and not images and (not recent_files or independent) and not confirmations and not pick.tool:
         if not teammate_depth and not fresh_read:
             _lookup_start = _time.monotonic()
             plan_hint = await semantic_plans.recall(ctx, query)
@@ -6445,6 +6454,8 @@ Discover datasets inside a connector via its dataset catalog when summary tools 
         # The actions that answered questions like this before (docs/LLD.md "Action memory"): skip the catalog hunt.
         action_memory.preload(ctx, remembered)
         ctx.turn_context = (ctx.turn_context + "\n\n" + action_memory.block(remembered)).strip()
+    if pick:
+        ctx.turn_context = (ctx.turn_context + "\n\n" + picks.note(pick, ctx.connectors)).strip()
     if ctx.hidden_tools:
         ctx.turn_context = (ctx.turn_context + "\n\n" + tool_scope.context_note(ctx.hidden_tools)).strip()
     if scout_task is not None:

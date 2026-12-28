@@ -123,6 +123,7 @@ async def _migrate() -> None:
         columns, indexes = await _existing_schema(raw)
         conn = _GuardedConn(raw, columns, indexes)
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMPTZ"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_since TIMESTAMPTZ"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS memory_reset_at TIMESTAMPTZ"))
         await conn.execute(text("ALTER TABLE model_choices ADD COLUMN IF NOT EXISTS tier VARCHAR(20) DEFAULT ''"))
         # Reasoning per choice, also for Lumio's own model (a choice without a key) (docs/LLD.md "Reasoning").

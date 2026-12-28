@@ -1,6 +1,6 @@
 """The admin console's API (docs/ADMIN.md): people, today's use, invites, suspension and the audit log.
 
-Only the emails in ADMIN_EMAILS get in; anyone else gets a 404, so the console's existence isn't advertised.
+Only admins get in (app/auth/access.py); anyone else gets a 404, so the console's existence isn't advertised.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.admin import audit
@@ -28,6 +28,45 @@ async def admin_user(user: User = Depends(current_user)) -> User:
     if not access.is_admin(user):
         raise HTTPException(404, "Not found")
     return user
+
+
+@router.get("/setup")
+async def setup(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """What /admin shows someone who isn't an admin: whether they may set the console up."""
+    return {"email": user.email, "admin": access.is_admin(user), "can_claim": await access.may_claim_admin(db, user)}
+
+
+@router.post("/setup")
+async def claim(request: Request, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """The first account on this server becomes its first admin."""
+    await db.execute(text("SELECT pg_advisory_xact_lock(7316403)"))  # one claim at a time
+    if not await access.may_claim_admin(db, user):
+        raise HTTPException(403, "This Lumio already has its admin setup. Ask an admin to add you.")
+    target = await _person(db, user.id)
+    target.admin_since = datetime.now(timezone.utc)
+    audit.record(db, "admin_claimed", target.id, target.id, target=target.email, request=request)
+    await db.commit()
+    return {"ok": True}
+
+
+class AdminIn(BaseModel):
+    admin: bool
+
+
+@router.post("/users/{user_id}/admin")
+async def set_admin(user_id: uuid.UUID, body: AdminIn, request: Request, admin: User = Depends(admin_user),
+                    db: AsyncSession = Depends(get_db)):  # fmt: skip
+    target = await _person(db, user_id)
+    if target.id == admin.id:
+        raise HTTPException(400, "You can't change your own admin access. Ask another admin.")
+    if body.admin and target.suspended_at is not None:
+        raise HTTPException(400, "This account is suspended. Restore it first.")
+    if not body.admin and access.env_admin(target):
+        raise HTTPException(400, "This admin is set in ADMIN_EMAILS on the server, so remove them there.")
+    target.admin_since = datetime.now(timezone.utc) if body.admin else None
+    audit.record(db, "admin_added" if body.admin else "admin_removed", target.id, admin.id, target=target.email, request=request)
+    await db.commit()
+    return {"ok": True, "admin": access.is_admin(target)}
 
 
 def _today() -> date:
@@ -84,7 +123,7 @@ async def users(q: str = "", _: User = Depends(admin_user), db: AsyncSession = D
             "id": str(u.id), "email": u.email, "name": u.display_name, "provider": u.primary_provider,
             "created_at": u.created_at.isoformat() if u.created_at else None,
             "last_sign_in": seen[u.id].isoformat() if seen.get(u.id) else None,
-            "suspended": u.suspended_at is not None, "admin": access.is_admin(u),
+            "suspended": u.suspended_at is not None, "admin": access.is_admin(u), "env_admin": access.env_admin(u),
             "today": use.get(u.id, {}), "exempt": meter.cap_exempt(u.email),
             "over_cap": bool(not meter.cap_exempt(u.email) and ((cap_tokens and use.get(u.id, {}).get("tokens", 0) >= cap_tokens)
                              or (usd and (use.get(u.id, {}).get("cost_usd") or 0) >= usd))),

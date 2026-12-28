@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { AppShell } from "../components/AppShell";
+import { AdminSetup } from "./AdminSetup";
 import { apiError, chatHref, getMe, type Me } from "../lib";
 
 // The admin console (apps/api/app/admin/routes.py, docs/ADMIN.md): people, today's use, invites, suspension, audit log.
@@ -25,6 +26,7 @@ type Person = {
   last_sign_in: string | null;
   suspended: boolean;
   admin: boolean;
+  env_admin: boolean;
   exempt: boolean;
   over_cap: boolean;
   today: { tokens?: number; cost_usd?: number };
@@ -209,6 +211,19 @@ export default function AdminPage() {
     load(q);
   }
 
+  async function setAdmin(p: Person, admin: boolean) {
+    const ask = admin
+      ? `Make ${p.email} an admin? They can see everyone's use, invite and suspend people, and add other admins.`
+      : `Remove admin access from ${p.email}?`;
+    if (!window.confirm(ask)) return;
+    setMsg("");
+    setError("");
+    const r = await call(`/api/admin/users/${p.id}/admin`, { method: "POST", body: JSON.stringify({ admin }) });
+    if (!r.ok) setError(apiError(r.data, "That didn't work."));
+    else setMsg(admin ? `${p.email} is now an admin.` : `${p.email} is no longer an admin.`);
+    load(q);
+  }
+
   async function setSuspended(p: Person, suspended: boolean) {
     if (suspended && !window.confirm(`Suspend ${p.email}? They're signed out everywhere and their tasks stop.`)) return;
     const r = await call(`/api/admin/users/${p.id}/suspend`, { method: "POST", body: JSON.stringify({ suspended }) });
@@ -222,7 +237,7 @@ export default function AdminPage() {
         <div className="page">
           <div className="tasks-page">
             <h1>Admin console</h1>
-            <p className="muted">This page is for Lumio admins. Ask the team to add your email to ADMIN_EMAILS.</p>
+            <AdminSetup />
           </div>
         </div>
       </AppShell>
@@ -301,11 +316,20 @@ export default function AdminPage() {
                     {fmt(p.today.tokens || 0)} tokens{p.today.cost_usd ? ` · $${p.today.cost_usd.toFixed(2)}` : ""}
                     {p.exempt ? " · no cap" : p.over_cap ? " · at cap" : ""}
                   </span>
-                  {p.suspended ? (
-                    <button className="btn secondary small" onClick={() => setSuspended(p, false)}>Restore</button>
-                  ) : (
-                    <button className="btn danger small" disabled={p.id === me?.user_id} onClick={() => setSuspended(p, true)}>Suspend</button>
-                  )}
+                  <div className="admin-row-actions">
+                    {p.id === me?.user_id ? <span className="faint">You</span> : p.env_admin ? (
+                      <span className="faint">Admin set on the server</span>
+                    ) : p.admin ? (
+                      <button className="btn secondary small" onClick={() => setAdmin(p, false)}>Remove admin</button>
+                    ) : p.suspended ? null : (
+                      <button className="btn secondary small" onClick={() => setAdmin(p, true)}>Make admin</button>
+                    )}
+                    {p.suspended ? (
+                      <button className="btn secondary small" onClick={() => setSuspended(p, false)}>Restore</button>
+                    ) : p.id === me?.user_id ? null : (
+                      <button className="btn danger small" onClick={() => setSuspended(p, true)}>Suspend</button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>

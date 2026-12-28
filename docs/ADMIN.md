@@ -2,8 +2,19 @@
 
 `/admin` in the web app (`apps/web/app/admin/page.tsx`), API under `/api/admin/*` (`apps/api/app/admin/routes.py`).
 
-Only people whose email is in `ADMIN_EMAILS` (comma-separated, on `checkme-api`) can open it. Everyone else gets a
-404 from the API, and the menu item only shows for admins.
+Only admins can open it. Everyone else gets a 404 from the API, and the menu item only shows for admins.
+
+## Who is an admin
+
+- **The first admin:** while `ADMIN_EMAILS` is empty and nobody was ever made an admin, the owner of the first account on
+  the server sees **Set up admin console** in the profile menu, and **Make me the admin** at `/admin`. Nobody else can
+  do this, and it closes for good after the first time.
+- **More admins:** People → **Make admin** / **Remove admin** (`POST /api/admin/users/{id}/admin`). You can't change your
+  own access.
+- **`ADMIN_EMAILS`** (comma-separated, on `checkme-api`) always works too, for example if the only admin left. Those
+  admins can only be removed there.
+
+All of it goes to the audit log (`admin_claimed`, `admin_added`, `admin_removed`).
 
 ## What it shows
 
