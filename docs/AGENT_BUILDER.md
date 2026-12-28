@@ -370,10 +370,13 @@ Agents can build and run workflows in a conversation (`app/workflows/chat_tools.
 | --- | --- |
 | `workflow_templates` | lists templates, optionally by area |
 | `workflow_list` | the user's workflows with trigger, on/off and the last run's status |
-| `workflow_create` | proposes a workflow, from a template adapted to the request or from scratch; steps name agents by name |
-| `workflow_update` | proposes changes to a workflow named in chat (steps, trigger, mode, options, on/off) |
+| `workflow_create` | proposes a workflow from what the user asked for in words, or from a template adapted to it |
+| `workflow_update` | proposes changes, said in words, to a workflow named in chat; name and on/off directly |
 | `workflow_run` | starts a run now with optional input, like Run now |
 | `workflow_runs` | recent runs with each step's status and the output |
+
+The agent only passes on the request. `drafting.py` designs, tries and checks the steps, so chat and the Workflows page
+build the same way.
 
 **New workflows are proposals** (OpenHuman parity, group 3 phase 3):
 

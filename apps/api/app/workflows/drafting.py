@@ -39,7 +39,7 @@ SYSTEM = """You design workflows for a visual builder. Reply with one JSON objec
 
 An agent step: {"name": 2-4 words, "instruction": what to do and what to hand on, "role"?, "agent"?: one of the user's agent names (leave out for the default), "tools"?: [names from the user's tools and APIs, only to limit the step], "knowledge"?: [names of knowledge bases it should search], "hand_over"?: [agent names it may pass part of the work to], "model"?: "fast" for simple steps, "condition"?: {"type": "contains"|"not_contains"|"judge", "value": text or yes/no question}, "for_each"?: {"from": "previous"|"input"}, "retry"?: {"attempts": 2}, "output_schema"?: a JSON Schema with "type", when a step after it reads its fields}
 In a "flow" the steps are connected freely. Give every step an "id" and "after": a list of what it runs after, each {"from": step id or "trigger", "port"?: branch}. Steps with the same "after" run at the same time; a step after several waits for all of them that run. Two steps only branch, and pass on what they got: {"id", "name", "type": "if", "config": {"condition": a condition as below}} with the ports "yes" and "no", and {"id", "name", "type": "switch", "config": {"instruction": how to choose, "cases": [{"id", "name", "when"}]}} with its case ids as ports. No loops. {"name", "type": "merge", "config": {"how": "concat"|"object"|"zip"}} joins without an agent; an agent step after several steps gets all their outputs. "on_error": "continue" on a step lets the run go on when that step fails.
-A step without an agent, in flow, single, sequential and parallel only: {"name", "type": "transform", "config": {"from": "previous", "pick"?: path, "template"?: "{{field}} ..."}} | {"name", "type": "dedup", "config": {"from": "previous", "key"?: field}} (lets through only items not handled before) | {"name", "type": "code", "config": {"code": python without imports; input, prev and steps hold data; last line is the result}}
+A step without an agent, in flow, single, sequential and parallel only: {"name", "type": "transform", "config": {"from": "previous", "pick"?: path, "template"?: "{{field}} ..."}} | {"name", "type": "dedup", "config": {"from": "previous", "key"?: field}} (lets through only items not handled before) | {"name", "type": "sub_workflow", "config": {"workflow": name of another workflow the user has, "from": "previous"}} | {"name", "type": "code", "config": {"code": python without imports; input, prev and steps hold data; last line is the result}}
 
 Rules:
 - For public HTTPS JSON data, use a separate {"name":"Read items","type":"api","config":{"method":"GET","url":"https://example.com/items"}} per source. Use only URLs supplied by the user. For credentials use connected tools. Never embed secrets.
@@ -84,6 +84,7 @@ def _have(cat: dict) -> dict:
         "tools and APIs": [t["name"] for t in [*cat["tools"], *cat["apis"]]][:80],
         "knowledge bases": [{"name": k["name"], "about": k["description"]} for k in cat["knowledge"]][:20],
         "channels": [c["id"] for c in cat["channels"] if c["linked"]],
+        "workflows": [w["name"] for w in cat.get("workflows") or []][:40],
     }
 
 
@@ -105,6 +106,10 @@ def _named(body: dict, cat: dict) -> dict:
             out["hand_over"] = [names["agents"].get(i, "") for i in s["handoff"]]
         if (s.get("model") or {}).get("use"):
             out["model"] = s["model"]["use"]
+        if s.get("type") == "sub_workflow":
+            cfg = dict(s.get("config") or {})
+            other = next((w["name"] for w in cat.get("workflows") or [] if w["id"] == cfg.get("workflow_id")), "")
+            out["config"] = {**{k: v for k, v in cfg.items() if k != "workflow_id"}, "workflow": other}
         return out
 
     opts = body.get("options") or {}
@@ -145,6 +150,9 @@ def to_body(raw: dict, cat: dict, current: dict | None = None) -> tuple[dict, li
         out, gone = plugins.apply_names(out, s, cat)
         missing.extend(gone)
         old = before.get(out.get("id")) or {}
+        if out.get("type") == "sub_workflow" and isinstance(out.get("config"), dict) and out["config"].get("workflow"):
+            row = plugins.find(cat.get("workflows") or [], out["config"].pop("workflow"))
+            out["config"] = {**out["config"], "workflow_id": row["id"] if row else ""}
         # A model on the user's own key and a choice of skills aren't shown to the drafter, so a step keeps them.
         if "model" not in out and (old.get("model") or {}).get("key_id"):
             out["model"] = old["model"]

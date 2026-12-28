@@ -502,6 +502,62 @@ async def test_workflows_can_be_built_changed_and_run_from_chat(wired):
     assert names.match("workflow_create") and signal.search("set up a workflow that runs every weekday")
 
 
+async def test_chat_builds_with_the_same_checked_builder_as_the_page(wired, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.agent.confirm import read_confirm
+    from app.models import Workflow
+    from app.workflows import chat_tools as wf
+    from app.workflows import drafting
+
+    factory, calls = wired
+    user, (chief, writer) = await _user_with_agents(factory, "Writer")
+    skills = {"id": "a", "name": "Skills", "instruction": "Find skills", "after": [{"from": "trigger"}]}
+    flags = {"id": "b", "name": "Red flags", "instruction": "Find red flags", "after": [{"from": "trigger"}]}
+    ask = {"id": "c", "name": "Questions", "instruction": "Write questions", "agent": "Writer", "after": [{"from": "a"}, {"from": "b"}]}
+    answers, asked = [], []
+
+    async def model(db, who, msgs):
+        if msgs[0]["content"] == drafting.REVIEW:
+            return {"problems": []}
+        asked.append(msgs[1]["content"])
+        return answers.pop(0)
+
+    monkeypatch.setattr(drafting, "_ask", model)
+    async with factory() as db:
+        ctx = SimpleNamespace(db=db, user=user, pending=[], confirmations=[], auto_confirm=False, job=None, injections=[])
+        first = {"name": "Job advert", "mode": "flow", "steps": [skills, flags, ask], "summary": "Reads an advert.", "needs": ["Paste an advert"]}
+        answers.append(first)
+        card = await wf.request_create(ctx, request="Skills and red flags at the same time, then questions", options={"approve_before_run": True})
+        assert card["status"] == "proposed" and card["summary"] == "Reads an advert." and card["needs"] == ["Paste an advert"]
+        assert "at the same time" in asked[0]
+        row = await db.get(Workflow, __import__("uuid").UUID(card["id"]))
+        assert row.mode == "flow" and [len(s["after"]) for s in row.steps] == [1, 1, 2] and row.steps[2]["agent_id"] == str(writer.id)
+        assert row.options["approve_before_run"] and row.enabled is False
+        made = read_confirm(ctx.pending[0]["token"])["payload"]
+        assert (await wf.run_confirmed(ctx, made["tool"], made["args"]))["enabled"]
+        await db.refresh(row)
+
+        # A change in words touches only what it says: the card holds that and nothing else.
+        ctx.pending.clear()
+        answers.append({**first, "steps": [skills, flags, {**ask, "instruction": "Write ten questions"}], "options": {"memory": False}})
+        assert "text" in (await wf.request_update(ctx, "job advert", request="Write ten questions"))["preview"]
+        change = read_confirm(ctx.pending[0]["token"])["payload"]["args"]["changes"]
+        assert set(change) == {"steps"} and change["steps"][2]["instruction"] == "Write ten questions"
+        assert "open in the canvas" in asked[-1] and "Red flags" in asked[-1]
+
+        # Another workflow is named, not given by id, and only this user's can be.
+        answers.append({"name": "Weekly", "mode": "single", "steps": [{"name": "Adverts", "type": "sub_workflow", "config": {"workflow": "Job advert", "from": "input"}}]})
+        weekly = await wf.request_create(ctx, request="Run my job advert workflow")
+        sub = await db.get(Workflow, __import__("uuid").UUID(weekly["id"]))
+        assert sub.steps[0]["config"]["workflow_id"] == str(row.id) and "Job advert" in asked[-1]
+
+        # What can't be built is an error for the agent, with no card.
+        ctx.pending.clear()
+        answers.extend([{"name": "Bad", "steps": []}] * 3)
+        assert "couldn't be turned into" in (await wf.request_create(ctx, request="?"))["error"] and ctx.pending == []
+
+
 # ---------------------------------------------------------------- resumable runs (OpenHuman parity, group 3 phase 1)
 
 from app.workflows import service  # noqa: E402
