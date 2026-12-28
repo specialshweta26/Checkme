@@ -158,3 +158,12 @@ Every screen in `apps/web/app` checked in light and dark, at 1440px and 390px wi
 Still open: page titles mix the serif (most pages) and sans (sign-in form, dialogs) on purpose: serif for page
 titles, sans inside forms. Older one-off components still use some raw values; move them to tokens when you touch
 them.
+
+## Connectors
+
+`/connectors` is a directory (28 Dec 2026): search, then Available and Connected. Available shows three featured apps, the
+user's own systems (MCP server, GitHub, messaging channels, deploy keys), then the catalog grouped by each app's own
+category, five rows each with See all. Groups, order and featured apps come from the catalog's category and popularity
+order; no app or category is named in the code. Connect on a row starts the sign-in; apps that need a key, and every View,
+open the app's page (who may use it, reconnect, remove), which is a step in the browser history so Back returns to the
+list. Apps whose sign-in expired are listed first under Connected. On phones the featured cards swipe sideways.

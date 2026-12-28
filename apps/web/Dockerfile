@@ -8,4 +8,6 @@ RUN npm ci --include=dev
 COPY apps/web /app
 RUN npm run build
 EXPOSE 3000
+ARG GIT_COMMIT=""
+ENV GIT_COMMIT=$GIT_COMMIT
 CMD ["sh", "-c", "npx next start -H 0.0.0.0 -p ${PORT:-3000}"]
