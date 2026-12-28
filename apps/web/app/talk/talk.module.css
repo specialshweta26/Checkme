@@ -32,7 +32,8 @@
 .note a { color: var(--accent); }
 .field { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 52px; padding: 0 14px; border-radius: calc(14px * var(--radius-k, 1)); background: var(--lift); }
 .field span { color: var(--muted); font-size: 0.9063rem; }
-.field select { width: 100%; min-width: 0; min-height: 44px; border: 0; background-color: transparent; color: var(--text); font: inherit; font-size: 1rem; text-overflow: ellipsis; }
+.field :global(.select-trigger) { width: 100%; min-height: 44px; padding: 0; border: 0; background: none; font-size: 1rem; }
+.field :global(.select-trigger) span { color: var(--text); }
 .field em { font-style: normal; font-variant-numeric: tabular-nums; }
 .field input { min-width: 0; accent-color: var(--accent); }
 @media (max-height: 560px) { .orb { width: 96px; height: 96px; } .middle { gap: 8px; } }

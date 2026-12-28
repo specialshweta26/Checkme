@@ -3527,6 +3527,7 @@ body.app-dark .att-preview-scroll {
 .brief-settings { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin: 0 4px 10px; padding: 10px 12px; border-radius: calc(12px * var(--radius-k, 1)); background: var(--lift); font-size: 0.8125rem; color: var(--text); }
 .brief-check, .brief-time { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; flex-wrap: wrap; }
 .brief-check input { width: 18px; height: 18px; }
+.brief-time .select-trigger, .nudge-settings .select-trigger { width: auto; min-height: 36px; }
 .brief-time input { padding: 6px 8px; border-radius: calc(8px * var(--radius-k, 1)); border: 1px solid var(--line); background: var(--surface); color: var(--text); }
 .brief-settings small { color: var(--muted); font-size: 0.75rem; }
 .brief-empty { margin: 12px 8px; }
@@ -3613,7 +3614,7 @@ body.app-dark .att-preview-scroll {
 .board-card-top { display: flex; align-items: flex-start; gap: 8px; }
 .board-card-title { flex: 1; min-width: 0; display: flex; gap: 8px; align-items: baseline; border: 0; background: none; padding: 6px 0; text-align: left; font: inherit; font-size: 0.875rem; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
 .board-id { flex: none; color: var(--faint); font-size: 0.7188rem; font-weight: 650; }
-.board-status { flex: none; max-width: 140px; min-height: 34px; padding: 4px 8px; border-radius: calc(8px * var(--radius-k, 1)); border: 1px solid var(--line); background: var(--surface); color: var(--text); font-size: 0.7812rem; }
+.select-trigger.board-status { flex: none; width: auto; max-width: 140px; min-height: 34px; padding: 4px 8px; border-radius: calc(8px * var(--radius-k, 1)); border: 1px solid var(--line); background: var(--surface); color: var(--text); font-size: 0.7812rem; }
 .board-card-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--muted); font-size: 0.75rem; }
 .board-card-meta:empty { display: none; }
 .board-approve, .board-card-actions { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -4465,7 +4466,7 @@ button.routine-tile:hover { border-color: var(--line-strong); }
 
 .select-menu {
   position: fixed;
-  z-index: 200;
+  z-index: 500; /* above every dialog and the full-screen voice view (400) */
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -4495,7 +4496,7 @@ button.routine-tile:hover { border-color: var(--line-strong); }
 .select-text small { overflow: hidden; color: var(--faint); font-size: var(--text-2xs); font-weight: var(--weight-regular); text-overflow: ellipsis; white-space: nowrap; }
 .select-check { flex: none; color: var(--accent); opacity: 0; }
 .select-menu li.chosen .select-check { opacity: 1; }
-.select-scrim { position: fixed; inset: 0; z-index: 199; background: var(--scrim); animation: select-fade var(--motion-fast) both; }
+.select-scrim { position: fixed; inset: 0; z-index: 499; background: var(--scrim); animation: select-fade var(--motion-fast) both; }
 @keyframes select-fade { from { opacity: 0; } }
 .select-menu.select-sheet {
   left: 0;
