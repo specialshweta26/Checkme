@@ -106,7 +106,8 @@ The canvas draws your workflow from left to right: what starts it, each step, an
   Delete. A step's settings also list what it **runs after** and what comes **then**.
 - **Branch and join:** connect one step to several and they run at the same time. Connect several to one and it waits
   for all of them, and gets all their results.
-- **If** goes one way for yes and another for no. **Choose a path** picks the one path that fits.
+- **If** goes one way for yes and another for no. **Choose a path** picks the one path that fits. A step on a path
+  runs only when that path is taken, also when it is connected to an earlier step to read its result.
 - Point at a step (or tap it) to **duplicate** or **remove** it. **Undo** and **Redo** are beside the zoom buttons.
 - Move a step by dragging it; with a finger, hold it for a moment first. **Tidy up** lines everything up again.
 - A step with a dashed orange edge isn't connected to the start, so it won't run.

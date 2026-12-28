@@ -233,6 +233,8 @@ different models can't be searched together. A linked knowledge base uses its ow
   (`drafting._trial`). A second look then lists each thing the request asks for with the step that does it, and walks the
   draft through each case. What was asked for at the same time must be separate steps that don't wait for each other,
   which is read from the connections (`drafting._missed`).
+  A draft never branches on whether a word appears in text ("no urgent symptoms" has "urgent" in it): it checks a field
+  or asks a yes/no question. Steps that write the final result answer in plain text.
 - **In the editor:** "Describe a change" sends the open workflow as `current`. The changed version comes back unsaved,
   with **Undo change**.
 - **In any agent's chat:** `workflow_create` makes the same kind of proposal. The card shows a small diagram with

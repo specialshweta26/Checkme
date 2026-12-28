@@ -191,6 +191,7 @@ async def condition_holds(cond: dict, text: str, data: Any, decide: "Decider | N
                 ok = {"==": a == b, "!=": a != b, ">": a > b, ">=": a >= b, "<": a < b, "<=": a <= b}.get(op, False)
             else:
                 sa = "" if got is None else (got if isinstance(got, str) else json.dumps(got))
+                value = value.lower() if isinstance(got, bool) else value
                 ok = {"==": sa == value, "!=": sa != value}.get(op, False)
         if isinstance(got, list):
             shown = f"a list of {len(got)} item{'' if len(got) == 1 else 's'}"
