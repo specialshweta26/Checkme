@@ -59,6 +59,12 @@ uses its existing lifecycle. Keep provider-side spending controls enabled.
 - Database fencing protects job results. It cannot roll back external operations. Retain
   connector idempotency keys and reconcile uncertain sends, charges and deployments.
 
+## Deploys
+
+Render keeps the old worker running for some minutes beside the new one. Each worker notes its build and start time in
+Redis on every scan (`app/jobs/handover.py`), and one that sees a newer build alive takes no more jobs or workflow runs.
+It finishes what it has. The note expires after 20 seconds, so if the new worker dies the old one carries on.
+
 ## Scaling out
 
 The first extra replica can run PROCESS_ROLE=executor with JOB_POOL=all alongside the
