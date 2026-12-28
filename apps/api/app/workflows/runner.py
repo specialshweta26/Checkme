@@ -13,6 +13,7 @@ from sqlalchemy import event, func, or_, and_, select, update
 
 from app.config import get_settings
 from app.jobs.dispatch import workflow_ready
+from app.jobs.handover import superseded
 from app.db import SessionLocal
 from app.models import AgentJob, ChatMessage, ChatSession, User, Workflow, WorkflowRun, WorkflowSeen, WorkspaceAgent
 from app.security import random_token
@@ -812,7 +813,7 @@ async def workflow_worker():
         workflow_ready.clear()
         try:
             free = max(1, get_settings().workflow_concurrency) - len(_tasks)
-            if free > 0:
+            if free > 0 and not await superseded("workflows"):
                 async with SessionLocal() as db:
                     ids = await db.scalars(select(WorkflowRun.id).where(
                         WorkflowRun.status == "queued"

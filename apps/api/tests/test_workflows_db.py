@@ -50,6 +50,9 @@ def wired(factory, monkeypatch):  # noqa: F811
 
         return decide
 
+    # The scheduler also starts due workflows that other tests left in the database; no worker runs here to pick up a
+    # run that found every slot taken.
+    monkeypatch.setattr(runner.get_settings(), "workflow_concurrency", 50)
     monkeypatch.setattr(runner, "SessionLocal", factory)
     monkeypatch.setattr(runner, "make_step_runner", fake_runner)
     monkeypatch.setattr(runner, "make_decider", fake_decider)

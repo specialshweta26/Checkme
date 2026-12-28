@@ -20,6 +20,7 @@ from sqlalchemy import and_, func, or_, select, update
 
 from app.config import get_settings
 from app.jobs.dispatch import LostClaim
+from app.jobs.handover import superseded
 from app.jobs import computer_lock, service
 from app.jobs.runner import run_job
 from app.models import AgentJob
@@ -335,7 +336,7 @@ async def worker_loop(session_factory: Callable | None = None) -> None:
                     login_poll = asyncio.create_task(_poll_logins(session_factory), name="login-poll")
                 for task in [t for t in active if t.done()]:
                     active.pop(task, None)
-                picked = await claim(session_factory, MAX_CONCURRENT - len(active), tokens=True)
+                picked = [] if await superseded("jobs") else await claim(session_factory, MAX_CONCURRENT - len(active), tokens=True)
                 for job_id, user_id, lease in picked:
                     task = asyncio.create_task(_run_one(session_factory, job_id, user_id, lease), name=f"job-{job_id}")
                     active[task] = user_id
