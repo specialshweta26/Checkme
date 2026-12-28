@@ -31,7 +31,7 @@ agents sees the same list; another user never does.
 
 ### Check-ins: the assistant writes first (`app/goals/coach.py`)
 
-- **When:** `goals.checkin_at`. A worker loop claims due goals every 45 seconds with a 10 minute lease, so one worker writes. A goal
+- **When:** `goals.checkin_at`. A worker loop claims due goals every 15 seconds with a 10 minute lease, so one worker writes. A goal
   typed on a page is due after 30 seconds: the first message opens the planning. An active goal nobody follows is picked up once it has
   been still for a week.
 - **What it reads:** the goal, its plan and log, the last messages of its chat, what its routines last found, reminders coming and the next
@@ -41,6 +41,8 @@ agents sees the same list; another user never does.
   set up in chat, with the user.
 - **Where it lands:** in the goal's chat, as a normal message the user answers, and as a `goal` nudge (docs/NUDGES.md). That chat's turns
   carry the goal in full and always have the goal tools, so an answer as short as "89.4" is logged.
+- **A promise is kept:** a time settled in chat ("follow up in 2 minutes", `coach.agreed_at`) goes out then, in quiet hours too, with its
+  notification, and always with a message. It waits only while a reply is being written in that chat. The rules below are for the others.
 - **Restraint:** quiet hours unless the user asked for that hour, not while they are writing in that chat, at most four a day over all goals,
   the background budget. After three unanswered in a row it writes at most weekly; after five it rests until they come back to the goal.
 - **Ending:** done, paused or deleted goals pause their routines and drop their reminders; starting again resumes the routines.

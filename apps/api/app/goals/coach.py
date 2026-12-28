@@ -29,8 +29,9 @@ from app.security import random_token
 
 log = logging.getLogger(__name__)
 
-TICK_S = 45
+TICK_S = 15
 BATCH = 20
+AT_ONCE = 4  # check-ins written side by side, so one person's doesn't wait for another's
 LEASE = timedelta(minutes=10)
 FIRST_AFTER = timedelta(seconds=30)  # a goal typed on its own page: the assistant writes to plan it almost at once
 STALE = timedelta(days=7)  # an older goal nobody follows is picked up after this long without a change
@@ -44,6 +45,14 @@ MAX_LINKS = 30
 
 
 TALKING = timedelta(minutes=5)  # they are in that chat right now: don't write over them
+MOMENT = timedelta(seconds=20)  # an agreed check-in waits this long at a time for a reply that is still being written
+
+
+def _agreed(goal: Goal, now: datetime) -> bool:
+    """Whether this check-in is at a time settled with the user in chat ("follow up in 2 minutes"). It is a promise: it
+    goes out then, whatever the rules for unasked messages say."""
+    at = (goal.coach or {}).get("agreed_at")
+    return bool(at) and datetime.fromisoformat(at) <= now
 
 
 def _quietly(goal: Goal) -> None:
@@ -133,6 +142,7 @@ async def save_plan(db: AsyncSession, user: User, short_id: str, *, about: str |
         coach["session_id"], coach["agent_id"] = str(session_id), str(agent_id) if agent_id else None
     if at is not None:
         goal.checkin_at = at
+        coach["agreed_at"] = at.isoformat()
         coach.pop("off", None)
         coach.pop("resting", None)
     elif goal.checkin_at is None and goal.status == "active" and not coach.get("off"):
@@ -281,6 +291,7 @@ async def set_check_ins(db: AsyncSession, user_id, short_id: str, on: bool) -> G
         goal.checkin_at = goal.checkin_at or nudges.now_utc() + timedelta(days=1)
     else:
         coach["off"] = True
+        coach.pop("agreed_at", None)
         goal.checkin_at = None
     goal.coach = coach
     await db.commit()
@@ -445,6 +456,10 @@ PICK_UP = (
     "THIS TIME: they wrote this goal down a while ago and nobody has followed it since. Ask, lightly, whether it still matters, "
     "with one question that would get it moving."
 )
+PROMISED = (
+    "THIS TIME: you agreed with them in chat to follow up at exactly this time. Always send. Follow up on what you last talked "
+    "about there. Then go back to the usual rhythm for next_check_in. {unanswered}"
+)
 USUAL = "THIS TIME: a check-in. {unanswered}"
 
 
@@ -463,10 +478,10 @@ def build_prompt(user: User, agent_name: str, goal: Goal, data: dict, settings: 
     if settings.get("quiet") and not coach.get("any_hour"):
         quiet = f"They don't want to be disturbed between {settings['quiet_start']} and {settings['quiet_end']}: never pick a time in there."
     missed = int(coach.get("unanswered") or 0)
-    if not plan.get("steps") and not coach.get("about") and not coach.get("last_at"):
+    if not plan.get("steps") and not coach.get("about") and not coach.get("last_at") and not _agreed(goal, now):
         moment = PICK_UP if data.pop("old", False) else FIRST
     else:
-        moment = USUAL.format(unanswered=f"Your last {missed} message(s) about it got no answer." if missed else "")
+        moment = (PROMISED if _agreed(goal, now) else USUAL).format(unanswered=f"Your last {missed} message(s) about it got no answer." if missed else "")
     data.pop("old", None)
     return PROMPT.format(
         agent=agent_name or "Lumio", name=user.display_name or "the user", now=now.astimezone(nudges.zone(tz)).isoformat(timespec="minutes"),
@@ -575,12 +590,23 @@ async def _answered(db: AsyncSession, goal: Goal) -> bool:
     return bool((await db.execute(q)).scalar_one())
 
 
-async def _talking(db: AsyncSession, coach: dict, now: datetime) -> bool:
+async def _talking(db: AsyncSession, coach: dict, now: datetime) -> datetime | None:
+    """While they are writing in the goal's chat: when that will have been quiet for long enough."""
+    if not coach.get("session_id"):
+        return None
+    q = select(func.max(ChatMessage.created_at)).where(ChatMessage.session_id == uuid.UUID(coach["session_id"]), ChatMessage.role == "user",
+                                                       ChatMessage.created_at > now - TALKING)  # fmt: skip
+    last = (await db.execute(q)).scalar_one()
+    return max(last + TALKING, now + MOMENT) if last else None
+
+
+async def _replying(db: AsyncSession, coach: dict, now: datetime) -> bool:
+    """An agent is writing a reply in the goal's chat at this moment."""
     if not coach.get("session_id"):
         return False
-    q = select(func.count()).select_from(ChatMessage).where(ChatMessage.session_id == uuid.UUID(coach["session_id"]), ChatMessage.role == "user",
-                                                            ChatMessage.created_at > now - TALKING)  # fmt: skip
-    return bool((await db.execute(q)).scalar_one())
+    q = select(ChatMessage.id).where(ChatMessage.session_id == uuid.UUID(coach["session_id"]), ChatMessage.role == "assistant",
+                                     ChatMessage.meta.contains({"in_progress": True}), ChatMessage.created_at > now - TALKING).limit(1)  # fmt: skip
+    return (await db.execute(q)).scalar_one_or_none() is not None
 
 
 async def _sent_today(db: AsyncSession, user_id, now: datetime) -> int:
@@ -602,16 +628,19 @@ async def check_in(session_factory: Callable, goal_id: int, now: datetime, *, mo
         new = bool(goal.created_at and now - goal.created_at < timedelta(days=1)) and not (goal.coach or {}).get("last_at")
         settings = nudges.settings_of(await nudges.get_state(db, user.id))
         tz, coach = user.timezone or "", goal.coach or {}
-        later = None
-        if not nudges.kind_on(settings, "goal"):
+        later, agreed = None, _agreed(goal, now)
+        if agreed:
+            if await _replying(db, coach, now):
+                later = now + MOMENT
+        elif not nudges.kind_on(settings, "goal"):
             later = now + timedelta(hours=12)
         elif not coach.get("any_hour") and nudges.in_quiet(settings, tz, now) and not new:
             later = nudges.quiet_ends(settings, tz, now)
-        elif await _talking(db, coach, now):
-            later = now + 2 * TALKING
+        elif (quiet_at := await _talking(db, coach, now)) is not None:
+            later = quiet_at
         elif not new and await _sent_today(db, user.id, now) >= (MAX_A_DAY if coach else 1):
             later = nudges.next_morning(settings, tz, now)
-        elif await over_budget(db, user.id):
+        if later is None and await over_budget(db, user.id):
             later = now + timedelta(hours=2)
         if later is not None:
             goal.checkin_at = later
@@ -627,17 +656,23 @@ async def check_in(session_factory: Callable, goal_id: int, now: datetime, *, mo
         await db.commit()
         with metered(user.id, "memory"):
             answer = parse_answer(await (model or ask_model)(prompt))
+        if agreed and not answer["send"]:
+            if not answer["message"]:
+                raise ValueError("The model had nothing to say at an agreed time.")
+            answer["send"] = True
     async with session_factory() as db:
         goal = (await db.execute(select(Goal).where(Goal.id == goal_id).with_for_update())).scalar_one_or_none()
         if goal is None or goal.status != "active" or goal.updated_at != stamp:
             # They changed it, or talked about it, while we were thinking: that talk is the check-in.
-            if goal is not None and goal.checkin_at and goal.checkin_at <= now + LEASE:
-                goal.checkin_at = now + SOONEST
+            # Only our own hold on it is replaced: "in another 2 minutes", said just now, stands.
+            if goal is not None and goal.checkin_at == now + LEASE:
+                goal.checkin_at = now + (MOMENT if _agreed(goal, now) else SOONEST)
                 _quietly(goal)
             await db.commit()
             return {"sent": False, "changed": True}
         coach = {**(goal.coach or {}), "session_id": str(sess_id), "agent_id": str(agent_id)}
         coach.pop("fails", None)
+        coach.pop("agreed_at", None)
         if answer["headline"]:
             coach["headline"] = answer["headline"]
         if answer["send"]:
@@ -648,7 +683,7 @@ async def check_in(session_factory: Callable, goal_id: int, now: datetime, *, mo
             await db.execute(update(WorkspaceAgent).where(WorkspaceAgent.id == agent_id).values(unread=True))
             await nudges.add(db, goal.user_id, kind="goal", key=f"goal:{goal.id}:checkin:{now:%Y%m%dT%H%M%S}", title=goal.text, body=answer["notification"],
                              href=f"/chat?agent={agent_id}&c={sess_id}", action="Reply",
-                             source={"goal_id": goal.short_id, "checkin": True, "any_hour": bool(coach.get("any_hour"))})  # fmt: skip
+                             source={"goal_id": goal.short_id, "checkin": True, "any_hour": agreed or bool(coach.get("any_hour"))})  # fmt: skip
             coach.update(last_at=now.isoformat(), last_message=answer["message"], unanswered=unanswered)
         if unanswered >= REST_AFTER:
             coach["resting"] = True
@@ -683,14 +718,18 @@ async def run_once(session_factory: Callable, now: datetime | None = None, *, mo
     now = now or nudges.now_utc()
     async with session_factory() as db:
         ids = await claim_due(db, now)
-    sent = 0
-    for goal_id in ids:
-        try:
-            sent += bool((await check_in(session_factory, goal_id, now, model=model, calendar=calendar)).get("sent"))
-        except Exception as exc:  # noqa: BLE001 - one goal must not stop the others; the lease brings it back
-            log.warning("goal check-in %s failed: %s", goal_id, type(exc).__name__, exc_info=True)
-            await _failed(session_factory, goal_id, now)
-    return sent
+    slots = asyncio.Semaphore(AT_ONCE)
+
+    async def one(goal_id: int) -> bool:
+        async with slots:
+            try:
+                return bool((await check_in(session_factory, goal_id, now, model=model, calendar=calendar)).get("sent"))
+            except Exception as exc:  # noqa: BLE001 - one goal must not stop the others; the lease brings it back
+                log.warning("goal check-in %s failed: %s", goal_id, type(exc).__name__, exc_info=True)
+                await _failed(session_factory, goal_id, now)
+                return False
+
+    return sum(await asyncio.gather(*(one(i) for i in ids)))
 
 
 async def _failed(session_factory: Callable, goal_id: int, now: datetime) -> None:
@@ -700,7 +739,8 @@ async def _failed(session_factory: Callable, goal_id: int, now: datetime) -> Non
             return
         fails = int((goal.coach or {}).get("fails") or 0) + 1
         goal.coach = {**(goal.coach or {}), "fails": fails}
-        goal.checkin_at = now + (LEASE if fails < 3 else timedelta(days=1))
+        soon = timedelta(minutes=1) if _agreed(goal, now) else LEASE
+        goal.checkin_at = now + (soon if fails < 3 else timedelta(days=1))
         _quietly(goal)
         await db.commit()
 

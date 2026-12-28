@@ -102,3 +102,12 @@ def test_table_report_without_generated_metadata():
         skipped = {"route": "deep", "text": table, **extra}
         ensure_table_report(skipped)
         assert "followups" not in skipped
+
+
+def test_the_tag_in_square_brackets_is_never_shown():
+    from app.agent.followups import visible_draft
+
+    line = '[LUMIO_NEXT]{"drafts":["Draft a warm message"],"report":null}[/LUMIO_NEXT]'
+    assert split("Your goal is set.\n\n" + line) == ("Your goal is set.", {"report": None, "drafts": ["Draft a warm message"]})
+    assert split('Done.\n[LUMIO_NEXT]{"drafts":[],"report":null}[/LUMIO_NEXT]') == ("Done.", {})
+    assert visible_draft("Your goal is set.\n[LUMIO_N") == "Your goal is set." and visible_draft("See [1]") == "See [1]"

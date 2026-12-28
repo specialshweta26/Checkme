@@ -288,3 +288,52 @@ async def test_a_goal_that_uses_health_data_reads_it_at_check_ins(factory):
         assert "health_read" in await coach.turn_note(db, user, uuid.uuid4(), [goal], NOW) or goal.coach.get("session_id") is None
         data = await coach.gather(db, user, goal, NOW, None)
     assert "health_from_their_phone" not in plain and data["health_from_their_phone"]["measures"]["steps"]["latest"] == 6123
+
+
+async def test_a_follow_up_asked_for_in_chat_comes_on_time(factory):
+    """"Follow up in 2 minutes", at night, while still in that chat: it goes out then, with its notification."""
+    from app.goals import coach
+    from app.models import ChatMessage, Nudge
+
+    user = await _user(factory, NOW)
+    goal = await _goal(factory, user)
+    await coach.check_in(factory, goal.id, NOW, model=_says())  # so it isn't new any more
+    sess = uuid.UUID((await _get(factory, goal)).coach["session_id"])
+    due = NIGHT + timedelta(minutes=2)
+    async with factory() as db:
+        db.add_all([ChatMessage(session_id=sess, user_id=user.id, role="user", content="Follow up in 2 min", created_at=NIGHT),
+                    ChatMessage(session_id=sess, user_id=user.id, role="assistant", content="", created_at=NIGHT, meta={"in_progress": True})])
+        await coach.save_plan(db, user, goal.short_id, next_check_in=due.isoformat())
+        await db.commit()
+    model = _says(send=False, message="Two minutes are up: how did it go?")
+    held = await coach.check_in(factory, goal.id, due, model=model)
+    assert held == {"sent": False, "later": due + coach.MOMENT} and not model.prompts  # its reply is still being written
+    async with factory() as db:
+        reply = (await db.execute(select(ChatMessage).where(ChatMessage.session_id == sess, ChatMessage.meta.contains({"in_progress": True})))).scalar_one()
+        reply.content, reply.meta = "I will.", {}
+        await db.commit()
+    assert await coach.run_once(factory, due + coach.MOMENT, model=model) == 1
+    assert "agreed with them" in model.prompts[0] and (await _messages(factory, user))[-1].content.startswith("Two minutes")
+    async with factory() as db:
+        last = (await db.execute(select(Nudge).where(Nudge.user_id == user.id).order_by(Nudge.id.desc()).limit(1))).scalar_one()
+        assert last.source["any_hour"] is True
+    assert "agreed_at" not in (await _get(factory, goal)).coach  # kept once; the usual rules hold again
+    assert "later" in await coach.check_in(factory, goal.id, due + timedelta(minutes=30), model=model)
+
+
+async def test_a_new_time_given_while_it_was_writing_stands(factory):
+    from app.goals import coach
+
+    user = await _user(factory, NOW)
+    goal = await _goal(factory, user)
+    async with factory() as db:
+        await coach.claim_due(db, NOW)
+    soon = NOW + timedelta(minutes=2)
+
+    async def model(prompt):
+        async with factory() as db:
+            await coach.save_plan(db, user, goal.short_id, next_check_in=soon.isoformat())
+        return json.dumps({"send": True, "message": "Hi", "next_check_in": ""})
+
+    assert (await coach.check_in(factory, goal.id, NOW, model=model)) == {"sent": False, "changed": True}
+    assert (await _get(factory, goal)).checkin_at == soon
