@@ -210,6 +210,12 @@ async def set_reminder(db: AsyncSession, user, text: str, when: datetime, *, hre
         raise ValueError("Say what to remind you about.")
     if when.tzinfo is None:
         when = when.replace(tzinfo=zone(user.timezone or ""))
+    # The same words for the same minute are one reminder, not two notifications at once.
+    q = select(Nudge).where(Nudge.user_id == user.id, Nudge.kind == "reminder", Nudge.status == "pending",
+                            Nudge.notify_at >= when - timedelta(seconds=59), Nudge.notify_at <= when + timedelta(seconds=59))  # fmt: skip
+    for row in (await db.execute(q)).scalars():
+        if row.title.casefold() == text.casefold():
+            return row
     nid = await add(db, user.id, kind="reminder", key=f"reminder:{uuid.uuid4()}", title=text, body="",
                     href=href or "/digest", action="Open", due_at=when, notify_at=when, source=source or {})  # fmt: skip
     await db.commit()

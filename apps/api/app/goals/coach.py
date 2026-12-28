@@ -175,6 +175,8 @@ async def link(db: AsyncSession, user_id, short_id: str, kind: str, ref: str, ti
         await db.rollback()
         return
     coach = dict(goal.coach or {})
+    if any(x.get("kind") == kind and str(x.get("ref")) == str(ref) for x in coach.get("links") or []):
+        return  # already there: asked for twice
     coach["links"] = _with_link(coach, kind, ref, title)
     goal.coach = coach
     note(db, goal, {"routine": "Routine set up", "reminder": "Reminder set"}.get(kind, "Added"), title)
@@ -310,6 +312,10 @@ async def turn_note(db: AsyncSession, user: User, session_id, goals: list[Goal],
             lines.append(f"Check-ins agreed: {coach['rhythm']}")
         if g.checkin_at:
             lines.append(f"Next check-in: {local_text(g.checkin_at, user.timezone or '')}")
+        running = [f"reminder “{_clip(r.title, 80)}” at {local_text(r.notify_at, user.timezone or '')}" for r in await reminders_of(db, g)]
+        running += [f"routine “{_clip(t.title, 80)}” ({t.status})" for t in await routines_of(db, g)]
+        if running:
+            lines.append("Already set up, don't set these up again: " + "; ".join(running[:10]))
         log_lines = await activity(db, user.id, g.short_id, 8)
         if log_lines:
             lines.append("Log, newest first: " + "; ".join(f"{x['at'][:10]} {x['title']}{': ' + x['detail'] if x['detail'] else ''}" for x in log_lines))

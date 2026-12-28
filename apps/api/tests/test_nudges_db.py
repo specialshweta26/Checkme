@@ -284,3 +284,14 @@ async def test_run_once_scans_signed_in_users(factory, pushes):
         assert (await db.get(NudgeState, user.id)) is not None
         count = (await db.execute(select(func.count()).select_from(Nudge).where(Nudge.user_id == user.id))).scalar_one()
     assert count == 0  # the commitment is long overdue by then: not nudged on a first scan
+
+
+async def test_the_same_reminder_asked_for_twice_comes_once(factory):
+    from app.nudges import service
+
+    user = await _user(factory)
+    async with factory() as db:
+        first = await service.set_reminder(db, user, "Cook dinner", LATE)
+        assert (await service.set_reminder(db, user, "cook dinner", LATE)).id == first.id
+        assert (await service.set_reminder(db, user, "Call mom", LATE)).id != first.id
+        assert (await service.set_reminder(db, user, "Cook dinner", LATE + timedelta(days=1))).id != first.id

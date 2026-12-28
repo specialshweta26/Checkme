@@ -197,6 +197,7 @@ async def test_plan_from_chat_links_and_stopping_with_the_goal(factory):
         assert {x["kind"] for x in page["running"]} == {"routine", "reminder"}
         assert [a["title"] for a in page["activity"]] == ["Weighed in at 89.4 kg", "Routine set up", "Reminder set"]
         note = await coach.turn_note(db, user, sess.id, [goal])
+        assert "Already set up" in note and "reminder “" in note and "routine “" in note
         assert "90 kg today" in note and "89.4" in note and await tools.followed_here(ctx)
 
         await service.update_goal(db, user.id, gid, status="done")
