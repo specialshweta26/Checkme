@@ -90,15 +90,55 @@ async function call(path: string, init?: RequestInit) {
   return data;
 }
 
-function SyncLine({ sync }: { sync: Sync }) {
-  if (!sync.on && !sync.saved && !sync.conversation_turns && !sync.waiting) return null;
-  const there = `${sync.saved} ${sync.saved === 1 ? "memory" : "memories"} and ${sync.conversation_turns} chat ${sync.conversation_turns === 1 ? "reply" : "replies"} there`;
+function SyncPanel({ sync, busy, onRefresh }: { sync: Sync; busy: boolean; onRefresh: () => void }) {
+  const there = sync.saved + sync.conversation_turns;
+  const [dot, state] = sync.problems.length
+    ? ["paused", "Needs attention"]
+    : sync.waiting
+      ? ["active", "Copying"]
+      : sync.on
+        ? ["ok", "Up to date"]
+        : ["", there ? "Off: nothing new is sent" : "Off"];
   return (
-    <p className="muted" role="status">
-      Long-term copy in Memoryx: {sync.waiting ? `${sync.waiting} waiting to be sent or removed` : "up to date"}, {there}.{" "}
-      {sync.problems[0] ? `${sync.problems[0].why} ` : ""}
-      <a href="/knowledge">Memory settings</a>
-    </p>
+    <section className="wf-section stack memory-sync" aria-label="Long-term copy in Memoryx">
+      <div className="row memory-sync-head">
+        <strong>Long-term copy in Memoryx</strong>
+        <span className={`status-dot ${dot}`} role="status">
+          {state}
+        </span>
+      </div>
+      {sync.on || there || sync.waiting ? (
+        <dl>
+          <div>
+            <dt>Memories saved</dt>
+            <dd>{sync.saved}</dd>
+          </div>
+          <div>
+            <dt>Chat replies saved</dt>
+            <dd>{sync.conversation_turns}</dd>
+          </div>
+          <div>
+            <dt>Waiting to be sent or removed</dt>
+            <dd>{sync.waiting}</dd>
+          </div>
+        </dl>
+      ) : (
+        <p className="muted">None of your agents keeps a copy in Memoryx. Choose which ones do in Memory settings.</p>
+      )}
+      {sync.problems.map((p) => (
+        <p key={p.why} className="err">
+          {p.count} waiting: {p.why}
+        </p>
+      ))}
+      <div className="row">
+        <button className="btn secondary" type="button" disabled={busy} onClick={onRefresh}>
+          {busy ? "Checking…" : "Refresh"}
+        </button>
+        <a className="btn secondary" href="/knowledge">
+          Memory settings
+        </a>
+      </div>
+    </section>
   );
 }
 
@@ -332,7 +372,6 @@ export default function MemoryPage() {
                 What your assistant uses when it drafts replies, summarises mail and prepares you for meetings. Add what it should know, correct
                 what's wrong, or remove anything. Only you can see this page.
               </p>
-              {sync ? <SyncLine sync={sync} /> : null}
             </div>
             <div className="row">
               <a className="btn secondary" href="/api/memory/download" download>
@@ -384,6 +423,10 @@ export default function MemoryPage() {
                 </button>
               </div>
             </section>
+          ) : null}
+
+          {sync ? (
+            <SyncPanel sync={sync} busy={busy === "sync"} onRefresh={() => act("sync", async () => setSync(await call("/api/memory/sync")))} />
           ) : null}
 
           <div className="tasks-toolbar">

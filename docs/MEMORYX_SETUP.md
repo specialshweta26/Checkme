@@ -85,17 +85,14 @@ memories.
 1. Tell an agent that uses Memoryx: *Remember that my test colour is teal.*
 2. Within a minute, open Memoryx → **Admin console → Agent activity**. You should see the memory and the chat, with the
    user, the agent's name and the conversation. Click any of them to filter.
-3. In Lumio, open **Profile → What I know**. The line under the title is the state of the copy, for example *Long-term copy
-   in Memoryx: up to date, 12 memories and 30 chat replies there.*
+3. In Lumio, open **Profile → What I know**. The panel **Long-term copy in Memoryx** shows:
 
-| It says | Meaning |
+| In the panel | Meaning |
 | --- | --- |
-| *up to date* | Everything that should be in Memoryx is there |
-| *3 waiting to be sent or removed* | Lumio is still working on them. Reload in a minute or two; it should reach *up to date* |
-| A reason after it | Why they wait. See "When something is wrong" |
-| No line at all | None of your agents uses Memoryx: do step 4 |
-
-For developers, `GET /api/memory/sync` returns the same as data.
+| *Up to date*, *Copying*, *Needs attention* or *Off* | The state of the copy. *Off*: none of your agents uses Memoryx, so do step 4 |
+| Memories saved, Chat replies saved | What is in Memoryx now |
+| Waiting to be sent or removed | Lumio is still working on these. Choose **Refresh** in a minute or two; it should fall to 0 |
+| A line in red | Why some wait, and how many. See "When something is wrong" |
 
 4. Say *Forget my test colour.* The memory and the chat turn disappear from Memoryx within a few minutes. The activity log
    keeps its own entry until it expires (90 days unless the server changes it).
