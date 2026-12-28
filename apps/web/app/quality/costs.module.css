@@ -1,6 +1,6 @@
 .panel{background:var(--surface);margin:18px 0;padding:20px;border:1px solid color-mix(in srgb,currentColor 15%,transparent);border-radius:18px;min-width:0;font-variant-numeric:tabular-nums}
 .head{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap}
-.panel h2{font-size:20px;margin:0}
+.panel h2{margin:0}
 .panel small,.panel p{display:block;font-size:12px;opacity:.8;line-height:1.55}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:10px;margin:17px 0}
 .tiles div{padding:14px;background:color-mix(in srgb,currentColor 5%,transparent);border-radius:12px}

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { apiError, getMe, type Me } from "../lib";
 import { Select } from "../components/Select";
+import { PageHead } from "../components/PageHead";
 
 // Saved browser runs (docs/BROWSING.md "Healing saved runs"): a finished browser task or a taught skill's
 // recording, replayed without a model call per step. Exact steps replay by selector; AI steps are sentences the
@@ -289,17 +290,10 @@ export default function SavedRunsPage() {
     <AppShell me={me} current="runs">
       <div className="page">
         <div className="tasks-page">
-          <div className="page-hero">
-            <div>
-              <span className="eyebrow">Profile</span>
-              <h1>Saved runs</h1>
-              <p className="muted">
-                Browser work the assistant learned, replayed step by step without guessing. Exact steps repeat the same clicks; AI steps
-                are sentences it works out on the page each time. When a site changes, the run fixes itself and the fix waits here for
-                you.
-              </p>
-            </div>
-          </div>
+          <PageHead
+            page="runs"
+            lead={<>Browser work the assistant learned, replayed step by step without guessing. Exact steps repeat the same clicks; AI steps are sentences it works out on the page each time. When a site changes, the run fixes itself and the fix waits here for you.</>}
+          />
 
           <div className="tasks-toolbar">
             <div className="tasks-tabs">

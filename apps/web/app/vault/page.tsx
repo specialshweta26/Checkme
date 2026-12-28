@@ -5,6 +5,7 @@ import { AppShell } from "../components/AppShell";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { IconLock, IconPlus, IconVault } from "../components/ProfileIcons";
 import { apiError, getMe, loadWorkspace, relativeTime, type Me, type WorkspaceAgent } from "../lib";
+import { PageHead } from "../components/PageHead";
 
 // Vault (apps/api/app/browser_runs/logins.py): sign-ins the agents use on sites that have no connector. Encrypted
 // with the app key before they are stored; the browser types them, the model only ever sees {{login_password}}.
@@ -168,22 +169,14 @@ export default function VaultPage() {
     <AppShell me={me} current="vault">
       <div className="page">
         <div className="tasks-page">
-          <section className="vault-hero">
-            <span className="vault-mark" aria-hidden>
-              <IconVault size={28} />
-            </span>
-            <div className="vault-hero-copy">
-              <span className="eyebrow">Profile</span>
-              <h1>Vault</h1>
-              <p>
-                Sign-ins your agents use on sites that have no connector, such as a supplier portal or a government site. Add them once
-                here, never in chat, and choose which agents may use each one.
-              </p>
-            </div>
-            <button className="btn large" type="button" onClick={() => { setNotice(""); setForm({ ...EMPTY }); }}>
+          <PageHead
+            page="vault"
+            lead={<>Sign-ins your agents use on sites that have no connector, such as a supplier portal or a government site. Add them once here, never in chat, and choose which agents may use each one.</>}
+          >
+            <button className="btn" type="button" onClick={() => { setNotice(""); setForm({ ...EMPTY }); }}>
               <IconPlus size={16} /> Add sign-in
             </button>
-          </section>
+          </PageHead>
 
           {error ? <p className="err">{error}</p> : null}
           {notice ? <p className="notice">{notice}</p> : null}

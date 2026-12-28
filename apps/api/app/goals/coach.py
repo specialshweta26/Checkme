@@ -99,9 +99,15 @@ def merge_steps(old: list[dict] | None, texts: list[str]) -> list[dict]:
     return out
 
 
+def as_icon(value: str) -> str:
+    """One emoji (it can be several code points), or nothing when it is a word."""
+    text = str(value or "").strip()
+    return text if 0 < len(text) <= 8 and not any(ch.isascii() or ch.isalpha() for ch in text) else ""
+
+
 async def save_plan(db: AsyncSession, user: User, short_id: str, *, about: str | None = None, steps: list[str] | None = None,
                     headline: str | None = None, rhythm: str | None = None, next_check_in: str | None = None,
-                    any_hour: bool | None = None, category: str | None = None, session_id=None, agent_id=None) -> Goal:  # fmt: skip
+                    any_hour: bool | None = None, category: str | None = None, icon: str | None = None, uses_health: bool | None = None, session_id=None, agent_id=None) -> Goal:  # fmt: skip
     """What the assistant and the user agreed on in chat. Only the fields given change."""
     now = nudges.now_utc()
     at = parse_time(next_check_in, user.timezone or "", now) if next_check_in else None
@@ -119,6 +125,10 @@ async def save_plan(db: AsyncSession, user: User, short_id: str, *, about: str |
         plan["steps"] = merge_steps(plan.get("steps"), steps)
     if category is not None:
         plan["category"] = _clip(category, 40)
+    if icon is not None:
+        coach["icon"] = as_icon(icon)
+    if uses_health is not None:
+        coach["uses_health"] = bool(uses_health)
     if session_id and not coach.get("session_id"):
         coach["session_id"], coach["agent_id"] = str(session_id), str(agent_id) if agent_id else None
     if at is not None:
@@ -277,6 +287,16 @@ async def set_check_ins(db: AsyncSession, user_id, short_id: str, on: bool) -> G
     return goal
 
 
+async def active_days(db: AsyncSession, user_id, tz: str, days: int = 7) -> dict[str, list[str]]:
+    """Per goal, the days something was logged for it, for the page's week strip."""
+    since = nudges.now_utc() - timedelta(days=days)
+    q = select(LoopNote.goal_id, LoopNote.created_at).where(LoopNote.user_id == user_id, LoopNote.kind == "activity", LoopNote.created_at >= since)
+    out: dict[str, set] = {}
+    for goal_id, at in (await db.execute(q)).all():
+        out.setdefault(goal_id, set()).add(at.astimezone(nudges.zone(tz)).date().isoformat())
+    return {k: sorted(v) for k, v in out.items() if k}
+
+
 async def activity(db: AsyncSession, user_id, short_id: str, limit: int = 40) -> list[dict]:
     rows = (
         await db.execute(select(LoopNote).where(LoopNote.user_id == user_id, LoopNote.goal_id == short_id, LoopNote.kind.in_(("activity", "note")))
@@ -337,6 +357,8 @@ async def turn_note(db: AsyncSession, user: User, session_id, goals: list[Goal],
                     for x, at in events_of(g, user.timezone or "", now)]  # fmt: skip
         if running:
             lines.append("Already set up, don't set these up again: " + "; ".join(running[:10]))
+        if coach.get("uses_health"):
+            lines.append("They agreed that you look at their health data for this goal: health_read.")
         log_lines = await activity(db, user.id, g.short_id, 8)
         if log_lines:
             lines.append("Log, newest first: " + "; ".join(f"{x['at'][:10]} {x['title']}{': ' + x['detail'] if x['detail'] else ''}" for x in log_lines))
@@ -524,6 +546,10 @@ async def gather(db: AsyncSession, user: User, goal: Goal, now: datetime, calend
          "found": _clip(t.last_result, 700)} for t in await routines_of(db, goal)
     ]  # fmt: skip
     data["reminders_coming"] = [{"what": n.title, "at": local_text(n.notify_at, tz)} for n in await reminders_of(db, goal)]
+    if (goal.coach or {}).get("uses_health"):
+        from app.health import service as health
+
+        data["health_from_their_phone"] = await health.overview(db, user, 7)
     if calendar is not None:
         try:
             data["calendar_next_24h"] = list(await calendar(db, user, now))[:12]

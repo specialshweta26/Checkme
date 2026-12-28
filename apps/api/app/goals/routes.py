@@ -75,7 +75,8 @@ class GoalPatch(BaseModel):
 async def list_goals(all: bool = False, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     statuses = None if all else ("active", "proposed")
     goals = await service.list_goals(db, user.id, statuses)
-    return {"goals": [service.serialize(g) for g in goals], "max_active": service.MAX_ACTIVE}
+    days = await coach.active_days(db, user.id, user.timezone or "")
+    return {"goals": [{**service.serialize(g), "active_days": days.get(g.short_id, [])} for g in goals], "max_active": service.MAX_ACTIVE}
 
 
 @router.post("")

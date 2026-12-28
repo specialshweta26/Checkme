@@ -17,6 +17,7 @@ import {
   type ApprovalQueue,
   type Me,
 } from "../lib";
+import { PageHead, Tabs } from "../components/PageHead";
 
 // Approvals (docs/APPROVALS.md): everything any agent is waiting on you for, in one place. Plans and paused actions of
 // background tasks can be decided in a batch; chat approvals are approved through their chat, like typing "yes".
@@ -124,27 +125,13 @@ export default function ApprovalsPage() {
     <AppShell me={me} current="approvals">
       <div className="page">
         <div className="tasks-page approvals-page">
-          <div className="page-hero">
-            <div>
-              <span className="eyebrow">Workspace</span>
-              <h1>Approvals</h1>
-              <p className="muted">
-                Everything your agents are waiting on you for, across every agent: plans to start, actions that need your OK, and questions.
-                Approve several at once, or open the chat for context.
-              </p>
-            </div>
-          </div>
+          <PageHead
+            page="approvals"
+            lead={<>Everything your agents are waiting on you for, across every agent: plans to start, actions that need your OK, and questions. Approve several at once, or open the chat for context.</>}
+          />
 
-          <div className="approvals-filters" role="tablist" aria-label="Show">
-            {FILTERS.map((f) => {
-              const n = (queue?.items || []).filter((i) => matches(i, f.key)).length;
-              return (
-                <button key={f.key} type="button" role="tab" aria-selected={filter === f.key} className={`pill${filter === f.key ? " on" : ""}`} onClick={() => setFilter(f.key)}>
-                  {f.label}
-                  {n ? <span className="pill-count">{n}</span> : null}
-                </button>
-              );
-            })}
+          <div className="tasks-toolbar">
+            <Tabs filter label="Show" value={filter} onChange={setFilter} options={FILTERS.map((f) => ({ id: f.key, label: f.label, count: (queue?.items || []).filter((i) => matches(i, f.key)).length }))} />
           </div>
 
           {pickable.length ? (

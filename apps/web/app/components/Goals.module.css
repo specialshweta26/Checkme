@@ -1,7 +1,5 @@
-.page { max-width: 760px; }
-.page section { margin: 26px 0; }
 .ask { display: flex; gap: 10px; margin: 18px 0 10px; }
-.ask input { flex: 1; min-width: 0; min-height: 46px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--panel); color: var(--text); font: inherit; font-size: 16px; }
+.ask input { flex: 1; min-width: 0; min-height: var(--control-lg); padding: 0 14px; border: 1px solid var(--field-border); border-radius: var(--radius-control); background: var(--field); color: var(--text); font: inherit; font-size: 16px; }
 .notify { font-size: 14px; }
 .list, .running, .activity { list-style: none; margin: 0; padding: 0; }
 .list li { display: flex; align-items: flex-start; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
@@ -10,21 +8,62 @@
 .list button.goal:hover { background: none; color: var(--accent); }
 .goal span, .goal small { color: var(--muted); font-size: 14px; line-height: 1.45; }
 .goal small { font-size: 12.5px; }
-.areas { display: flex; flex-direction: column; }
-.page .areas button { display: flex; justify-content: space-between; min-height: 48px; align-items: center; padding: 0 4px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; text-align: left; }
-.areas span { color: var(--muted); }
+.stats { list-style: none; display: flex; flex-wrap: wrap; gap: 10px; margin: 20px 0 0; padding: 0; }
+.stats li { display: flex; align-items: center; gap: 7px; padding: 9px 14px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); font-size: 14px; }
+.stats svg { color: var(--accent); flex: none; }
+.stats span { color: var(--muted); }
+/* Each goal and area has a hue; mixing it into the theme's own colours keeps it readable in every theme. */
+.cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 14px; }
+.card, .areas button, .health { --tint: hsl(var(--hue, 350) 70% 55%); border: 1px solid color-mix(in srgb, var(--tint) 28%, var(--line)); background: linear-gradient(150deg, color-mix(in srgb, var(--tint) 13%, transparent), transparent 70%), var(--panel); animation: rise 0.45s cubic-bezier(0.2, 0.7, 0.2, 1) backwards; transition: border-color 0.2s; }
+.card { display: flex; flex-direction: column; gap: 14px; padding: 18px; border-radius: 20px; min-width: 0; }
+.card:hover, .areas button:hover, .health:hover { border-color: var(--tint); color: var(--text); }
+.card .open { display: flex; justify-content: flex-start; align-items: flex-start; font-weight: 400; gap: 14px; padding: 0; border: 0; background: none; text-align: left; border-radius: 10px; }
+.words { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.words strong { font-size: 17px; line-height: 1.3; }
+.words span { color: var(--muted); font-size: 14px; line-height: 1.45; }
+.badge { position: relative; flex: none; display: grid; place-items: center; border-radius: 50%; --tint: hsl(var(--hue, 350) 70% 55%); color: color-mix(in srgb, var(--tint) 72%, var(--text)); background: color-mix(in srgb, var(--tint) 14%, transparent); }
+.badge b { font-size: 22px; line-height: 1; font-weight: 400; }
+.badge > svg:first-child { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); fill: none; stroke: color-mix(in srgb, var(--tint) 24%, transparent); stroke-width: 3; }
+.badge .ring { stroke: var(--tint); stroke-linecap: round; transition: stroke-dasharray 0.6s; animation: fill 0.9s ease-out; }
+.under { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; margin-top: auto; }
+.under small { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12.5px; }
+.week { display: inline-flex; gap: 4px; }
+.week i { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; font-size: 10.5px; font-style: normal; color: var(--muted); background: color-mix(in srgb, var(--text) 7%, transparent); }
+.week i:last-child { outline: 1.5px solid color-mix(in srgb, var(--tint) 60%, transparent); outline-offset: 1px; }
+.week .hit { color: var(--text); font-weight: 700; background: color-mix(in srgb, var(--tint) 45%, transparent); }
+.acts { display: flex; gap: 8px; }
+.acts button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: 1; min-height: 40px; padding: 6px 10px; font-size: 14px; background: color-mix(in srgb, var(--panel) 60%, transparent); }
+.areas { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); gap: 12px; }
+.areas button { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 16px; border-radius: 18px; text-align: left; }
+.areas small, .health small { display: block; color: var(--muted); font-size: 13px; line-height: 1.4; }
+.areaIcon { display: grid; place-items: center; flex: none; width: 42px; height: 42px; margin-bottom: 8px; border-radius: 13px; color: color-mix(in srgb, var(--tint) 75%, var(--text)); background: color-mix(in srgb, var(--tint) 18%, transparent); }
+.health { display: flex; align-items: center; gap: 14px; padding: 16px; border-radius: 18px; }
+.health .areaIcon { margin: 0; }
+.health strong { display: block; margin-bottom: 2px; }
+.sheetTop { display: flex; align-items: center; gap: 16px; margin-bottom: 14px; }
+.sheetTop p { margin: 0; }
+.kind { flex: none; color: var(--accent); display: grid; }
+.cheer { position: relative; display: flex; align-items: center; gap: 12px; margin: 16px 0 0; padding: 14px 16px; border-radius: 16px; color: var(--accent); background: var(--accent-soft); animation: rise 0.4s backwards; }
+.cheer p { margin: 0; color: var(--text); }
+.confetti { position: absolute; left: 28px; top: 50%; pointer-events: none; }
+.confetti i { position: absolute; width: 7px; height: 11px; border-radius: 2px; background: hsl(calc(var(--n) * 47) 80% 60%); opacity: 0; animation: burst 1.2s ease-out; --a: calc(var(--n) * 25.7deg); }
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } }
+@keyframes fill { from { stroke-dasharray: 0 100; } }
+@keyframes burst { 0% { opacity: 1; transform: rotate(var(--a)) translateY(0); } 100% { opacity: 0; transform: rotate(var(--a)) translateY(-90px) rotate(200deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .card, .areas button, .health, .badge .ring, .cheer, .confetti i { animation: none; transition: none; }
+}
 .past { margin: 26px 0; }
 .past summary { cursor: pointer; color: var(--muted); min-height: 40px; }
 .now { padding: 10px 12px; border-radius: 12px; background: var(--accent-soft); }
 .now.now { color: var(--text); }
-.page dialog section { margin: 20px 0; }
-.page dialog h3 { font-size: 15px; margin-bottom: 8px; }
-.page dialog .step { flex-direction: row; align-items: flex-start; gap: 10px; margin: 0; padding: 7px 0; line-height: 1.45; }
-.page dialog .step input { width: 18px; height: 18px; padding: 0; margin: 2px 0 0; flex: none; accent-color: var(--accent); }
+dialog .step.step { flex-direction: row; align-items: flex-start; gap: 10px; margin: 0; padding: 7px 0; line-height: 1.45; }
+dialog .step.step input { width: 18px; height: 18px; padding: 0; margin: 2px 0 0; flex: none; accent-color: var(--accent); }
 .step s { color: var(--muted); }
 .running { border: 1px solid var(--line); border-radius: 14px; }
 .running li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 14px; font-size: 14px; }
 .running li + li { border-top: 1px solid var(--line); }
+.running div { flex: 1; }
 .running div, .activity div { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .running small, .activity small, .activity span { color: var(--muted); line-height: 1.4; font-size: 13px; }
 .running button, .running a { flex: none; font-size: 13px; }
@@ -32,5 +71,7 @@
 .foot { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
 @media (max-width: 700px) {
   .ask { flex-direction: column; }
+  .areas { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stats li { padding: 7px 11px; font-size: 13px; }
   .foot button { flex: 1 1 40%; min-height: 44px; }
 }

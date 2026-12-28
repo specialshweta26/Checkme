@@ -24,6 +24,7 @@ import {
   type WorkspaceAgent,
 } from "../lib";
 import { AgentSelect } from "../components/Select";
+import { PageHead, Tabs } from "../components/PageHead";
 
 // Skills library (docs/SKILLS.md): add Claude-format skills (a folder with SKILL.md) from a GitHub library or a file,
 // and export any skill as a .zip that Claude, Claude Code or another Lumio can use.
@@ -167,36 +168,18 @@ export default function SkillsPage() {
     <AppShell me={me} current="skills">
       <div className="page">
         <div className="tasks-page">
-          <div className="page-hero">
-            <div>
-              <span className="eyebrow">Profile</span>
-              <h1>Skills</h1>
-              <p className="muted">
-                Add ready-made skills in Claude's SKILL.md format from a library or a file, so your agents can do new kinds of work without
-                you teaching each one. Any skill can also be exported for Claude or Claude Code.
-              </p>
-            </div>
+          <PageHead
+            page="skills"
+            lead={<>Add ready-made skills in Claude's SKILL.md format from a library or a file, so your agents can do new kinds of work without you teaching each one. Any skill can also be exported for Claude or Claude Code.</>}
+          >
             <div className="skills-target">
               <span>Add skills to</span>
               <AgentSelect value={target} onChange={setTarget} label="Add skills to" allLabel="All agents" agents={agents} />
             </div>
-          </div>
+          </PageHead>
 
           <div className="tasks-toolbar">
-            <div className="tasks-tabs" role="tablist" aria-label="Skills">
-              {(
-                [
-                  ["browse", "Browse libraries"],
-                  ["upload", "Upload"],
-                  ["mine", "Your skills"],
-                ] as [Tab, string][]
-              ).map(([id, label]) => (
-                <button key={id} role="tab" aria-selected={tab === id} className={`pill${tab === id ? " on" : ""}`} onClick={() => setTab(id)}>
-                  {label}
-                  {id === "mine" ? <span className="pill-count">{skills.length}</span> : null}
-                </button>
-              ))}
-            </div>
+            <Tabs label="Skills" value={tab} onChange={setTab} options={[{ id: "browse", label: "Browse libraries" }, { id: "upload", label: "Upload" }, { id: "mine", label: "Your skills", count: skills.length }]} />
             {tab === "browse" && catalog ? (
               <div className="tasks-filters">
                 <input className="tasks-search" type="search" aria-label="Search this library" placeholder="Search this library" value={query} onChange={(e) => setQuery(e.target.value)} />

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { getMe, type Me } from "../lib";
+import { PageHead } from "../components/PageHead";
 
 // Usage and cost for the signed-in user (GET /api/me/usage, apps/api/app/agent/meter.py): model tokens, searches and
 // computer starts per feature for the last 7 days, and today's background budget.
@@ -59,12 +60,10 @@ export default function UsagePage() {
     <AppShell me={me} current="usage">
       <div className="page">
         <div className="tasks-page">
-          <div className="page-hero">
-            <div>
-              <h1>Usage and cost</h1>
-              <p className="muted">What your assistant used for you in the last 7 days: AI model tokens, web searches and starts of your cloud computer.</p>
-            </div>
-          </div>
+          <PageHead
+            page="usage"
+            lead={<>What your assistant used for you in the last 7 days: AI model tokens, web searches and starts of your cloud computer.</>}
+          />
           {error ? <p className="err">{error}</p> : null}
           {!data && !error ? <p className="muted">Loading…</p> : null}
           {data ? (

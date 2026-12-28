@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { apiError, getMe, type Me } from "../lib";
+import { PageHead } from "../components/PageHead";
 
 // Plan and billing (apps/api/app/billing, docs/BILLING.md). Payment, cards and invoices live on Stripe's pages.
 
@@ -64,14 +65,13 @@ export default function BillingPage() {
     <AppShell me={me} current="billing">
       <div className="page">
         <div className="tasks-page">
-          <div className="page-hero">
-            <div>
-              <h1>Plan and billing</h1>
-              <p className="muted">Your plan, today&apos;s use against your daily limit, and payment.</p>
-            </div>
-          </div>
+          <PageHead
+            page="billing"
+            lead={<>Your plan, today&apos;s use against your daily limit, and payment.</>}
+          />
           {done ? <p className="notice">Thanks! Your plan updates as soon as Stripe confirms the payment, usually within seconds.</p> : null}
           {error ? <p className="err">{error}</p> : null}
+          {!plan && !error ? <p className="muted">Loading…</p> : null}
           {plan ? (
             <div className="task-list">
               <div className="task-card">

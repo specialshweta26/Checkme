@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import {
   chatHref,
   deleteSession,
@@ -24,115 +24,21 @@ import { setThemeMode, syncAppearance, THEME_EVENT } from "../appearance";
 import { AgentsNav } from "./AgentsNav";
 import { AgentRoutinesPanel, PanelContext, type PanelKind } from "./Routines";
 import { AgentAboutPanel } from "./AgentAbout";
-import { IconArtifact, IconData, IconGauge, IconKnow, IconQuality, IconRoutines, IconRuns, IconWorkflows, IconApi, IconModel, IconSkills, IconVault } from "./ProfileIcons";
 import { BrandMark } from "./BrandMark";
 import { syncPush } from "../push";
+import { PAGES, PROFILE_GROUPS, type Nav } from "./pages";
 import { BoardIcon } from "./TaskBoard";
 import { AgentAvatar } from "./AgentAvatar";
 import { BellNudges, markNudgesSeen, useNudges, type Nudge } from "./Nudges";
 
-type Nav = "goals" | "ideas" | "appearance" | "theme" | "sandbox" | "meetings" | "teams" | "billing" | "admin" | "digest" | "chat" | "inbox" | "tasks" | "connectors" | "runs" | "memory" | "usage" | "account" | "profile" | "artifacts" | "vault" | "models" | "skills" | "routines" | "workflows" | "apis" | "knowledge" | "quality" | "approvals";
-
-// Everything kept for the user lives under Profile (docs/DESIGN.md "Profile"), not in the sidebar.
-const PROFILE_MENU: [Nav, string, string, (p: { size?: number }) => ReactElement][] = [
-  ["memory", "/memory", "What I know", IconKnow],
-  ["routines", "/routines", "Routines", IconRoutines],
-  ["workflows", "/workflows", "Workflows", IconWorkflows],
-  ["apis", "/api-connections", "API connections", IconApi],
-  ["knowledge", "/knowledge", "Memory and knowledge", IconKnow],
-  ["quality", "/quality", "Quality", IconQuality],
-  ["skills", "/skills", "Skills", IconSkills],
-  ["teams", "/teams", "Teams", IconSkills],
-  ["artifacts", "/artifacts", "Artifacts", IconArtifact],
-  ["runs", "/runs", "Saved runs", IconRuns],
-  ["vault", "/vault", "Vault", IconVault],
-  ["models", "/models", "Models and keys", IconModel],
-  ["sandbox", "/sandbox", "Sandbox and your computer", IconComputer],
-  ["usage", "/usage", "Usage and cost", IconGauge],
-  ["billing", "/billing", "Plan and billing", IconGauge],
-  ["account", "/account", "Your data", IconData],
-];
-// Appearance (docs/APPEARANCE.md): its own group in the profile menu.
-const APPEARANCE_MENU: [Nav, string, string, (p: { size?: number }) => ReactElement][] = [
-  ["appearance", "/appearance", "Appearance", IconAppearance],
-  ["theme", "/theme-studio", "Theme Studio", IconPalette],
-];
-const PROFILE_PAGES: Nav[] = ["appearance", "theme", "sandbox", "teams", "billing", "admin", "profile", "memory", "routines", "workflows", "apis", "knowledge", "quality", "skills", "artifacts", "runs", "vault", "models", "usage", "account"];
-
-function IconAppearance({ size = 16 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden>
-      <path d="M4 19 9.5 5h1L16 19M6.2 14h7.6" />
-      <path d="M17 11.5h3.5M18.75 9.75v3.5" />
-    </svg>
-  );
-}
-
-function IconPalette({ size = 16 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden>
-      <path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.2 0 1.8-.8 1.8-1.7 0-1.3-1.1-1.6-1.1-2.7 0-1 .8-1.6 1.8-1.6h2c2.2 0 4-1.6 4-4 0-3.9-3.8-7-8.5-7Z" />
-      <circle cx="7.8" cy="11" r="1" fill="currentColor" stroke="none" />
-      <circle cx="10.5" cy="7.5" r="1" fill="currentColor" stroke="none" />
-      <circle cx="14.8" cy="7.8" r="1" fill="currentColor" stroke="none" />
-    </svg>
-  );
-}
+// Pages in the Profile menu, so Profile is lit while one is open.
+const PROFILE_PAGES: Nav[] = ["profile", "admin", ...PROFILE_GROUPS.flatMap(([, pages]) => pages)];
 
 function IconSidebar() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden>
       <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
       <path d="M9.5 4.5v15" />
-    </svg>
-  );
-}
-
-function DiscoverIcon({goal=false}:{goal?:boolean}) {
- return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
- {goal?<><circle cx="11" cy="13" r="9"/><circle cx="11" cy="13" r="4.6"/><path d="M11 13 21 3m-4 0h4v4"/></>:<><path d="M9 17c0-3-4-4-4-9a7 7 0 0 1 14 0c0 5-4 6-4 9zM9 20h6m-4 3h2"/></>}
- </svg>
-}
-
-function IconDigest() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
-      <path d="M7.5 13.5a4.5 4.5 0 1 1 9 0M12 3v2.5M3.5 13.5H5M19 13.5h1.5M5.9 7.4 7 8.5M18.1 7.4 17 8.5M4 17h16M7 20.5h10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-function IconTalk() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
-      <path d="M6 16.5 4 20l4.2-1.4A8 8 0 1 0 6 16.5Z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-function IconInbox() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
-      <path d="M4 7.5h16v10H4v-10Z" stroke="currentColor" strokeWidth="1.8" />
-      <path d="M4 13h4.2l1.3 2h5l1.3-2H20" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-function IconApprovals() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
-      <path d="M12 3.5 5 6.3v5.2c0 4.3 2.9 7.6 7 9 4.1-1.4 7-4.7 7-9V6.3l-7-2.8Z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
-      <path d="m8.8 12 2.2 2.2 4.2-4.4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-function IconMeetings() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
-      <rect x="9" y="3" width="6" height="11" rx="3" stroke="currentColor" strokeWidth="1.8" />
-      <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
     </svg>
   );
 }
@@ -527,7 +433,6 @@ export function AppShell({
   }
 
   const rows = conversations || own;
-  const titles: Record<Nav, string> = { goals: "Goals", ideas: "Ideas", appearance: "Appearance", theme: "Theme Studio", sandbox: "Sandbox", meetings: "Meetings", teams: "Teams", billing: "Plan and billing", admin: "Admin console", digest: "Daily Digest", chat: "Chat", inbox: "Inbox", tasks: "Tasks", connectors: "Connectors", runs: "Saved runs", memory: "What I know", usage: "Usage", account: "Your data", profile: "Profile", artifacts: "Artifacts", vault: "Vault", models: "Models and keys", skills: "Skills", routines: "Routines", workflows: "Workflows", apis: "API connections", knowledge: "Memory and knowledge", quality: "Quality", approvals: "Approvals" };
   const agentId = activeAgentId || scope.agent || null;
   const groupId = activeGroupId || scope.group || null;
 
@@ -600,22 +505,22 @@ export function AppShell({
             <IconSidebar />
           </button>
           <a className={`rail-btn${current === "digest" ? " on" : ""}`} href="/digest" aria-label="Daily Digest" title="Daily Digest">
-            <IconDigest />
+            {PAGES.digest.Icon({ size: 16 })}
           </a>
           <a className="rail-btn" href={chatUrl()} aria-label="Talk to Chief" title="Talk to Chief" onClick={(e) => { e.preventDefault(); visit(chatUrl()); }}>
-            <IconTalk />
+            {PAGES.chat.Icon({ size: 16 })}
           </a>
-          {(["ideas","goals"] as const).map(k=><a key={k} className={`rail-btn${current===k?" on":""}`} href={"/"+k} aria-label={titles[k]} title={titles[k]}><DiscoverIcon goal={k==="goals"}/></a>)}
+          {(["ideas","goals"] as const).map(k=><a key={k} className={`rail-btn${current===k?" on":""}`} href={"/"+k} aria-label={PAGES[k].title} title={PAGES[k].title}>{PAGES[k].Icon({ size: 16 })}</a>)}
           <a className={`rail-btn${current === "inbox" ? " on" : ""}`} href="/inbox" aria-label="Inbox" title="Inbox">
-            <IconInbox />
+            {PAGES.inbox.Icon({ size: 16 })}
             {pending > 0 ? <span className="rail-dot" aria-hidden /> : null}
           </a>
           <a className={`rail-btn${current === "approvals" ? " on" : ""}`} href="/approvals" aria-label={waitingOnYou ? `Approvals, ${waitingOnYou} waiting` : "Approvals"} title="Approvals">
-            <IconApprovals />
+            {PAGES.approvals.Icon({ size: 16 })}
             {waitingOnYou > 0 ? <span className="rail-dot" aria-hidden /> : null}
           </a>
           <a className={`rail-btn${current === "meetings" ? " on" : ""}`} href="/meetings" aria-label="Meetings" title="Meetings">
-            <IconMeetings />
+            {PAGES.meetings.Icon({ size: 16 })}
           </a>
           <span className="rail-sep" aria-hidden />
           <div className="rail-agents">
@@ -661,22 +566,22 @@ export function AppShell({
         </div>
         <nav className="side-nav">
           <a className={`side-link${current === "digest" ? " on" : ""}`} href="/digest" onClick={(e) => { e.preventDefault(); visit("/digest"); }}>
-            <IconDigest /> Daily Digest
+            {PAGES.digest.Icon({ size: 16 })} Daily Digest
           </a>
           <a className="side-link" href="/chat" onClick={(e) => { e.preventDefault(); visit(chatUrl()); }}>
-            <IconTalk /> Talk to Chief
+            {PAGES.chat.Icon({ size: 16 })} Talk to Chief
           </a>
-          {(["ideas","goals"] as const).map(k=><a key={k} className={`side-link${current===k?" on":""}`} href={"/"+k} aria-current={current===k?"page":undefined} onClick={e=>{e.preventDefault();visit("/"+k)}}><DiscoverIcon goal={k==="goals"}/> {titles[k]}</a>)}
+          {(["ideas","goals"] as const).map(k=><a key={k} className={`side-link${current===k?" on":""}`} href={"/"+k} aria-current={current===k?"page":undefined} onClick={e=>{e.preventDefault();visit("/"+k)}}>{PAGES[k].Icon({ size: 16 })} {PAGES[k].title}</a>)}
           <a className={`side-link${current === "inbox" ? " on" : ""}`} href="/inbox" onClick={(e) => { e.preventDefault(); visit("/inbox"); }}>
-            <IconInbox /> Inbox
+            {PAGES.inbox.Icon({ size: 16 })} Inbox
             {pending > 0 ? <span className="nav-count">{pending > 9 ? "9+" : pending}</span> : null}
           </a>
           <a className={`side-link${current === "approvals" ? " on" : ""}`} href="/approvals" onClick={(e) => { e.preventDefault(); visit("/approvals"); }}>
-            <IconApprovals /> Approvals
+            {PAGES.approvals.Icon({ size: 16 })} Approvals
             {waitingOnYou > 0 ? <span className="nav-count">{waitingOnYou > 9 ? "9+" : waitingOnYou}</span> : null}
           </a>
           <a className={`side-link${current === "meetings" ? " on" : ""}`} href="/meetings" onClick={(e) => { e.preventDefault(); visit("/meetings"); }}>
-            <IconMeetings /> Meetings
+            {PAGES.meetings.Icon({ size: 16 })} Meetings
           </a>
         </nav>
         <AgentsNav
@@ -739,27 +644,22 @@ export function AppShell({
                     <span>{me?.email || "Loading…"}</span>
                   </span>
                 </a>
-                <div className="pm-label">Your workspace</div>
-                {PROFILE_MENU.slice(0, 8).map(([nav, href, label, Icon]) => (
-                  <a key={href} role="menuitem" className={`pm-item${current === nav ? " on" : ""}`} href={href} onClick={(e) => { e.preventDefault(); visit(href); }}>
-                    <Icon size={16} /> {label}
-                  </a>
-                ))}
-                <div className="pm-label">Account</div>
-                {PROFILE_MENU.slice(8).map(([nav, href, label, Icon]) => (
-                  <a key={href} role="menuitem" className={`pm-item${current === nav ? " on" : ""}`} href={href} onClick={(e) => { e.preventDefault(); visit(href); }}>
-                    <Icon size={16} /> {label}
-                  </a>
-                ))}
-                <div className="pm-label">Appearance</div>
-                {APPEARANCE_MENU.map(([nav, href, label, Icon]) => (
-                  <a key={href} role="menuitem" className={`pm-item${current === nav ? " on" : ""}`} href={href} onClick={(e) => { e.preventDefault(); visit(href); }}>
-                    <Icon size={16} /> {label}
-                  </a>
+                {PROFILE_GROUPS.map(([group, pages]) => (
+                  <Fragment key={group}>
+                    <div className="pm-label">{group}</div>
+                    {pages.map((nav) => {
+                      const { href, title, Icon } = PAGES[nav];
+                      return (
+                        <a key={href} role="menuitem" className={`pm-item${current === nav ? " on" : ""}`} href={href} onClick={(e) => { e.preventDefault(); visit(href); }}>
+                          <Icon size={16} /> {title}
+                        </a>
+                      );
+                    })}
+                  </Fragment>
                 ))}
                 {me?.admin || me?.admin_setup ? (
                   <a role="menuitem" className={`pm-item${current === "admin" ? " on" : ""}`} href="/admin" onClick={(e) => { e.preventDefault(); visit("/admin"); }}>
-                    <IconGauge size={16} /> {me.admin ? "Admin console" : "Set up admin console"}
+                    {PAGES.admin.Icon({ size: 16 })} {me.admin ? "Admin console" : "Set up admin console"}
                   </a>
                 ) : null}
                 <form action="/api/auth/logout" method="post">
@@ -784,7 +684,7 @@ export function AppShell({
               <BrandMark size={22} />
             )}
             <span className="topbar-copy">
-              <strong>{headline || titles[current]}</strong>
+              <strong>{headline || PAGES[current].title}</strong>
               {headlineMeta ? <small>{headlineMeta}</small> : null}
             </span>
           </button>

@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { AppShell } from "../components/AppShell";
 import { AdminSetup } from "./AdminSetup";
 import { apiError, chatHref, getMe, type Me } from "../lib";
+import { PageHead } from "../components/PageHead";
+import { SelectBox } from "../components/SelectBox";
 
 // The admin console (apps/api/app/admin/routes.py, docs/ADMIN.md): people, today's use, invites, suspension, audit log.
 
@@ -236,7 +238,7 @@ export default function AdminPage() {
       <AppShell me={me} current="admin">
         <div className="page">
           <div className="tasks-page">
-            <h1>Admin console</h1>
+            <PageHead page="admin" lead="See people and their use, send invites, and check reply times." />
             <AdminSetup />
           </div>
         </div>
@@ -248,12 +250,10 @@ export default function AdminPage() {
     <AppShell me={me} current="admin">
       <div className="page">
         <div className="tasks-page">
-          <div className="page-hero">
-            <div>
-              <h1>Admin console</h1>
-              <p className="muted">People, today&apos;s use, invites, reply times and the audit log. Open a person to see their agents and what each one ran.</p>
-            </div>
-          </div>
+          <PageHead
+            page="admin"
+            lead={<>People, today&apos;s use, invites, reply times and the audit log. Open a person to see their agents and what each one ran.</>}
+          />
 
           {ov ? (
             <div className="admin-stats">
@@ -338,11 +338,11 @@ export default function AdminPage() {
           <div className="task-card stack">
             <div className="row spread">
               <strong>Reply times</strong>
-              <select className="field" value={latDays} onChange={(e) => setLatDays(Number(e.target.value))} aria-label="Period">
+              <SelectBox className="field" value={latDays} onChange={(e) => setLatDays(Number(e.target.value))} aria-label="Period">
                 <option value={1}>Last 24 hours</option>
                 <option value={7}>Last 7 days</option>
                 <option value={30}>Last 30 days</option>
-              </select>
+              </SelectBox>
             </div>
             {lat && lat.replies ? (
               <>

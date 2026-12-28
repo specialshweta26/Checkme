@@ -83,7 +83,6 @@ export default function ProfilePage() {
             {me ? initials(me.name, me.email) : ""}
           </span>
           <div className="profile-id">
-            <span className="eyebrow">Profile</span>
             <h1>{me?.name || me?.email || "Loading…"}</h1>
             <p>
               {me?.email}

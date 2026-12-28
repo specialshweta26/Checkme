@@ -6,6 +6,8 @@ import { CapsLine, ReasoningSelect, TierSelect, capsText, type Caps, type Tier }
 import { IconLock, IconModel, IconPlus } from "../components/ProfileIcons";
 import { MediaKeys } from "./MediaKeys";
 import { apiError, getMe, loadWorkspace, relativeTime, type Me, type WorkspaceAgent } from "../lib";
+import { PageHead } from "../components/PageHead";
+import { SelectBox } from "../components/SelectBox";
 
 // Models and keys (apps/api/app/model_keys, docs/LLD.md "Model gateway"): the user's own model keys and the model
 // their agents use. A key is checked with the provider when it is saved and is never sent back to the page: only its
@@ -186,19 +188,14 @@ export default function ModelsPage() {
     <AppShell me={me} current="models">
       <div className="page">
         <div className="tasks-page">
-          <section className="vault-hero">
-            <span className="vault-mark" aria-hidden>
-              <IconModel size={28} />
-            </span>
-            <div className="vault-hero-copy">
-              <span className="eyebrow">Profile</span>
-              <h1>Models and keys</h1>
-              <p>Bring your own key from OpenAI, Anthropic, Google, xAI, Groq, OpenRouter or any OpenAI-compatible service, and choose the model your agents use. The same page sets up images, video, voice input and spoken replies.</p>
-            </div>
-            <button className="btn large" type="button" onClick={() => { setNotice(""); setForm({ provider: "openai", api_key: "", label: "", base_url: "" }); }}>
+          <PageHead
+            page="models"
+            lead={<>Bring your own key from OpenAI, Anthropic, Google, xAI, Groq, OpenRouter or any OpenAI-compatible service, and choose the model your agents use. The same page sets up images, video, voice input and spoken replies.</>}
+          >
+            <button className="btn" type="button" onClick={() => { setNotice(""); setForm({ provider: "openai", api_key: "", label: "", base_url: "" }); }}>
               <IconPlus size={16} /> Add key
             </button>
-          </section>
+          </PageHead>
 
           {error ? <p className="err">{error}</p> : null}
           {notice ? <p className="notice">{notice}</p> : null}
@@ -223,7 +220,7 @@ export default function ModelsPage() {
                   </div>
                   <label className="vault-field">
                     <span>Key</span>
-                    <select
+                    <SelectBox aria-label="Key"
                       value={d.key_id}
                       disabled={busy}
                       onChange={(e) => {
@@ -237,7 +234,7 @@ export default function ModelsPage() {
                           {k.label} ••••{k.hint}
                         </option>
                       ))}
-                    </select>
+                    </SelectBox>
                   </label>
                   <label className="vault-field">
                     <span>Model</span>
@@ -395,14 +392,14 @@ export default function ModelsPage() {
             </div>
             <label className="vault-field">
               <span>Provider</span>
-              <select value={form.provider} onChange={(e) => setForm({ ...form, provider: e.target.value })}>
+              <SelectBox aria-label="Provider" value={form.provider} onChange={(e) => setForm({ ...form, provider: e.target.value })}>
                 {providers.map((p) => (
                   <option key={p.key} value={p.key}>
                     {p.name}
                     {does(p)}
                   </option>
                 ))}
-              </select>
+              </SelectBox>
               {picked ? <em>{picked.hint}</em> : null}
             </label>
             {picked?.custom_url ? (

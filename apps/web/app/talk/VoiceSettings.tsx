@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import css from "./talk.module.css";
+import { SelectBox } from "../components/SelectBox";
 
 export type Choice = { id: string; name: string; detail: string };
 export type VoiceOptions = {
@@ -167,11 +168,11 @@ function Pick({ name, value, rows, onPick }: { name: string; value: string; rows
   return (
     <label className={css.field}>
       <span>{name}</span>
-      <select value={value} onChange={(e) => onPick(e.target.value)}>
+      <SelectBox aria-label={`${name}`} value={value} onChange={(e) => onPick(e.target.value)}>
         {rows.map((r) => (
           <option key={r.id} value={r.id}>{label(r)}</option>
         ))}
-      </select>
+      </SelectBox>
     </label>
   );
 }

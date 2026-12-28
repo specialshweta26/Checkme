@@ -59,6 +59,17 @@ sections 24–32.
 `--motion-fast` 140ms, `--motion-standard` 220ms, easing `--ease-standard`. Buttons press down by the edge depth;
 nothing scales or lifts on hover. All of it is turned off under `prefers-reduced-motion`.
 
+## Pages
+
+- Every page's name and icon are in `components/pages.tsx`. The sidebar, the Profile menu, the phone's top bar and the page
+  title all read them there. Don't write a page name anywhere else.
+- A page starts with `PageHead` (`components/PageHead.tsx`): icon, name, one or two lines on what it is for, and its actions on the
+  right (below on phones). No label above the title, no hero card. The Daily Digest and an empty chat greet the user instead.
+- Page width is `.page` everywhere, aligned left beside the sidebar.
+- Section headings are `h2`: 17px in the interface face. The serif is for page titles only.
+- `Tabs` (same file) switch views, and with `filter` they narrow one list. One look: a row of pills that scrolls sideways on
+  phones, with a count only when it is above zero.
+
 ## Components
 
 ### Buttons
@@ -77,6 +88,7 @@ nothing scales or lifts on hover. All of it is turned off under `prefers-reduced
 - Fields inside a composite control (the chat composer, the Daily Digest composer) are bare; the control shows focus.
 
 ### Dropdowns
+- `SelectBox` is the same dropdown written with `<option>` children.
 - Never a native `<select>`: iOS and macOS draw those as grey system menus whatever the theme. Use `Select` from
   `apps/web/app/components/Select.tsx`. It's themed, opens as a panel on desktop and a bottom sheet on phones, and
   supports the keyboard (arrows, Home/End, Enter, Escape, type a letter to jump).
@@ -118,8 +130,7 @@ Connectors and the Profile button; the Profile menu has two groups:
 
 The menu header opens the **Profile** page (`/profile`): who is signed in and with which provider, five counts (people,
 facts, artifacts, saved runs, vault sign-ins), a card for each workspace area and a compact row for the account
-pages. Each area has its own icon tone (`--accent`, `--violet`, `--ok`); the Vault is the one dark card, in light and
-dark themes alike, so it reads as the secure place.
+pages. Each area has its own icon tone (`--accent`, `--violet`, `--ok`); on this page the Vault is the one dark card.
 
 - **Artifacts** lists what agents produced while following a skill (`GET /api/skills/artifacts`): links, files,
   and notes or IDs, filterable by kind, each with Copy and a link back to the chat or task it came from.

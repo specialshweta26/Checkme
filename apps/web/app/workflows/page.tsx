@@ -31,6 +31,8 @@ import {
   type WorkflowTrigger,
   type WorkspaceAgent,
 } from "../lib";
+import { PageHead, Tabs } from "../components/PageHead";
+import { SelectBox } from "../components/SelectBox";
 
 // Workflows (docs/AGENT_BUILDER.md): one agent or a team of agents that does a piece of repetitive work end to end.
 // URL: /workflows?tab=mine|templates, /workflows?id=<workflow id>&run=<run id>
@@ -368,16 +370,11 @@ export default function WorkflowsPage() {
             )
           ) : (
             <>
-              <div className="page-hero">
-                <div>
-                  <span className="eyebrow">Profile</span>
-                  <h1>Workflows</h1>
-                  <p className="muted">
-                    Put one agent or a team of agents on repetitive work. Describe it here or in any agent&apos;s chat, then adjust it on the canvas.
-                  </p>
-                </div>
-                <div className="routines-hero-actions">
-                  <button className="btn secondary" type="button" onClick={() => switchTab("templates")}>
+              <PageHead
+                page="workflows"
+                lead={<>Put one agent or a team of agents on repetitive work. Describe it here or in any agent&apos;s chat, then adjust it on the canvas.</>}
+              >
+                <button className="btn secondary" type="button" onClick={() => switchTab("templates")}>
                     Browse templates
                   </button>
                   <input
@@ -396,8 +393,7 @@ export default function WorkflowsPage() {
                   <button className="btn" type="button" disabled={busy === "blank"} onClick={blank}>
                     {busy === "blank" ? "Creating…" : "Start blank"}
                   </button>
-                </div>
-              </div>
+              </PageHead>
               <BuildBox busy={busy === "draft"} onBuild={build}>
                 {error ? (
                   <p className="err" role="alert">
@@ -406,14 +402,7 @@ export default function WorkflowsPage() {
                 ) : null}
               </BuildBox>
               <div className="tasks-toolbar">
-                <div className="tasks-tabs" role="tablist" aria-label="View">
-                  <button role="tab" aria-selected={tab === "mine"} className={`pill${tab === "mine" ? " on" : ""}`} onClick={() => switchTab("mine")}>
-                    My workflows <span className="pill-count">{workflows?.length ?? 0}</span>
-                  </button>
-                  <button role="tab" aria-selected={tab === "templates"} className={`pill${tab === "templates" ? " on" : ""}`} onClick={() => switchTab("templates")}>
-                    Templates <span className="pill-count">{templates.length}</span>
-                  </button>
-                </div>
+                <Tabs label="View" value={tab} onChange={switchTab} options={[{ id: "mine", label: "My workflows", count: workflows?.length }, { id: "templates", label: "Templates", count: templates.length }]} />
               </div>
               {tab === "templates" ? (
                 <TemplateGallery templates={templates} categories={categories} busy={busy} onUse={useTemplate} />
@@ -513,12 +502,8 @@ function TemplateGallery({
   const shown = templates.filter((t) => !cat || t.category === cat);
   return (
     <>
-      <div className="tasks-tabs wf-cats" role="tablist" aria-label="Area">
-        {["", ...categories].map((c) => (
-          <button key={c || "all"} role="tab" aria-selected={cat === c} className={`pill${cat === c ? " on" : ""}`} onClick={() => setCat(c)}>
-            {c || "All"}
-          </button>
-        ))}
+      <div className="wf-cats">
+        <Tabs filter label="Area" value={cat} onChange={setCat} options={["", ...categories].map((c) => ({ id: c, label: c || "All" }))} />
       </div>
       <div className="wf-grid">
         {shown.map((t) => (
@@ -2528,10 +2513,10 @@ function WorkflowMenu({ workflow, onError }: { workflow: Workflow; onError: (m: 
       ) : teams.length === 0 ? (
         <span className="faint">You&apos;re not in a team you can share with.</span>
       ) : (
-        <select
+        <SelectBox
           className="field"
           aria-label="Share with a team"
-          defaultValue=""
+          value=""
           onChange={async (e) => {
             const id = e.target.value;
             if (!id) return;
@@ -2550,7 +2535,7 @@ function WorkflowMenu({ workflow, onError }: { workflow: Workflow; onError: (m: 
               {t.name}
             </option>
           ))}
-        </select>
+        </SelectBox>
       )}
       {note ? <span className="faint">{note}</span> : null}
     </span>

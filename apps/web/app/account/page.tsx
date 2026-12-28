@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { ChangePassword } from "../components/ChangePassword";
 import { apiError, getMe, type Me } from "../lib";
+import { PageHead } from "../components/PageHead";
 
 // Your data (apps/api/app/account/routes.py): download everything the app holds about you, or delete your account.
 
@@ -71,12 +72,10 @@ export default function AccountPage() {
     <AppShell me={me} current="account">
       <div className="page">
         <div className="tasks-page">
-          <div className="page-hero">
-            <div>
-              <h1>Your data</h1>
-              <p className="muted">Download everything your assistant holds about you, or delete your account and all of it.</p>
-            </div>
-          </div>
+          <PageHead
+            page="account"
+            lead={<>Download everything your assistant holds about you, or delete your account and all of it.</>}
+          />
           <div className="task-list">
             {me?.primary_provider === "email" ? <ChangePassword /> : null}
             <div className="task-card">

@@ -268,3 +268,23 @@ async def test_a_push_reaches_live_browsers_only(factory, monkeypatch):
         status[0] = 410
         assert await webpush.send_user(db, user.id, {"title": "x"}) == "failed"
         assert (await db.execute(select(PushSubscription).where(PushSubscription.endpoint == url))).scalar_one_or_none() is None
+
+
+async def test_a_goal_that_uses_health_data_reads_it_at_check_ins(factory):
+    from app.goals import coach
+    from app.health import service as health
+    from app.health.parse import read
+    from app.nudges.service import zone
+
+    user = await _user(factory, NOW)
+    goal, plain = await _goal(factory, user), None
+    async with factory() as db:
+        await health.save(db, user.id, read({"steps": 6123}, zone(user.timezone or ""), datetime.now(timezone.utc)))
+        plain = await coach.gather(db, user, goal, NOW, None)
+        goal = await coach.save_plan(db, user, goal.short_id, uses_health=True, icon="🏃‍♀️")
+        assert goal.coach["icon"] == "🏃‍♀️" and coach.as_icon("run") == ""
+        await coach.record(db, user, goal.short_id, "Ran 2 km")
+        assert list((await coach.active_days(db, user.id, user.timezone or "")).get(goal.short_id, []))
+        assert "health_read" in await coach.turn_note(db, user, uuid.uuid4(), [goal], NOW) or goal.coach.get("session_id") is None
+        data = await coach.gather(db, user, goal, NOW, None)
+    assert "health_from_their_phone" not in plain and data["health_from_their_phone"]["measures"]["steps"]["latest"] == 6123

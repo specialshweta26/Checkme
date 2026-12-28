@@ -6,6 +6,7 @@ import { AppShell } from "./AppShell";
 import { chatHref, getMe, loadWorkspace, type Me } from "../lib";
 import type { Goal } from "../digest/GoalsPanel";
 import s from "./Discovery.module.css";
+import { PageHead, Tabs } from "./PageHead";
 
 type Step = { text: string; done: boolean };
 type Plan = { category: string; steps: Step[] };
@@ -230,15 +231,10 @@ export function Discovery() {
   ) : null;
   return (
     <AppShell current="ideas" me={me}>
-      <main className={s.page}>
-        <header className={s.hero}>
-          <div>
-            <div className={s.label}>Start a conversation</div>
-            <h1>Ideas</h1>
-            <p>Explore a suggestion, make it your own, then take it to chat.</p>
-          </div>
-          <a href="/goals">View goals →</a>
-        </header>
+      <main className={`page ${s.page}`}>
+        <PageHead page="ideas" lead="Explore a suggestion, make it your own, then take it to chat.">
+          <a className="btn secondary" href="/goals">View goals</a>
+        </PageHead>
         {!idea && feedback}
         {!ready ? (
           error ? (
@@ -255,13 +251,7 @@ export function Discovery() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
-            <div className={s.filters}>
-              {["All", "Saved", ...topics, "Hidden"].map((t) => (
-                <button key={t} aria-pressed={filter === t} onClick={() => setFilter(t)}>
-                  {t}
-                </button>
-              ))}
-            </div>
+            <div className="tasks-toolbar"><Tabs filter label="Topic" value={filter} onChange={setFilter} options={["All", "Saved", ...topics, "Hidden"].map((t) => ({ id: t, label: t }))} /></div>
             {!showIdeas.length ? (
               <p>No matching ideas. Try another category or clear your search.</p>
             ) : filter === "All" && !search ? (

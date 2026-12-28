@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { EmailThreadButton } from "../components/EmailThread";
 import { getMe, uploadFiles, type Me, type UploadedFile } from "../lib";
+import { PageHead, Tabs } from "../components/PageHead";
 
 type Classification = "reply" | "respond" | "discard" | "";
 type Filter = "all" | Classification;
@@ -277,26 +278,22 @@ export default function InboxPage() {
     });
   }
 
+  const count = (kind: Filter) => items.filter((m) => m.classification === kind).length;
+
   return (
     <AppShell me={me} current="inbox">
       <div className="page inbox-page">
-        <div className="page-hero">
-          <div>
-            <h1>Inbox</h1>
-            <p className="muted">Triage arriving mail, review the thread, and send a drafted reply.</p>
-          </div>
+        <PageHead
+          page="inbox"
+          lead={<>Triage arriving mail, review the thread, and send a drafted reply.</>}
+        >
           <button className="btn secondary" type="button" onClick={() => { setLoading(true); refresh({ live: true }); }} disabled={loading || Boolean(busy)}>
             Refresh
           </button>
-        </div>
+        </PageHead>
 
-        <div className="inbox-toolbar">
-          {(["all", "reply", "respond", "discard"] as Filter[]).map((id) => (
-            <button key={id} className={`pill${filter === id ? " on" : ""}`} onClick={() => setFilter(id)}>
-              {id === "all" ? "All" : id[0].toUpperCase() + id.slice(1)}
-              {id !== "all" ? <span className="faint">{items.filter((m) => m.classification === id).length}</span> : null}
-            </button>
-          ))}
+        <div className="tasks-toolbar">
+          <Tabs filter label="Show" value={filter} onChange={setFilter} options={[{ id: "all", label: "All" }, { id: "reply", label: "Reply", count: count("reply") }, { id: "respond", label: "Respond", count: count("respond") }, { id: "discard", label: "Discard", count: count("discard") }]} />
         </div>
 
         {connected ? (

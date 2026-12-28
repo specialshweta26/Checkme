@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { SettingsCard, SettingsRow, Switch, useSignedIn } from "../components/SettingsControls";
 import { apiError } from "../lib";
+import { PageHead } from "../components/PageHead";
 
 // Sandbox and "use my computer" (docs/SANDBOX.md). Saved per user on the server; the desktop app enforces the
 // sandbox on every terminal and Python command the agent runs there.
@@ -110,12 +111,10 @@ export default function SandboxPage() {
   return (
     <AppShell me={me} current="sandbox">
       <div className="page ap-page sbx-page">
-        <div className="page-hero">
-          <div>
-            <h1>Sandbox and your computer</h1>
-            <p className="muted">Where the agent runs code, and how commands on your computer are isolated.</p>
-          </div>
-        </div>
+        <PageHead
+          page="sandbox"
+          lead={<>Where the agent runs code, and how commands on your computer are isolated.</>}
+        />
         {error ? (
           <p className="notice warn" role="status">
             {error}

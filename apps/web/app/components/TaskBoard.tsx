@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import { SelectBox } from "./SelectBox";
 
 export type Card = {
   id: string;
@@ -196,7 +197,7 @@ function CardRow({
           <span className="board-id">{card.id}</span>
           <span>{card.title}</span>
         </button>
-        <select
+        <SelectBox
           className="board-status"
           value={card.status}
           disabled={busy}
@@ -208,7 +209,7 @@ function CardRow({
               {LABEL[s]}
             </option>
           ))}
-        </select>
+        </SelectBox>
       </div>
       <div className="board-card-meta">
         {card.assignee ? <span>@{card.assignee}</span> : null}

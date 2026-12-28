@@ -4,6 +4,7 @@ import { useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { SaveStatus, Segmented, SettingsCard, SettingsRow, Switch, useSignedIn } from "../components/SettingsControls";
 import { SIZE_MAX, SIZE_MIN, TEXT_SIZES, updateAppearance, useAppearance, type BorderKey, type Contrast, type Radius } from "../appearance";
+import { PageHead } from "../components/PageHead";
 
 // Appearance (docs/APPEARANCE.md): text size, corner rounding, border contrast and which borders show. Every change
 // applies at once to the whole app and is saved to the user's account.
@@ -29,12 +30,10 @@ export default function AppearancePage() {
   return (
     <AppShell me={me} current="appearance">
       <div className="page ap-page">
-        <div className="page-hero">
-          <div>
-            <h1>Appearance</h1>
-            <p className="muted">Text size, corners and borders</p>
-          </div>
-        </div>
+        <PageHead
+          page="appearance"
+          lead={<>Text size, corners and borders</>}
+        />
         <SaveStatus />
 
         <SettingsCard title="Text size">

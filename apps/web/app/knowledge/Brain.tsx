@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { apiError } from "../lib";
+import { Tabs } from "../components/PageHead";
 
 // The Brain view of a linked Memoryx project (docs/ORG_KNOWLEDGE.md "Brain"): what Memoryx remembers about you, the
 // knowledge-graph facts around those topics and the wiki pages about them, drawn as a graph like an Obsidian vault.
@@ -187,13 +188,7 @@ export function Brain({ kbId, kbName, onClose }: { kbId: string; kbName: string;
   return (
     <section className="kb-brain" aria-label={`Brain of ${kbName}`}>
       <div className="kb-brain-head">
-        <div className="kb-brain-tabs" role="tablist">
-          {(["graph", "memories", "wiki"] as const).map((t) => (
-            <button key={t} role="tab" aria-selected={tab === t} className={`btn small ${tab === t ? "" : "secondary"}`} type="button" onClick={() => setTab(t)}>
-              {t === "graph" ? "Graph" : t === "memories" ? `Memories${data ? ` (${data.memories.length})` : ""}` : `Wiki${data ? ` (${data.wiki.length})` : ""}`}
-            </button>
-          ))}
-        </div>
+        <Tabs label="Brain" value={tab} onChange={setTab} options={[{ id: "graph", label: "Graph" }, { id: "memories", label: "Memories", count: data?.memories.length }, { id: "wiki", label: "Wiki", count: data?.wiki.length }]} />
         <div className="wf-run-row">
           <input aria-label="Topic" className="api-test-path" placeholder="Focus on a topic, person or project" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && open()} />
           <button className="btn small secondary" type="button" onClick={() => open()} disabled={busy}>

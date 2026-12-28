@@ -20,6 +20,7 @@ import {
   type WorkspaceAgent,
 } from "../lib";
 import { AgentSelect, Select } from "../components/Select";
+import { PageHead, Tabs } from "../components/PageHead";
 
 // Routines (docs/ROUTINES.md): every agent's scheduled work, how its runs went, and each failure in full.
 // URL: ?agent=<id>&tab=routines|history&status=succeeded|failed|needs_approval&days=7|30|90
@@ -157,25 +158,18 @@ export default function RoutinesPage() {
     <AppShell me={me} current="routines">
       <div className="page">
         <div className="tasks-page">
-          <div className="page-hero">
-            <div>
-              <span className="eyebrow">Profile</span>
-              <h1>Routines</h1>
-              <p className="muted">
-                The work your agents do on a schedule, and how every run went. Open a failed run to see what went wrong and the conversation it
-                happened in.
-              </p>
-            </div>
-            <div className="routines-hero-actions">
-              <div className="skills-target">
+          <PageHead
+            page="routines"
+            lead={<>The work your agents do on a schedule, and how every run went. Open a failed run to see what went wrong and the conversation it happened in.</>}
+          >
+            <div className="skills-target">
                 <span>Period</span>
                 <Select value={String(days)} onChange={(v) => setDays(Number(v))} label="Period" options={PERIODS.map((d) => ({ value: String(d), label: `Last ${d} days` }))} />
               </div>
               <button className="btn" type="button" onClick={() => setAdding((v) => !v)}>
                 New routine
               </button>
-            </div>
-          </div>
+          </PageHead>
 
           {adding ? (
             <form className="task-card routine-new" onSubmit={add}>
@@ -256,30 +250,9 @@ export default function RoutinesPage() {
           ) : null}
 
           <div className="tasks-toolbar">
-            <div className="tasks-tabs" role="tablist" aria-label="View">
-              <button role="tab" aria-selected={tab === "routines"} className={`pill${tab === "routines" ? " on" : ""}`} onClick={() => setTab("routines")}>
-                Routines <span className="pill-count">{tasks?.length ?? 0}</span>
-              </button>
-              <button role="tab" aria-selected={tab === "history"} className={`pill${tab === "history" ? " on" : ""}`} onClick={() => setTab("history")}>
-                Run history <span className="pill-count">{s?.runs ?? 0}</span>
-              </button>
-              <button role="tab" aria-selected={tab === "watches"} className={`pill${tab === "watches" ? " on" : ""}`} onClick={() => setTab("watches")}>
-                Watches
-              </button>
-            </div>
+            <Tabs label="View" value={tab} onChange={setTab} options={[{ id: "routines", label: "Routines", count: tasks?.length }, { id: "history", label: "Run history", count: s?.runs }, { id: "watches", label: "Watches" }]} />
             {tab === "history" ? (
-              <div className="tasks-tabs" role="tablist" aria-label="Outcome">
-                {[
-                  ["", "All"],
-                  ["failed", "Failed"],
-                  ["succeeded", "Succeeded"],
-                  ["needs_approval", "Waiting"],
-                ].map(([id, label]) => (
-                  <button key={id || "all"} role="tab" aria-selected={status === id} className={`pill${status === id ? " on" : ""}${id === "failed" ? " pill-bad" : ""}`} onClick={() => setStatus(id)}>
-                    {label}
-                  </button>
-                ))}
-              </div>
+              <Tabs filter label="Outcome" value={status} onChange={setStatus} options={[{ id: "", label: "All" }, { id: "failed", label: "Failed", bad: true }, { id: "succeeded", label: "Succeeded" }, { id: "needs_approval", label: "Waiting" }]} />
             ) : null}
           </div>
 

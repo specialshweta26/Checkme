@@ -2,6 +2,7 @@
 
 import { useMemo, useState, type ReactNode } from "react";
 import s from "./connectors.module.css";
+import { Tabs } from "../components/PageHead";
 
 // The connector directory: what can be connected and what already is. Groups, order and "featured" come from the catalog
 // itself (each app's own category and the catalog's popularity order), so nothing here lists apps or categories by name.
@@ -143,14 +144,7 @@ export function Directory({
         found.length ? paged(found) : <p className={s.empty}>{loading ? "Loading apps…" : `Nothing matches “${query.trim()}”. You can add any MCP server under “Your own systems”.`}</p>
       ) : (
         <>
-          <div className={s.tabs} role="tablist" aria-label="Connectors">
-            <button type="button" role="tab" aria-selected={tab === "available"} onClick={() => setTab("available")}>
-              Available
-            </button>
-            <button type="button" role="tab" aria-selected={tab === "connected"} onClick={() => setTab("connected")}>
-              Connected{connected.length ? <span>{connected.length}</span> : null}
-            </button>
-          </div>
+          <Tabs label="Connectors" value={tab} onChange={setTab} options={[{ id: "available", label: "Available" }, { id: "connected", label: "Connected", count: connected.length }]} />
           {tab === "connected" ? (
             connected.length ? list(connected, true) : <p className={s.empty}>{loading ? "Loading…" : "Nothing connected yet. Pick an app under Available."}</p>
           ) : (

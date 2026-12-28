@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { apiError, type WorkspaceAgent } from "../lib";
 import { CapsLine, ReasoningSelect, TierSelect, capsText, type Caps, type Tier } from "./ModelCaps";
+import { SelectBox } from "./SelectBox";
 
 // The agent's own model (docs/LLD.md "Model gateway", phase 3), in its About panel: one of the user's saved keys and a
 // model on it, or "Same as your default" (the Models page choice, else Lumio's). Keys are added on /models.
@@ -92,7 +93,7 @@ export function AgentModel({ agent }: { agent: WorkspaceAgent }) {
         <label>
           <span>Key</span>
           <span className="limits-input">
-            <select
+            <SelectBox
               aria-label={`Key ${agent.name} uses`}
               value={draft.key_id}
               disabled={busy || !data}
@@ -107,7 +108,7 @@ export function AgentModel({ agent }: { agent: WorkspaceAgent }) {
                   {k.label} ••••{k.hint}
                 </option>
               ))}
-            </select>
+            </SelectBox>
           </span>
         </label>
         <label>

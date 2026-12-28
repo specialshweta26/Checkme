@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { NotifyButton } from "../components/NotifyButton";
 import { NudgeRow, useNudges, type NudgeSettings } from "../components/Nudges";
+import { SelectBox } from "../components/SelectBox";
 
 /** Reminders on the Daily Digest (docs/NUDGES.md): what Lumio told you, what's coming, a reminder of your own, and settings
  * (which kinds, quiet hours, desktop and channel notifications). */
@@ -143,17 +144,17 @@ export function NudgesPanel() {
             </label>
             <label className="brief-time">
               Meetings
-              <select value={settings.meeting_lead} onChange={(e) => save({ meeting_lead: Number(e.target.value) })}>
+              <SelectBox aria-label="Before meetings" value={settings.meeting_lead} onChange={(e) => save({ meeting_lead: Number(e.target.value) })}>
                 {[5, 10, 15, 30].map((m) => (
                   <option key={m} value={m}>{m} min</option>
                 ))}
-              </select>
+              </SelectBox>
               before; brief
-              <select value={settings.brief_lead} onChange={(e) => save({ brief_lead: Number(e.target.value) })}>
+              <SelectBox aria-label="Before briefs" value={settings.brief_lead} onChange={(e) => save({ brief_lead: Number(e.target.value) })}>
                 {[30, 60, 120, 240, 1440].map((m) => (
                   <option key={m} value={m}>{m < 60 ? `${m} min` : m === 1440 ? "1 day" : `${m / 60} h`}</option>
                 ))}
-              </select>
+              </SelectBox>
               before
             </label>
           </fieldset>

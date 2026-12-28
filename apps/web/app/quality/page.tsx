@@ -26,6 +26,7 @@ import {
   type ReplyRating,
   type WorkspaceAgent,
 } from "../lib";
+import { PageHead } from "../components/PageHead";
 
 // Quality (docs/QUALITY.md): how each agent is doing, from what you do: thumbs up / down on replies, routine runs
 // that succeeded or failed, and how much of an inbox draft you changed before sending. Replies that went wrong can
@@ -149,22 +150,15 @@ export default function QualityPage() {
     <AppShell me={me} current="quality">
       <div className="page">
         <div className="tasks-page">
-          <div className="page-hero">
-            <div>
-              <span className="eyebrow">Profile</span>
-              <h1>Quality</h1>
-              <p className="muted">
-                How your agents are doing, from what you do: the thumbs up or down you give replies, routine runs, and how much of an
-                inbox draft you change before sending. Every thumbs-down can become a test your agents must pass.
-              </p>
-            </div>
-            <div className="routines-hero-actions">
-              <div className="skills-target">
+          <PageHead
+            page="quality"
+            lead={<>How your agents are doing, from what you do: the thumbs up or down you give replies, routine runs, and how much of an inbox draft you change before sending. Every thumbs-down can become a test your agents must pass.</>}
+          >
+            <div className="skills-target">
                 <span>Period</span>
                 <Select value={String(days)} onChange={(v) => setDays(Number(v))} label="Period" options={PERIODS.map((d) => ({ value: String(d), label: `Last ${d} days` }))} />
               </div>
-            </div>
-          </div>
+          </PageHead>
 
           {error ? <p className="err">{error}</p> : null}
           {notice ? <p className="notice">{notice}</p> : null}
