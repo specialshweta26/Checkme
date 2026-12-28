@@ -302,6 +302,7 @@ export default function ChatPage() {
   }
 
   async function openSession(id: string) {
+    freshRef.current = "";
     const data = await loadSession(id);
     if (!data) return;
     const sess = data.session || {};
@@ -322,6 +323,10 @@ export default function ChatPage() {
     }
     resumeProgress(scopeKey(nextAgent, nextGroup), id, nextMessages);
   }
+
+  // A "new chat" link (?new=1): the agent whose last chat must not be reopened when its list loads. Cleared once the
+  // user sends something or opens another chat.
+  const freshRef = useRef("");
 
   function newChat() {
     const key = scopeKey(agentId, groupId);
@@ -407,6 +412,7 @@ export default function ChatPage() {
       setAgentId(null);
     }
     if (q.get("new") === "1") {
+      freshRef.current = scopeKey(q.get("group") ? null : q.get("agent"), q.get("group"));
       setSessionId(null);
       setMessages([]);
       setPending([]);
@@ -436,6 +442,7 @@ export default function ChatPage() {
     const sendGroup = opts.agentId !== undefined ? null : groupId;
     const key = scopeKey(sendAgent, sendGroup);
     if ((!message.trim() && !uploads.length) || !key) return;
+    freshRef.current = "";
     // A message while a turn runs interrupts and redirects it (the server stops the old turn and hands its
     // progress to the new one). Drop the old request here so only the newest turn updates this chat.
     const previous = turnsRef.current[key];
@@ -800,6 +807,7 @@ export default function ChatPage() {
   const computer = [...messages].reverse().map((m) => computerFromMeta(m.meta)).find(Boolean) || null;
 
   function selectAgent(id: string) {
+    freshRef.current = "";
     persistView(scopeKey(agentId, groupId));
     setControlling(false);
     setWatching(false);
@@ -820,6 +828,7 @@ export default function ChatPage() {
   }
 
   function selectGroup(id: string) {
+    freshRef.current = "";
     persistView(scopeKey(agentId, groupId));
     setControlling(false);
     setWatching(false);
@@ -849,7 +858,7 @@ export default function ChatPage() {
     const hinted = nextGroup
       ? nextRoster.groups.find((g) => g.id === nextGroup)?.session_id
       : nextRoster.agents.find((a) => a.id === nextAgent)?.session_id;
-    const pick = chooseSession(scoped, rememberedSession(nextAgent, nextGroup), hinted);
+    const pick = freshRef.current === wanted ? null : chooseSession(scoped, rememberedSession(nextAgent, nextGroup), hinted);
     const apply = (view: AgentView) => {
       viewsRef.current[wanted] = view;
       if (scopeRef.current === wanted) showView(view);
