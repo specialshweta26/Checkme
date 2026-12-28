@@ -5059,6 +5059,8 @@ button.routine-tile:hover { border-color: var(--line-strong); }
 .admin-setup { max-width: 620px; margin-top: 16px; }
 .admin-setup ol { margin: 0; padding-left: 20px; display: grid; gap: 8px; }
 .admin-setup .btn { min-height: 44px; }
+.admin-setup details { display: block; }
+.admin-setup summary { cursor: pointer; }
 .admin-setup .who { overflow-wrap: anywhere; }
 .admin-table { display: flex; flex-direction: column; }
 .admin-row { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line, rgba(127,127,127,.2)); }
