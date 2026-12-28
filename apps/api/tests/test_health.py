@@ -81,6 +81,7 @@ async def test_link_send_read_and_erase(factory):
         assert await service.owner(db, key) is None and (await service.overview(db, user))["measures"] == {}
 
 
+@pytest.mark.skipif(not os.environ.get("CHECKME_TEST_DATABASE_URL"), reason="needs a database")
 async def test_figures_from_the_phone_are_not_remembered(factory, monkeypatch):
     """The reply that reads them, and later replies in that chat, never reach memory. What the user says still does."""
     from app.agent import memory_extract as extract
