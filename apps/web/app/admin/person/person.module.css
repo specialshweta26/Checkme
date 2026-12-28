@@ -1,0 +1,41 @@
+/* One person in the admin console (docs/ADMIN.md). One column on a phone. */
+.page { min-width: 0; }
+.page section { min-width: 0; margin-bottom: 14px; }
+.back { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); }
+.head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin-bottom: 14px; }
+.head h1 { margin: 0; overflow-wrap: anywhere; }
+.head p { margin: 4px 0 0; overflow-wrap: anywhere; }
+.head > select, .filters select { width: auto; padding-right: 34px; }
+section .head { margin-bottom: 0; }
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.filters select { width: auto; max-width: 220px; }
+.check { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
+.pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+.rows { display: grid; margin: 0; padding: 0; list-style: none; }
+.rows > li { min-width: 0; border-top: 1px solid var(--line, rgba(127, 127, 127, 0.2)); }
+.rows > li:first-child { border-top: 0; }
+.line { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; }
+.line > span { min-width: 0; overflow-wrap: anywhere; }
+.line > span:last-child { flex: none; max-width: 50%; text-align: right; }
+.agent { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.4fr) auto; gap: 4px 14px; align-items: center; width: 100%; min-height: 48px; padding: 8px 10px; border: 0; border-radius: calc(12px * var(--radius-k, 1)); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.agent:hover, .agent[aria-pressed="true"] { background: var(--lift); }
+.bars { display: flex; align-items: flex-end; gap: 3px; height: 96px; }
+.bars span { flex: 1; max-width: 28px; min-width: 2px; border-radius: 4px 4px 0 0; background: var(--accent); }
+.run > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 14px; padding: 11px 0; cursor: pointer; list-style: none; }
+.run > summary::-webkit-details-marker { display: none; }
+.run > summary b::before { display: inline-block; width: 1em; content: "›"; color: var(--muted); transition: transform 120ms; }
+.run[open] > summary b::before { transform: rotate(90deg) translateX(1px); }
+.run > p { margin: 6px 0; overflow-wrap: anywhere; }
+.run[open] { padding-bottom: 12px; }
+.usage { grid-column: 1 / -1; color: var(--muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums; line-height: 1.5; overflow-wrap: anywhere; }
+.sub { font-weight: 600; }
+.steps { display: grid; gap: 2px; margin: 4px 0; padding: 0 0 0 26px; }
+.steps li { overflow-wrap: anywhere; }
+.steps li::marker { color: var(--muted); font-size: 0.8125rem; }
+.tool { margin-right: 10px; }
+.why { display: block; color: var(--muted); font-size: 0.8125rem; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .pair { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .agent, .run > summary { grid-template-columns: minmax(0, 1fr); }
+  .agent { padding-inline: 0; }
+}

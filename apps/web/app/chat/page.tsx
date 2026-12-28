@@ -24,6 +24,7 @@ import SkillFlow from "../components/SkillFlow";
 import { Thinking } from "../components/Thinking";
 import { ModelPicker } from "../components/ModelPicker";
 import { VoiceButton } from "../components/VoiceButton";
+import { performanceLabel, usageLabel, usageTitle } from "../usageLine";
 import { TalkMode, allowSpeech, canTalk } from "../talk/TalkMode";
 import { GetStarted } from "../components/GetStarted";
 import { announceWorkspaceChanged, chatHref, deleteSession, getMe, isLumioDesktop, listSessions, loadSession, rememberScope, saveDownload, uploadFiles, startTeaching, stopTeaching, type ChatSessionRow, type Me, type UploadedFile, type WorkspaceRoster, sessionRatings } from "../lib";
@@ -143,45 +144,6 @@ function pollProgress(
     stopped = true;
     if (timer) window.clearTimeout(timer);
   };
-}
-
-type TurnUsage = {
-  processing?: {llm?:number; decisions:number; e2b:number; missing:boolean; tool_plan?:{status:string;semantic?:{match:string;used:number;steps?:number;saved?:boolean;invalidated?:boolean;direct_read?:boolean;period_reused?:boolean;period_status?:string;compact?:boolean;history_omitted?:number}}};
-  input: number;
-  output: number;
-  cached?: number;
-  cost_usd: number | null;
-  unpriced?: string[];
-  models?: { model: string; input: number; output: number; cached?: number; calls?: number; cost_usd?: number }[];
-};
-
-/** "12,340 in · 11,900 cached · 820 out · $0.0213" under a finished turn (docs/LLD.md "Turn usage"). */
-function usageLabel(u?: TurnUsage | null) {
-  if (!u || !(u.input || u.output)) return "";
-  const n = (x: number) => x.toLocaleString("en-US");
-  // "16,828 in · 16,554 cached · 12 out". Cached is the part of the input served from the provider's prompt cache,
-  // billed at a fraction of the price. Output is always generated fresh, so it has no cached part.
-  const parts = [`${n(u.input)} in`, `${n(u.cached || 0)} cached`, `${n(u.output)} out`];
-  const p = u.processing;
-  if (p && p.llm != null) {
-    const plan = p.tool_plan?.semantic;
-    if (plan) parts.push(`Read plan · ${plan.match} · ${plan.used}/${plan.steps ?? 0} actions matched${plan.invalidated ? " · invalidated" : ""}${plan.saved ? " · learned" : ""}${plan.direct_read ? " · direct read" : ""}${plan.period_reused ? " · period plan reused" : plan.period_status ? " · " + plan.period_status : ""}${plan.compact ? " · compact instructions" : ""}${plan.history_omitted ? " · " + plan.history_omitted + " older messages omitted" : ""}`);
-    parts.push(`Est. LLM $${p.llm.toFixed(6)} · Decisions $${p.decisions.toFixed(6)} (${p.tool_plan?.status || "no comparison"}) · E2B $${p.e2b.toFixed(6)}${p.missing ? " · partial" : ""}`);
-  } else if (u.cost_usd !== null && u.cost_usd !== undefined) {
-    parts.push(`$${u.cost_usd < 0.01 ? u.cost_usd.toFixed(4) : u.cost_usd.toFixed(3)}${u.unpriced?.length ? "+" : ""}`);
-  }
-  return parts.join(" · ");
-}
-
-function usageTitle(u?: TurnUsage | null) {
-  if (!u?.models?.length) return "";
-  return u.models
-    .map((m) => {
-      const cached = m.cached ? ` (${m.cached.toLocaleString("en-US")} cached)` : "";
-      const cost = m.cost_usd !== undefined ? `, $${m.cost_usd.toFixed(4)}` : ", no price set";
-      return `${m.model}: ${m.input.toLocaleString("en-US")} in${cached}, ${m.output.toLocaleString("en-US")} out${cost}`;
-    })
-    .join("\n");
 }
 
 /** True when the chat POST died in transit (Safari "Load failed", proxy 502/504, cut stream), not on the server. */
@@ -1216,10 +1178,7 @@ export default function ChatPage() {
                   {usageLabel(m.meta?.usage) ? (
                     <div className="turn-usage" title={usageTitle(m.meta?.usage)}>
                       {m.meta?.usage?.partial && "Partial usage · "}{usageLabel(m.meta?.usage)}
-                      {m.meta?.performance?.db_wait_ms != null && <span title="Database checkout includes connection setup. Times may overlap."> · {m.meta.performance.db_wait_ms} ms DB checkout · {(m.meta.performance.model_ms/1000).toFixed(1)}s model</span>}
-                      {m.meta?.performance && <span title="Connector time sums completed calls, which may overlap.">
-                        {" · "}{(m.meta.performance.elapsed/1000).toFixed(1)}s elapsed · {m.meta.performance.model_calls} model calls · {m.meta.performance.calls} connector calls ({(m.meta.performance.connector/1000).toFixed(1)}s total, {m.meta.performance.cached} cached)
-                      </span>}
+                      {m.meta?.performance ? <span title="Database checkout includes connection setup. Connector time sums completed calls. Times may overlap."> · {performanceLabel(m.meta.performance)}</span> : null}
                     </div>
                   ) : null}
                   {i===messages.length-1 && m.role==="assistant" && !busyHere && !pending.length && !m.meta?.question && !m.meta?.failed && !m.meta?.stopped && !m.meta?.in_progress && !text && (
