@@ -190,7 +190,7 @@ def test_export_drafts_and_chat_keep_connections():
 # ---------------------------------------------------------------- drafts are tried before they are shown
 
 
-async def _draft(monkeypatch, answers, current=None):
+async def _draft(monkeypatch, answers, current=None, reviews=()):
     async def catalog(db, user):
         return {k: [] for k in ("agents", "tools", "apis", "knowledge", "channels")}
 
@@ -199,7 +199,15 @@ async def _draft(monkeypatch, answers, current=None):
 
     asked = []
 
+    reviews = list(reviews)
+
     async def ask(msgs):
+        if msgs[0]["content"] == drafting.REVIEW:
+            assert "build it" in msgs[1]["content"]
+            found = reviews.pop(0) if reviews else {"problems": []}
+            if isinstance(found, Exception):
+                raise found
+            return found
         asked.append(msgs[-1]["content"])
         return answers[min(len(asked), len(answers)) - 1]
 
@@ -234,3 +242,14 @@ async def test_a_new_draft_says_what_each_step_waits_for(monkeypatch):
     assert len(asked) == 3 and out["body"]["mode"] == "parallel"
     out, asked = await _draft(monkeypatch, [side], {"mode": "parallel", "steps": []})
     assert len(asked) == 1
+
+
+async def test_a_draft_that_misses_part_of_the_request_is_sent_back(monkeypatch):
+    first = {"name": "W", "mode": "sequential", "steps": [{"name": "Read", "instruction": "r"}]}
+    fixed = {"name": "W", "mode": "flow", "steps": [check("q", "trigger"), agent("y", "q:yes"), agent("n", "q:no")]}
+    out, asked = await _draft(monkeypatch, [first, fixed], reviews=[{"problems": ["Nothing is written when it isn't urgent."]}])
+    assert len(asked) == 2 and "isn't urgent" in asked[1] and len(out["body"]["steps"]) == 3
+    # A review that fails or answers something else never costs the person their draft.
+    for odd in (RuntimeError("down"), {}, {"problems": "?"}, []):
+        out, asked = await _draft(monkeypatch, [first], reviews=[odd])
+        assert len(asked) == 1 and out["body"]["name"] == "W"

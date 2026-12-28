@@ -165,6 +165,8 @@ async def test_a_prompt_becomes_a_proposal_the_user_turns_on(factory, monkeypatc
     asked = []
 
     async def ask(db, who, msgs):
+        if msgs[0]["content"] == drafting.REVIEW:
+            return {"problems": []}
         asked.append(msgs)
         return answers[min(len(asked), len(answers)) - 1]
 
