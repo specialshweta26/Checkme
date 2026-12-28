@@ -44,10 +44,10 @@ def test_task_catalog_search_finds_schedule_and_image():
     assert "generate_image" in media
 
 
-async def test_task_catalog_execute_video_is_not_configured():
+async def test_task_catalog_execute_video_without_a_key_says_what_to_add():
     ctx = _ctx()
     out = await execute(ctx, "generate_video", {"prompt": "a cat"})
-    assert "not configured" in out["error"].lower()
+    assert out["status"] == "needs_key" and "/models#media" in out["error"]
 
 
 def test_match_skills_ranks_name_hits():

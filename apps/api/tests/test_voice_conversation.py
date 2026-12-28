@@ -40,6 +40,12 @@ def world(monkeypatch):
             return httpx.Response(200, json={"voices": [{"voice_id": "v1", "name": "Asha", "labels": {"accent": "Indian", "gender": "female"}}]})
         if path == "/v1/models" and "deepgram" in req.url.host:
             return httpx.Response(200, json={"tts": [{"name": "luna", "canonical_name": "aura-2-luna-en", "languages": ["en"]}, {"name": "old", "canonical_name": "aura-old"}]})
+        if path == "/v1/models" and "openai" in req.url.host:
+            return httpx.Response(200, json={"data": [{"id": "gpt-4o-mini-tts"}, {"id": "gpt-realtime-2.1-mini"}]})
+        if path == "/v1/tts/voices":
+            return httpx.Response(200, json={"voices": [{"voice_id": "eve", "name": "Eve"}]})
+        if path == "/v1/stt":
+            return httpx.Response(200, json={"text": "hello there"})
         if path == "/v1/listen":
             return httpx.Response(200, json={"results": {"channels": [{"alternatives": [{"transcript": "hello there"}]}]}})
         if path.endswith(("speech-to-text", "transcriptions")):
@@ -115,7 +121,7 @@ async def test_each_user_speaks_with_their_own_key_only(world):
     assert (await a.put("/api/voice/settings", json={"speak": "device"})).json()["settings"]["voice"] == ""
 
 
-@pytest.mark.parametrize("provider,auth", [("deepgram", "Token k"), ("groq", "Bearer k"), ("openai", "Bearer k")])
+@pytest.mark.parametrize("provider,auth", [("deepgram", "Token k"), ("groq", "Bearer k"), ("openai", "Bearer k"), ("xai", "Bearer k")])
 async def test_every_service_listens_and_speaks(world, provider, auth):
     assert await speech.listen(provider, "k", b"x" * 900, "audio/webm", "en-IN") == "hello there"
     assert world.asked[-1].headers["authorization"] == auth
@@ -168,3 +174,62 @@ def test_spoken_turns_get_spoken_answers():
 
 def test_settings_ignore_unknown_saved_values():
     assert set(voice_settings.DEFAULTS) == {"mode", "listen", "speak", "voice", "live_key", "live_voice", "speed"}
+
+
+async def test_google_speaks_wav(monkeypatch):
+    import base64
+
+    asked = []
+
+    def answer(req):
+        asked.append(req)
+        if req.method == "GET":
+            return httpx.Response(200, json={"data": [{"id": "models/gemini-9-flash-tts"}, {"id": "models/gemini-9-flash-lite-tts"}]})
+        return httpx.Response(200, json={"steps": [{"type": "model_output", "content": [{"type": "audio", "data": base64.b64encode(b"\0\0" * 10).decode()}]}]})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(speech.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer), **kw))
+    audio, kind = await speech.speak("google", f"g-{uuid.uuid4()}", "Kore", "Hello")
+    assert audio[:4] == b"RIFF" and kind == "audio/wav" and json.loads(asked[-1].content)["model"] == "gemini-9-flash-lite-tts"
+
+
+async def test_openai_speaks_with_a_realtime_model_once_its_speech_models_are_gone(monkeypatch):
+    import base64
+
+    import websockets
+
+    from app.media import models
+
+    got, path = [], []
+
+    async def serve(ws):
+        path.append((ws.request.path, ws.request.headers["Authorization"]))
+        async for raw in ws:
+            got.append(json.loads(raw))
+            if got[-1]["type"] == "response.create":
+                for event in ({"type": "response.output_audio.delta", "delta": base64.b64encode(b"\1\0" * 5).decode()}, {"type": "response.done"}):
+                    await ws.send(json.dumps(event))
+
+    async def listed(base, key):
+        return ["gpt-6-luna", "gpt-realtime-2.1", "gpt-realtime-9-mini"]
+
+    monkeypatch.setattr(models, "listed", listed)
+    async with websockets.serve(serve, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        monkeypatch.setattr(speech, "_base", lambda provider, key: f"http://127.0.0.1:{port}/v1")
+        audio, kind = await speech.speak("openai", "k", "marin", "What time is it?")
+    assert path == [("/v1/realtime?model=gpt-realtime-9-mini", "Bearer k")] and kind == "audio/wav" and audio.endswith(b"\1\0" * 5)
+    assert got[0]["session"]["audio"]["output"]["voice"] == "marin" and got[1]["item"]["content"][0]["text"] == "<read>What time is it?</read>"
+
+
+async def test_a_key_without_the_new_transcription_model_uses_the_older_one(monkeypatch):
+    tried = []
+
+    def answer(req):
+        new = b"gpt-transcribe" in req.content
+        tried.append(new)
+        return httpx.Response(404, json={}) if new else httpx.Response(200, json={"text": "hi"})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(speech.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer), **kw))
+    assert await speech.listen("openai", "k", b"x" * 900, "audio/webm", "en") == "hi" and tried == [True, False]

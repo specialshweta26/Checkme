@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { CapsLine, ReasoningSelect, TierSelect, capsText, type Caps, type Tier } from "../components/ModelCaps";
 import { IconLock, IconModel, IconPlus } from "../components/ProfileIcons";
+import { MediaKeys } from "./MediaKeys";
 import { apiError, getMe, loadWorkspace, relativeTime, type Me, type WorkspaceAgent } from "../lib";
 
 // Models and keys (apps/api/app/model_keys, docs/LLD.md "Model gateway"): the user's own model keys and the model
@@ -11,7 +12,7 @@ import { apiError, getMe, loadWorkspace, relativeTime, type Me, type WorkspaceAg
 // provider, name and last four characters. Agents run on any provider: OpenAI natively, Anthropic natively, the others
 // on their OpenAI-compatible address.
 
-type Provider = { key: string; name: string; runs: boolean; voice?: boolean; hint: string; custom_url: boolean };
+type Provider = { key: string; name: string; runs: boolean; voice?: boolean; media?: string[]; hint: string; custom_url: boolean };
 type SavedKey = {
   id: string;
   provider: string;
@@ -53,6 +54,12 @@ async function call(path: string, init?: RequestInit) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(apiError(data, "That didn't work."));
   return data;
+}
+
+/** What a key does besides running agents, for the provider list: " (images, video, voice)". */
+function does(p: { runs?: boolean; voice?: boolean; media?: string[] }) {
+  const list = p.runs === false ? ["voice only"] : [...(p.media || []).map((m) => (m === "image" ? "images" : m)), ...(p.voice ? ["voice"] : [])];
+  return list.length ? ` (${list.join(", ")})` : "";
 }
 
 export default function ModelsPage() {
@@ -132,10 +139,12 @@ export default function ModelsPage() {
       const saved: SavedKey = await call("/api/models/keys", { method: "POST", body: JSON.stringify(form) });
       setForm(null);
       await refresh();
+      const makes = providers.find((p) => p.key === saved.provider)?.media || [];
+      const also = makes.length ? ` It can also make ${makes.map((m) => (m === "image" ? "images" : "videos")).join(" and ")}.` : "";
       setNotice(
         saved.runs
-          ? `${saved.label} works: ${saved.models.length} models available. Choose one below for your agents.`
-          : `${saved.label} works. Pick its voices in a chat: the talk button, then settings.`,
+          ? `${saved.label} works: ${saved.models.length} models available. Choose one below for your agents.${also}`
+          : `${saved.label} works. Choose it under Images, video and voice.`,
       );
     });
 
@@ -184,7 +193,7 @@ export default function ModelsPage() {
             <div className="vault-hero-copy">
               <span className="eyebrow">Profile</span>
               <h1>Models and keys</h1>
-              <p>Bring your own key from OpenAI, Anthropic, Google, xAI, Groq, OpenRouter or any OpenAI-compatible service, and choose the model your agents use. ElevenLabs and Deepgram keys add voices for talking with them.</p>
+              <p>Bring your own key from OpenAI, Anthropic, Google, xAI, Groq, OpenRouter or any OpenAI-compatible service, and choose the model your agents use. The same page sets up images, video, voice input and spoken replies.</p>
             </div>
             <button className="btn large" type="button" onClick={() => { setNotice(""); setForm({ provider: "openai", api_key: "", label: "", base_url: "" }); }}>
               <IconPlus size={16} /> Add key
@@ -269,6 +278,12 @@ export default function ModelsPage() {
             Calls on your key are billed by your provider. They show in Usage as "model (your key)" and don't count toward Lumio's daily limit.
             {usable.length === 0 ? " Add a key to choose a model." : ""} Your model needs tool calling to work as an agent; image attachments need a model that reads images.
           </p>
+
+          <MediaKeys
+            providers={providers}
+            keysVersion={keys.map((k) => `${k.id}${k.status}`).join()}
+            onAdd={(provider) => { setNotice(""); setForm({ provider, api_key: "", label: "", base_url: "" }); }}
+          />
 
           {agents.length ? (
             <>
@@ -384,7 +399,7 @@ export default function ModelsPage() {
                 {providers.map((p) => (
                   <option key={p.key} value={p.key}>
                     {p.name}
-                    {p.runs ? "" : " (voice)"}
+                    {does(p)}
                   </option>
                 ))}
               </select>

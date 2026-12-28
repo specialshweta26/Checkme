@@ -212,7 +212,7 @@ class Settings(BaseSettings):
     voice_input: bool = True  # the chat's microphone button (app/voice/routes.py); needs OPENAI_API_KEY
     voice_output: bool = False  # offer Lumio's own OpenAI key for spoken replies too (docs/VOICE.md); it costs per answer
     voice_live_model: str = "gpt-live-1.2"  # live conversation, always on the user's own OpenAI key
-    transcribe_model: str = "gpt-4o-mini-transcribe"
+    transcribe_model: str = "gpt-transcribe"  # falls back to the older model if the key can't use it
     prompt_cache_key: bool = True  # send OpenAI a per-agent prompt_cache_key, so the fixed prompt is read from cache
     stream_tokens: bool = True  # stream model tokens into the chat's working bubble (progress draft)
     tavily_include_answer: bool = True
@@ -417,8 +417,9 @@ class Settings(BaseSettings):
     model_catalog_url: str = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
     openrouter_catalog_url: str = "https://openrouter.ai/api/v1/models"
     agent_finish_check: bool = True
-    # Image generation (docs/MEDIA.md): the OpenAI Images model, and the price above which a call asks the user first.
-    image_model: str = "gpt-image-1"
+    # Image generation (docs/MEDIA.md): an OpenAI Images model to prefer on Lumio's key (empty = the newest one the
+    # key can use), and the price above which a call asks the user first.
+    image_model: str = ""
     # Lumio's own key for images, and its address. Empty = OPENAI_API_KEY, and the OpenAI SDK's address (which follows
     # OPENAI_BASE_URL). Set IMAGE_BASE_URL=https://api.openai.com/v1 when OPENAI_BASE_URL is a proxy without images.
     image_api_key: str = ""

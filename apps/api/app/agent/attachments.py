@@ -25,6 +25,7 @@ PREVIEW_TYPES = {
     "image/jpeg",
     "image/gif",
     "image/webp",
+    "video/mp4",
     "text/plain",
     "text/csv",
     "text/html",
@@ -47,6 +48,8 @@ def _kind(filename: str, content_type: str) -> str:
         return "pdf"
     if ctype.startswith("image/") or name.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")):
         return "image"
+    if ctype.startswith("video/"):
+        return "video"
     if name.endswith(".html") or "html" in ctype:
         return "html"
     if name.endswith((".txt", ".csv", ".md")) or ctype.startswith("text/"):

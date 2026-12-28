@@ -322,7 +322,7 @@ def describe_tool(name: str, args: dict | None, connector_names: dict[str, str] 
     if n == "generate_image":
         return f"Generating an image: {_clip(a.get('prompt'), 50)}"
     if n == "generate_video":
-        return "Video generation is not configured"
+        return f"Making a video: {_clip(a.get('prompt'), 50)}"
     if n in {"remember", "save_memory", "save_shared_memory"}:
         return "Saving that to memory"
     if n == "recall_memory":

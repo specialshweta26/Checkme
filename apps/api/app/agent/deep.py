@@ -6283,6 +6283,7 @@ async def _run_deep_agent(
         if progress is not None:
             await progress.emit(f"Running what you confirmed: {tool.replace('_', ' ')}", kind="confirm", tool=tool)
         from app.agent.coding import CODING_SLUG
+        from app.media import tools as media_tools
 
         if slug == workspace_tools.WORKSPACE_SLUG:
             result = await workspace_tools.run_confirmed(ctx, tool, payload.get("args") or {})
@@ -6300,6 +6301,10 @@ async def _run_deep_agent(
             result = await chat_connect.run_confirmed(ctx, tool, payload.get("args") or {})
             ctx.used_tools.append(tool)
             limit_chars, note = 2000, "Tell the user what happened: the connector's name and tool count, or the card to finish sign-in."
+        elif slug == media_tools.SLUG:
+            result = await media_tools.run_confirmed(ctx, tool, payload.get("args") or {})
+            ctx.used_tools.append(tool)
+            limit_chars, note = 3000, "Tell the user what happened. The file, if made, is already shown in the chat."
         elif slug == CODING_SLUG:
             from app.agent import git_tools
 

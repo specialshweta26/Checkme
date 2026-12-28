@@ -100,8 +100,8 @@ CATALOG: list[dict[str, Any]] = [
     {
         "name": "generate_video",
         "kind": "media",
-        "blurb": "Generate a video (returns not-configured until a provider is set).",
-        "args": {"prompt": "what to generate"},
+        "blurb": "Generate a short video with sound and attach it to the chat (the user's own Gemini or xAI key).",
+        "args": {"prompt": "the scene", "seconds": "3 to 15", "shape": "landscape | portrait"},
     },
 ]
 
@@ -145,7 +145,7 @@ async def execute(ctx, name: str, args: dict | None = None) -> Any:
         return await generate_image(ctx, str(payload.get("prompt") or ""), str(payload.get("size") or "1024x1024"),
                                     str(payload.get("quality") or "medium"))
     if key == "generate_video":
-        return await generate_video(ctx, str(payload.get("prompt") or ""))
+        return await generate_video(ctx, str(payload.get("prompt") or ""), payload.get("seconds") or 6, str(payload.get("shape") or ""))
     if key == "start_coding_job":
         from app.agent.coding import is_coding_agent
 
