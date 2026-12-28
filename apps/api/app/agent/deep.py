@@ -4157,7 +4157,7 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
     from app.workflows import chat_tools as wf_tools
 
     async def workflow_templates(category: str = "") -> str:
-        """List ready-made workflow templates (key, area, mode, steps). Use before workflow_create when one may fit."""
+        """List ready-made workflow templates (key, area, mode, steps). For when the user asks what is available."""
         ctx.used_tools.append("workflow_templates")
         return dumps(await wf_tools.list_templates(ctx, category), 16000)
 
@@ -4176,53 +4176,28 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         ctx.used_tools.append("workflow_run")
         return dumps(await wf_tools.start_run(ctx, workflow, input))
 
-    async def workflow_create(
-        template: str = "",
-        name: str = "",
-        mode: str = "",
-        steps: list[dict] | None = None,
-        merge: dict | None = None,
-        trigger: dict | None = None,
-        options: dict | None = None,
-        description: str = "",
-    ) -> str:
+    async def workflow_create(request: str = "", name: str = "", template: str = "", options: dict | None = None) -> str:
         """Propose a new workflow: it is saved as a draft that is off and can't run, and the user turns it on with Save &
-        enable on the proposal card (never say it's on before that). Start from a template key, or give
-        everything. mode: flow | single | sequential | parallel | router | supervisor. steps: [{name, instruction, role?, agent?
-        (an agent's name; empty = Chief), tools? (connector or API names it is limited to), knowledge? (knowledge base
-        names: documents and their knowledge graph), hand_over? (agent names it may pass part of the work to), model?
-        ("fast" for a cheaper model on simple steps), condition?, output_schema?, for_each?, retry?}], at most 20. Use flow for anything that branches or joins: each step then also has id and
-        after: [{from: step id or "trigger", port?}], and may be {id, name, type: if, config: {condition}} (ports yes, no) or
-        {id, name, type: switch, config: {instruction, cases: [{id, name, when}]}} (ports: the case ids). Leave the
-        optional ones out unless the user asked or they clearly help. A step can instead be
-        a non-agent block: {name, type: code|transform|dedup|sub_workflow|merge, config} (code: {code: python over input,
-        prev, steps}; transform: {from, pick?, rename?, template?}; dedup: {from, path?, key?}; sub_workflow:
-        {workflow_id, from}; merge: {how: concat|object|zip, from: [step ids]}). merge: the lead
-        step for parallel (merge), router (how to choose) or supervisor (goal). trigger: {type: manual} | {type: schedule,
-        schedule: {kind: daily|weekdays|weekly|interval, at: "HH:MM", weekday: "monday".."sunday", every_minutes}} | {type: webhook} |
-        {type: mail, sender} | {type: meeting, minutes} | {type: page, url, every_minutes, phrase?}. options: {memory,
-        approve_before_run, budget: {runs_per_day, turns_per_run}, deliver: {on: always|success|failure, email: true,
-        channels: ["slack", "teams", ...]}} (deliver sends the result to the user's own email or linked channels). The card
-        shows the diagram and Open canvas, where the user can edit it; give the link when they ask for the canvas. Ask
-        the user only for what you can't infer."""
+        enable on the proposal card (never say it's on before that). request: everything the user asked for, in their own
+        words and complete: when it starts, what happens in each case, what runs at the same time, who or which app does
+        it, where the result goes, what must not happen, plus any detail from this conversation it depends on. Don't
+        design the steps yourself: the builder does that, tries them and checks them against the request, which can take
+        half a minute. Call it once; call workflow_update to change the result. template: a key from workflow_templates, only
+        when the user wants that ready-made one; request then says what to change in it. options: {approve_before_run, budget:
+        {runs_per_day, turns_per_run}} only if asked. The answer has what was built and what the user still needs to
+        connect: tell them both. The card shows the diagram and Open canvas, where the user can edit it; give the link when they ask for the
+        canvas. Ask the user only for what you can't infer."""
         ctx.used_tools.append("workflow_create")
-        return dumps(await wf_tools.request_create(ctx, template, name, mode, steps, merge, trigger, options, description))
+        if not request.strip() and not template:
+            return dumps({"error": "Say in request what the workflow should do."})
+        return dumps(await wf_tools.request_create(ctx, template, name, options=options, request=request))
 
-    async def workflow_update(
-        workflow: str,
-        name: str = "",
-        mode: str = "",
-        steps: list[dict] | None = None,
-        merge: dict | None = None,
-        trigger: dict | None = None,
-        options: dict | None = None,
-        enabled: bool | None = None,
-        description: str | None = None,
-    ) -> str:
-        """Propose changes to one of the user's workflows (by name or id); the user confirms on a card. steps replaces
-        the whole list, so send every step (read them with workflow_list first). Same shapes as workflow_create."""
+    async def workflow_update(workflow: str, request: str = "", name: str = "", enabled: bool | None = None, options: dict | None = None) -> str:
+        """Propose changes to one of the user's workflows (by name or id); the user confirms on a card. request: what
+        should be different, in the user's words and complete; the builder changes that and keeps the rest. name, enabled
+        (on or off) and options {approve_before_run, budget} can be set directly without a request."""
         ctx.used_tools.append("workflow_update")
-        return dumps(await wf_tools.request_update(ctx, workflow, name, mode, steps, merge, trigger, options, enabled, description))
+        return dumps(await wf_tools.request_update(ctx, workflow, name, options=options, enabled=enabled, request=request))
 
     from app.agent.harness_extra import extra_harness_tools
 
@@ -4863,8 +4838,8 @@ def system_prompt(
         "use list_agents_and_groups, create_agent, update_agent, create_agent_group, add_group_members, remove_group_members, rename_agent_group. "
         "Workflows (one agent or a team running repetitive work on a trigger) are built in too: use workflow_templates, "
         "workflow_list, workflow_create, workflow_update, workflow_run and workflow_runs, never a connector or schedule_task, "
-        "when the user asks to create, draw, change, run or check a workflow, workflow diagram, pipeline or multi-step automation, or to open the workflow canvas. Prefer a template "
-        "that fits, adapt its steps to what the user said, and let the card do the confirming. "
+        "when the user asks to create, draw, change, run or check a workflow, workflow diagram, pipeline or multi-step automation, or to open the workflow canvas. Pass on what "
+        "they asked for, whole, and let the builder design it and the card do the confirming. "
         "When the user trains or customizes an agent by chat, use update_agent to revise its instructions or role; when they say 'remember this', "
         "use remember_for_me so all of their agents know it (only_this_agent=true if they say it is just for you). "
         "Never search_tools, list_connectors, or call_tool for these, and never offer a third-party app's 'group' (LiveChat, Slack, Teams, CRM) for them. "

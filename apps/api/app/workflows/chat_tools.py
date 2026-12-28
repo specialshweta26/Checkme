@@ -2,6 +2,8 @@
 
 The agent can list templates and workflows, read recent runs and start a run.
 
+- **One builder.** The agent passes on what the user asked for in words; ``drafting.py`` designs the steps, tries them and
+  checks them against the request, the same as a prompt on the Workflows page.
 - **New workflows are proposals.** ``workflow_create`` checks the workflow with the builder's validation and saves a
   draft (``options.status = "proposed"``): off, no schedule, automation or webhook secret, and it can't run. The chat
   shows a proposal card with the steps in plain words. **Save & enable** on that card (a confirmation through
@@ -248,14 +250,49 @@ async def start_run(ctx, workflow: str, run_input: str = "") -> dict:
 # ---------------------------------------------------------------- create and change (confirmed on a card)
 
 
+async def _drafted(ctx, request: str, current: dict | None) -> dict:
+    """{"body", "summary", "needs"} for what the user asked, by the builder the Workflows page uses."""
+    from app.cache import rate_limited
+    from app.workflows import drafting
+
+    if await rate_limited(f"wf-draft:{ctx.user.id}", drafting.PER_HOUR, 3600):
+        raise service.WorkflowError("That's a lot of drafts in an hour. Try again a little later.")
+    try:
+        return await drafting.draft(ctx.db, ctx.user, request, current)
+    except drafting.DraftError as exc:
+        raise service.WorkflowError(str(exc)) from exc
+
+
+def _changed(row: Workflow, body: dict) -> dict:
+    """What a redraft of a saved workflow changed. Options chat doesn't show the drafter stay as they are."""
+    out = {k: body[k] for k in ("name", "description", "mode", "steps", "trigger") if body.get(k) and body[k] != getattr(row, k)}
+    if (body.get("merge") or {}) != (row.merge or {}) and body["mode"] in service.LEAD_MODES:
+        out["merge"] = body.get("merge") or {}
+    had, options = row.options or {}, {}
+    for key, value in _options(body.get("options")).items():
+        old = had.get(key)
+        if key == "deliver":
+            if any((old or {}).get(k) != v and (v or (old or {}).get(k)) for k, v in value.items() if old or k != "on"):
+                options[key] = value  # only what chat may set: saved addresses are kept by clean_deliver
+        elif bool(value) != bool(old):
+            options[key] = value
+    if options:
+        out["options"] = options
+    return out
+
+
 async def request_create(ctx, template: str = "", name: str = "", mode: str = "", steps: list | None = None, merge: dict | None = None,
-                         trigger: dict | None = None, options: dict | None = None, description: str = "") -> dict:  # fmt: skip
+                         trigger: dict | None = None, options: dict | None = None, description: str = "", request: str = "") -> dict:  # fmt: skip
     blocked = _blocked(ctx)
     if blocked:
         return {"error": blocked}
     try:
         agents = await _agents(ctx)
         body: dict = service.template_body(template) if template else {"mode": "sequential", "trigger": {"type": "manual"}}
+        built: dict = {}
+        if request.strip():
+            built = await _drafted(ctx, request, body if template else None)
+            body = {**body, **built["body"]}
         if name:
             body["name"] = name
         if description:
@@ -276,12 +313,12 @@ async def request_create(ctx, template: str = "", name: str = "", mode: str = ""
         row, _ = await service.create(ctx.db, ctx.user, cleaned, template_key=template or "", proposed=True)
     except service.WorkflowError as exc:
         return {"error": str(exc)}
-    return _proposal_card(ctx, row, agents)
+    return {**_proposal_card(ctx, row, agents), **{k: built[k] for k in ("summary", "needs") if built.get(k)}}
 
 
 async def request_update(ctx, workflow: str, name: str = "", mode: str = "", steps: list | None = None, merge: dict | None = None,
                          trigger: dict | None = None, options: dict | None = None, enabled: bool | None = None,
-                         description: str | None = None) -> dict:  # fmt: skip
+                         description: str | None = None, request: str = "") -> dict:  # fmt: skip
     blocked = _blocked(ctx)
     if blocked:
         return {"error": blocked}
@@ -289,6 +326,9 @@ async def request_update(ctx, workflow: str, name: str = "", mode: str = "", ste
         row = await _find(ctx, workflow)
         agents = await _agents(ctx)
         changes: dict = {}
+        if request.strip():
+            now = {k: getattr(row, k) for k in ("name", "description", "mode", "steps", "merge", "trigger", "options")}
+            changes = _changed(row, (await _drafted(ctx, request, now))["body"])
         if name:
             changes["name"] = name
         if description is not None:
@@ -307,7 +347,7 @@ async def request_update(ctx, workflow: str, name: str = "", mode: str = "", ste
         if enabled is not None:
             changes["enabled"] = bool(enabled)
         if not changes:
-            return {"error": "Say what to change: steps, trigger, mode, name, options or on/off."}
+            return {"error": "Nothing changed. Say in request what should be different."}
         if service.is_proposed(row):
             # Not saved yet: change the draft now and show a fresh card. Turning it on is the card's Save & enable.
             changes.pop("enabled", None)
