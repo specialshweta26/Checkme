@@ -9,7 +9,7 @@ import { loadWorkspace, type WorkspaceAgent } from "../lib";
 // iOS and macOS, whatever the theme), so every picker uses this instead: themed in light and dark, a bottom sheet on
 // phones, full keyboard support (arrows, Home/End, Enter, Escape, type a letter to jump), and an icon per option.
 
-export type SelectOption = { value: string; label: string; icon?: ReactNode; hint?: string };
+export type SelectOption = { value: string; label: string; icon?: ReactNode; hint?: string; short?: string }; // short: shown on the closed button
 
 type Props = {
   value: string;
@@ -173,7 +173,7 @@ export function Select({ value, options, onChange, label, className = "", varian
         }}
       >
         {current?.icon ? <span className="select-icon">{current.icon}</span> : null}
-        <span className="select-value">{current?.label || placeholder}</span>
+        <span className="select-value">{current?.short || current?.label || placeholder}</span>
         <svg className="select-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
           <path d="m6 9 6 6 6-6" />
         </svg>

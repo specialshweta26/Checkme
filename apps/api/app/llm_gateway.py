@@ -75,6 +75,8 @@ CHOICES: ContextVar[dict | None] = ContextVar("model_choices", default=None)
 ALL_CHOICES: ContextVar[dict | None] = ContextVar("all_model_choices", default=None)
 # The model a workflow step picked for its own agent: (agent id, ModelSpec). Only that agent's run uses it; an agent the
 # step hands work to keeps its own model.
+# The user asked for more thinking on this message (app/chat/picks.py): the agent's model runs with high reasoning.
+THINK_HARDER: ContextVar[bool] = ContextVar("think_harder", default=False)
 STEP_MODEL: ContextVar[tuple | None] = ContextVar("workflow_step_model", default=None)
 
 
@@ -146,6 +148,8 @@ def resolve(ctx: Any = None, purpose: str = "agent", model: str | None = None) -
         api_key=get_settings().openai_api_key or "",
         purpose=purpose,
     )
+    if purpose == "agent" and THINK_HARDER.get():
+        spec = replace(spec, reasoning="high")
     wanted = (model or "").strip()
     return replace(spec, model=wanted) if wanted and spec.is_openai else spec
 

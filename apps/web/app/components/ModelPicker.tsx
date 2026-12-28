@@ -43,7 +43,7 @@ export function ModelPicker({ agent }: { agent: WorkspaceAgent }) {
   const usable = own?.key_id && keys.some((k) => k.id === own.key_id) ? own : undefined;
   const fallback = data.choices?.agent?.model || data.lumio.agent;
   const options: SelectOption[] = [
-    { value: "", label: `Default · ${fallback}`, hint: data.choices?.agent?.model ? "Your choice on the Models page" : "Lumio's model" },
+    { value: "", label: `Default · ${fallback}`, short: fallback, hint: data.choices?.agent?.model ? "Your choice on the Models page" : "Lumio's model" },
     ...keys.flatMap((k) =>
       k.models.filter((m) => k.caps?.[m]?.tools !== false || m === usable?.model).map((m) => ({ value: pack(k.id, m), label: m, hint: `${k.label} ••••${k.hint}` })),
     ),

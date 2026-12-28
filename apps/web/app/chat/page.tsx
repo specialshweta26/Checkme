@@ -15,7 +15,7 @@ import { Markdown } from "../components/Markdown";
 import { dismissFocusCard, focusCardDismissed, FocusOnboarding } from "../components/FocusCard";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { AboutButton, RoutinesButton } from "../components/Routines";
-import { ReplyStyle } from "../components/ReplyStyle";
+import { ComposerMenu, PickChips, hint as pickHint, type Pick } from "../components/ComposerMenu";
 import { ConversationGoal } from "../components/ConversationGoal";
 import { BoardIcon, TaskBoard, useBoard } from "../components/TaskBoard";
 import { ReplyFeedback } from "../components/ReplyFeedback";
@@ -208,6 +208,11 @@ function lastUserText(messages: Msg[], before: number): string {
   }
   return "";
 }
+/** What was picked for the last user message before ``before``, so Retry repeats it. */
+function lastUserPick(messages: Msg[], before: number): Pick | undefined {
+  for (let j = before - 1; j >= 0; j -= 1) if (messages[j].role === "user") return messages[j].meta?.pick;
+  return undefined;
+}
 type Confirm = { token: string; title: string; preview: any; kind?: string };
 type AgentView = { sessionId: string | null; messages: Msg[]; pending: Confirm[] };
 
@@ -262,6 +267,8 @@ export default function ChatPage() {
   const box = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [uploads, setUploads] = useState<UploadedFile[]>([]);
+  const [uploading, setUploading] = useState(0);
+  const [pick, setPick] = useState<Pick>({}); // chosen in the + menu for the next message (components/ComposerMenu.tsx)
   const [uploadError, setUploadError] = useState("");
   const [watching, setWatching] = useState(false);
   // True once the running turn has called a computer tool (so the screen rail may boot the desktop).
@@ -436,7 +443,7 @@ export default function ChatPage() {
   async function send(
     message: string,
     confirmations: any[] = [],
-    opts: { resumeRequestId?: string; agentId?: string | null; sessionId?: string | null; messages?: Msg[]; spoken?: boolean } = {},
+    opts: { resumeRequestId?: string; agentId?: string | null; sessionId?: string | null; messages?: Msg[]; spoken?: boolean; pick?: Pick } = {},
   ) {
     const sendAgent = opts.agentId !== undefined ? opts.agentId : agentId;
     const sendGroup = opts.agentId !== undefined ? null : groupId;
@@ -471,7 +478,7 @@ export default function ChatPage() {
       }
     }
     const pendingFiles = uploads;
-    const userTurn: Msg = { role: "user", content: message || "Attached files", meta: { at: new Date().toISOString(), ...(pendingFiles.length ? { uploads: pendingFiles } : {}) } };
+    const userTurn: Msg = { role: "user", content: message || "Attached files", meta: { at: new Date().toISOString(), ...(pendingFiles.length ? { uploads: pendingFiles } : {}), ...(opts.pick ? { pick: opts.pick } : {}) } };
     const nextMessages = [...(opts.messages ?? messages), userTurn];
     setWatching(true);
     inflightRef.current.add(key);
@@ -533,6 +540,9 @@ export default function ChatPage() {
           group_id: sendGroup,
           progress_id: progressId,
           spoken: opts.spoken || false,
+          tool: opts.pick?.tool || "",
+          app: opts.pick?.app || "",
+          think: opts.pick?.think || false,
         }),
       });
       // Long turns stream whitespace heartbeats before the JSON reply; JSON.parse ignores leading spaces.
@@ -761,7 +771,23 @@ export default function ChatPage() {
   function sendComposerMessage() {
     // Only a plain yes on its own approves the prepared action. "ok, what would this change?" is a question, so it
     // is sent as a message and the card stays. The API applies the same rule (app/agent/approval.py).
-    send(text, approves(text) ? pending : []);
+    void send(text, approves(text) ? pending : [], { pick: activeGroup || !Object.keys(pick).length ? undefined : pick });
+    setPick({});
+  }
+
+  async function addFiles(files: File[]) {
+    if (!files.length) return;
+    setUploadError("");
+    setUploading((n) => n + files.length);
+    try {
+      const uploaded = await uploadFiles(files);
+      setUploads((rows) => [...rows, ...uploaded]);
+      box.current?.focus();
+    } catch (err: any) {
+      setUploadError(err.message || "Upload failed");
+    } finally {
+      setUploading((n) => n - files.length);
+    }
   }
 
   function onSubmit(e: FormEvent) {
@@ -995,8 +1021,6 @@ export default function ChatPage() {
           </button>
         </div>
         <div className="chat-goal-slot">
-          {!activeGroup && activeAgent ? <ModelPicker agent={activeAgent} /> : null}
-          <ReplyStyle />
           {activeGroup ? null : <ConversationGoal sessionId={sessionId} refreshKey={messages.length + (busyHere ? 0.5 : 0)} />}
         </div>
         <div className="transcript">
@@ -1123,6 +1147,7 @@ export default function ChatPage() {
                     </div>
                   ) : null}
                   {m.content && m.content !== "Attached files" ? <div className="bubble">{m.content}</div> : null}
+                  {m.meta?.pick ? <PickChips pick={m.meta.pick} /> : null}
                   {msgTime(m.meta?.at) ? (
                     <time className="turn-time" dateTime={String(m.meta.at)} title={msgFull(m.meta.at)}>
                       {msgTime(m.meta.at)}
@@ -1217,7 +1242,7 @@ export default function ChatPage() {
                         </button>
                       ) : null}
                       {lastUserText(messages, i) ? (
-                        <button className="btn secondary small" type="button" onClick={() => send(lastUserText(messages, i))}>
+                        <button className="btn secondary small" type="button" onClick={() => send(lastUserText(messages, i), [], { pick: lastUserPick(messages, i) })}>
                           Retry
                         </button>
                       ) : null}
@@ -1282,49 +1307,54 @@ export default function ChatPage() {
               ))}
             </div>
           ) : null}
-          <form className="composer" onSubmit={onSubmit}>
-            {uploads.length ? (
+          <form
+            className="composer"
+            onSubmit={onSubmit}
+            onDragOver={(e) => e.dataTransfer.types.includes("Files") && e.preventDefault()}
+            onDrop={(e) => {
+              if (!e.dataTransfer.files.length) return;
+              e.preventDefault();
+              void addFiles(Array.from(e.dataTransfer.files));
+            }}
+          >
+            {uploads.length || uploading || (!activeGroup && Object.keys(pick).length) ? (
               <div className="attach-chips">
+                {activeGroup ? null : <PickChips pick={pick} onChange={setPick} />}
                 {uploads.map((file) => (
                   <span key={file.key} className="attach-chip">
-                    <span className="user-file-mark" aria-hidden />
+                    {file.kind === "image" && file.preview_url ? <img className="attach-chip-shot" src={file.preview_url} alt="" /> : <span className="user-file-mark" aria-hidden />}
                     <span className="attach-chip-name">{file.filename}</span>
                     <button type="button" aria-label={`Remove ${file.filename}`} onClick={() => setUploads((rows) => rows.filter((f) => f.key !== file.key))}>
                       ×
                     </button>
                   </span>
                 ))}
+                {uploading ? <span className="attach-chip" role="status">Uploading{uploading > 1 ? ` ${uploading} files` : ""}…</span> : null}
               </div>
             ) : null}
-            <div className="composer-row">
             <input
               ref={fileRef}
               type="file"
               multiple
               hidden
-              onChange={async (e) => {
+              onChange={(e) => {
                 const picked = Array.from(e.target.files || []);
                 e.target.value = "";
-                if (!picked.length) return;
-                try {
-                  setUploadError("");
-                  const uploaded = await uploadFiles(picked);
-                  setUploads((rows) => [...rows, ...uploaded]);
-                  box.current?.focus();
-                } catch (err: any) {
-                  setUploadError(err.message || "Upload failed");
-                }
+                void addFiles(picked);
               }}
             />
-            <button className="attach-icon" type="button" aria-label="Attach files" onClick={() => fileRef.current?.click()}>
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden>
-                <path d="M16 7v8.5a4 4 0 0 1-8 0V7.8A2.8 2.8 0 0 1 13.6 7v7.2" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-              </svg>
-            </button>
             <textarea
               ref={box}
               value={text}
               onChange={(e) => setText(e.target.value)}
+              onPaste={(e) => {
+                // A copied screenshot or file; copied text (which can carry a picture of itself) pastes as text.
+                const files = Array.from(e.clipboardData.files);
+                if (!files.length || e.clipboardData.getData("text/plain")) return;
+                e.preventDefault();
+                void addFiles(files);
+              }}
+              aria-label="Message"
               placeholder={
                 activeGroup
                   ? "Write, @ a bot or @everyone…"
@@ -1332,18 +1362,31 @@ export default function ChatPage() {
                     ? "Type to redirect…"
                     : pending.length
                     ? "Reply to your agent…"
-                    : uploads.length
-                    ? "Ask about this file…"
-                    : "Ask anything…"
+                    : pickHint(pick) || (uploads.length ? "Ask about this file…" : "Ask anything…")
               }
               rows={1}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
-                  sendComposerMessage();
+                  if (!uploading) sendComposerMessage();
                 }
               }}
             />
+            <div className="composer-row">
+            <ComposerMenu
+              pick={pick}
+              onPick={(next) => {
+                setPick(next);
+                box.current?.focus();
+              }}
+              tools={!activeGroup}
+              onUpload={() => fileRef.current?.click()}
+              onFiles={(files) => void addFiles(files)}
+              onAttach={(file) => setUploads((rows) => (rows.some((f) => f.key === file.key) ? rows : [...rows, file]))}
+              onError={setUploadError}
+            />
+            <span className="composer-gap" />
+            {!activeGroup && activeAgent ? <ModelPicker agent={activeAgent} /> : null}
             <VoiceButton onText={(t) => setText((cur) => (cur.trim() ? `${cur.trim()} ${t}` : t))} />
             {busyHere && !text.trim() ? (
               <button
@@ -1358,7 +1401,7 @@ export default function ChatPage() {
                   <rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor" />
                 </svg>
               </button>
-            ) : talkable && !activeGroup && activeAgent && !text.trim() && !uploads.length ? (
+            ) : talkable && !activeGroup && activeAgent && !text.trim() && !uploads.length && !uploading ? (
               <button className="send" type="button" onClick={() => { allowSpeech(); setTalking(true); }} aria-label={`Talk to ${activeAgent.name}`} title={`Talk to ${activeAgent.name}`}>
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden>
                   <path d="M4 10v4M8 6.5v11M12 4v16M16 7.5v9M20 10v4" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
@@ -1368,7 +1411,7 @@ export default function ChatPage() {
               <button
                 className="send"
                 type="submit"
-                disabled={!text.trim() && !uploads.length}
+                disabled={(!text.trim() && !uploads.length) || uploading > 0}
                 aria-label={busyHere ? "Send and redirect the agent" : "Send"}
               >
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none">

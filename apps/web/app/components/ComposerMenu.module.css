@@ -1,0 +1,34 @@
+/* The + menu of the message box (docs/COMPOSER.md): a popover above it, a sheet on phones. */
+.plus[aria-expanded="true"] svg { transform: rotate(45deg); }
+.plus svg { transition: transform var(--motion-fast) var(--ease-standard); }
+.panel { position: fixed; z-index: 200; width: min(400px, calc(100vw - 16px)); padding: 6px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--line-strong); border-radius: calc(18px * var(--radius-k, 1)); background: var(--surface); color: var(--text); box-shadow: var(--elev-2); }
+.sheet { right: 0; bottom: 0; left: 0; width: auto; max-height: min(82dvh, 640px); padding: 14px 10px calc(14px + env(safe-area-inset-bottom)); border-width: 1px 0 0; border-radius: calc(22px * var(--radius-k, 1)) calc(22px * var(--radius-k, 1)) 0 0; }
+.panel hr { height: 1px; margin: 6px 12px; border: 0; background: var(--line); }
+.row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 7px 12px; border: 0; border-radius: calc(12px * var(--radius-k, 1)); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.row:hover, .row:focus-visible, .row[aria-pressed="true"] { background: var(--lift); outline: none; }
+.row:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.row:disabled { opacity: 0.6; cursor: default; }
+.row > svg { flex: none; }
+.text { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: 0 10px; min-width: 0; overflow-wrap: anywhere; }
+.text small, .note { color: var(--muted); font-size: 0.8125rem; }
+.note { margin: 8px 12px; }
+.sheet .row { min-height: 50px; }
+.head { display: flex; align-items: center; gap: 6px; }
+.head button { display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 50%; background: none; color: inherit; cursor: pointer; }
+.head button:hover { background: var(--lift); }
+.search { width: calc(100% - 16px); min-height: 44px; margin: 4px 8px 8px; padding: 0 14px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: inherit; font: inherit; font-size: 1rem; }
+.style { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 4px 6px 4px 12px; font-size: 0.875rem; }
+.style > span { color: var(--muted); }
+.style > div { display: flex; gap: 2px; padding: 3px; border-radius: 999px; background: var(--lift); }
+.style button { min-height: 34px; padding: 0 11px; border: 0; border-radius: 999px; background: none; color: var(--muted); font: inherit; font-size: 0.8125rem; cursor: pointer; }
+.style button[aria-checked="true"] { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18); }
+.style small { flex-basis: 100%; color: var(--danger-text, #dc2626); }
+.sheet .style button { min-height: 42px; }
+.chip { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; min-height: 34px; padding: 0 11px; border-radius: 999px; background: var(--lift); color: var(--text); font-size: 0.8125rem; }
+.chip svg { flex: none; width: 16px; height: 16px; }
+.chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip button { width: 28px; height: 28px; margin-right: -8px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); font: inherit; font-size: 1.125rem; line-height: 1; cursor: pointer; }
+.chip button:hover { color: var(--text); }
+.sent { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 6px; }
+.sent .chip { min-height: 26px; padding: 0 9px; background: none; color: var(--muted); font-size: 0.75rem; }
+@media (prefers-reduced-motion: reduce) { .plus svg { transition: none; } }

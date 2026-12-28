@@ -753,9 +753,9 @@ export function AppShell({
                     <Icon size={16} /> {label}
                   </a>
                 ))}
-                {me?.admin ? (
+                {me?.admin || me?.admin_setup ? (
                   <a role="menuitem" className={`pm-item${current === "admin" ? " on" : ""}`} href="/admin" onClick={(e) => { e.preventDefault(); visit("/admin"); }}>
-                    <IconGauge size={16} /> Admin console
+                    <IconGauge size={16} /> {me.admin ? "Admin console" : "Set up admin console"}
                   </a>
                 ) : null}
                 <form action="/api/auth/logout" method="post">

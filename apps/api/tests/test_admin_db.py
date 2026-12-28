@@ -35,6 +35,7 @@ async def env(monkeypatch):
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         await conn.run_sync(Base.metadata.create_all)
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMPTZ"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_since TIMESTAMPTZ"))
     factory = async_sessionmaker(engine, expire_on_commit=False)
 
     async def db():
@@ -165,3 +166,54 @@ def test_csv_export_quotes_formula_cells():
     row = SimpleNamespace(at=datetime.now(timezone.utc), action="invite_added", user_id=None, actor_id=None,
                           target="=HYPERLINK(\"x\")", detail={}, ip="")  # fmt: skip
     assert "'=HYPERLINK" in audit.to_csv([row], {})
+
+
+async def _oldest(env, email: str) -> None:
+    """Make this the first account on the server."""
+    async with env["factory"]() as ses:
+        await ses.execute(text("DELETE FROM audit_events WHERE action IN ('admin_claimed', 'admin_added')"))
+        await ses.execute(text("UPDATE users SET admin_since = NULL"))
+        await ses.execute(text("UPDATE users SET created_at = '1990-01-01' WHERE email = :e"), {"e": email})
+        await ses.commit()
+
+
+async def test_the_first_account_can_set_the_console_up_once(env):
+    first, later, s, mp = env["other"], env["admin"], env["s"], env["monkeypatch"]
+    email = f"first-{uuid.uuid4().hex[:6]}@example.com"
+    await env["account"](first, email)
+    await _oldest(env, email)
+    # Someone is named in ADMIN_EMAILS: the console is set up already.
+    assert (await first.get("/api/admin/setup")).json()["can_claim"] is False
+    assert (await first.post("/api/admin/setup")).status_code == 403
+
+    mp.setattr(s, "admin_emails", "")
+    assert (await later.get("/api/me")).json()["admin_setup"] is False
+    assert (await later.post("/api/admin/setup")).status_code == 403  # not the first account
+    assert (await first.get("/api/admin/overview")).status_code == 404  # may set it up, isn't an admin yet
+    assert (await first.get("/api/me")).json()["admin_setup"] is True
+    assert (await first.post("/api/admin/setup")).status_code == 200
+    me = (await first.get("/api/me")).json()
+    assert me["admin"] is True and me["admin_setup"] is False
+    assert (await first.get("/api/admin/overview")).status_code == 200
+
+    # Once set up it stays closed, even if that admin loses the role.
+    async with env["factory"]() as ses:
+        await ses.execute(text("UPDATE users SET admin_since = NULL"))
+        await ses.commit()
+    assert (await first.post("/api/admin/setup")).status_code == 403
+
+
+async def test_admins_add_and_remove_admins(env):
+    admin, other = env["admin"], env["other"]
+    email = f"second-{uuid.uuid4().hex[:6]}@example.com"
+    await env["account"](other, email)
+    me, them = (await admin.get("/api/me")).json()["user_id"], (await other.get("/api/me")).json()["user_id"]
+    assert (await other.post(f"/api/admin/users/{them}/admin", json={"admin": True})).status_code == 404  # not by themselves
+    assert (await admin.post(f"/api/admin/users/{them}/admin", json={"admin": True})).json()["admin"] is True
+    assert (await other.get("/api/admin/overview")).status_code == 200
+    assert (await other.post(f"/api/admin/users/{them}/admin", json={"admin": False})).status_code == 400  # not yourself
+    assert (await other.post(f"/api/admin/users/{me}/admin", json={"admin": False})).status_code == 400  # set in ADMIN_EMAILS
+    assert (await admin.post(f"/api/admin/users/{them}/admin", json={"admin": False})).json()["admin"] is False
+    assert (await other.get("/api/admin/overview")).status_code == 404
+    actions = [r["action"] for r in (await admin.get("/api/admin/audit?days=1")).json() if r["target"] == email]
+    assert "admin_added" in actions and "admin_removed" in actions

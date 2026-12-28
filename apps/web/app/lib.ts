@@ -5,6 +5,7 @@ export type Me = {
   primary_provider: string;
   timezone?: string;
   admin?: boolean;
+  admin_setup?: boolean; // may become the first admin at /admin
   accounts: { provider: string; email: string }[];
   connectors: { id: string; name: string; slug: string; provider: string; health: string; enabled: boolean }[];
 };
@@ -652,6 +653,27 @@ export async function uploadFiles(files: File[]): Promise<UploadedFile[]> {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Upload failed");
   return data.files || [];
+}
+
+export type RecentFile = { key: string; filename: string; at: string; mine: boolean; kind: string };
+
+/** Files from this user's chats: attached by them or made by their agents. */
+export async function recentFiles(q = ""): Promise<RecentFile[]> {
+  const res = await fetch(`/api/files/recent?q=${encodeURIComponent(q)}`, { credentials: "include" });
+  if (!res.ok) throw new Error("Couldn't load your files.");
+  return (await res.json()).files || [];
+}
+
+export async function reuseFile(file: RecentFile): Promise<UploadedFile> {
+  const res = await fetch("/api/files/reuse", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ key: file.key, filename: file.filename }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Couldn't attach that file.");
+  return data;
 }
 
 export function subscribeInbox(onData: (data: InboxBadge) => void): () => void {
