@@ -4,6 +4,7 @@ import json
 import re
 from datetime import timedelta
 
+from app.clock import coming_days
 from app.llm import chat_complete
 from connector_core.calendar import as_local, format_local, now_local
 
@@ -16,7 +17,7 @@ async def parse_schedule(prompt: str, tz: str) -> dict:
     spec = (
         "Turn a natural-language work request into a timed task. "
         "The user timezone is IST (Asia/Kolkata, UTC+5:30) unless they name another zone. "
-        f"Current local time: {now.isoformat()} ({format_local(now, tz)}).\n"
+        f"Current local time: {now.isoformat()} ({format_local(now, tz)}). {coming_days(now)}\n"
         "Return JSON only:\n"
         "{"
         '"title":"short title",'

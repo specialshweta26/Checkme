@@ -21,6 +21,7 @@ from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.clock import coming_days
 from app.goals import service
 from app.models import AuthSession, ChatMessage, ChatSession, Goal, LoopNote, Nudge, ScheduledTask, User, WorkspaceAgent
 from app.nudges import service as nudges
@@ -303,7 +304,8 @@ async def turn_note(db: AsyncSession, user: User, session_id, goals: list[Goal],
     parts = []
     for g in here[:2]:
         coach, plan = g.coach or {}, g.plan or {}
-        lines = [f"## This chat follows the user's goal [{g.short_id}]: {_clip(g.text, 300)}"]
+        lines = [f"## This chat follows the user's goal [{g.short_id}]: {_clip(g.text, 300)}",
+                 f"A reminder or routine you set up here that helps this goal takes goal_id={g.short_id}, so it shows under it."]
         if coach.get("about"):
             lines.append(f"About: {coach['about']}")
         steps = plan.get("steps") or []
@@ -361,7 +363,7 @@ def _age(iso: Any, now: datetime) -> timedelta:
 PROMPT = """You are {agent}, the personal assistant of {name}. Nobody has asked you anything: it is time to look at one of \
 their goals and, if it helps, send them a message, the way a thoughtful human assistant would text.
 
-Now: {now} ({tz}).
+Now: {now} ({tz}). {days}
 {quiet}
 
 GOAL: {goal}
@@ -427,7 +429,7 @@ def build_prompt(user: User, agent_name: str, goal: Goal, data: dict, settings: 
     data.pop("old", None)
     return PROMPT.format(
         agent=agent_name or "Lumio", name=user.display_name or "the user", now=now.astimezone(nudges.zone(tz)).isoformat(timespec="minutes"),
-        tz=tz, quiet=quiet, goal=_clip(goal.text, 300), facts="\n".join(facts), moment=moment,
+        days=coming_days(now.astimezone(nudges.zone(tz))), tz=tz, quiet=quiet, goal=_clip(goal.text, 300), facts="\n".join(facts), moment=moment,
         data=json.dumps(data, ensure_ascii=False, default=str)[:14000],
     )  # fmt: skip
 
