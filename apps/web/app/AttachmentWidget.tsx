@@ -177,7 +177,7 @@ function AttachmentRow({ item }: { item: Attachment }) {
         )}
       </div>
       {open && preview ? (
-        <div className={`att-preview${pdfRender ? " pdf" : ""}${kind === "video" ? " video" : ""}`}>
+        <div className={`att-preview${pdfRender ? " pdf" : ""}${showImage || kind === "video" ? " media" : ""}`}>
           {loading ? <p className="muted att-preview-status">Loading preview…</p> : null}
           {loadError ? (
             <p className="err att-preview-status">
@@ -191,7 +191,12 @@ function AttachmentRow({ item }: { item: Attachment }) {
             <iframe className="att-preview-frame" title={item.filename || "Report"} src={preview} />
           ) : null}
           {previewSrc && kind === "video" ? <video className="att-video" src={previewSrc} controls playsInline aria-label={item.generated?.prompt || item.filename} /> : null}
-          {previewSrc && (pdfRender || showImage) ? (
+          {previewSrc && showImage && !pdfRender ? (
+            <a href={preview} target="_blank" rel="noreferrer" title="Open full size">
+              <img className="att-picture" src={previewSrc} alt={item.generated?.prompt || item.filename || "Picture"} />
+            </a>
+          ) : null}
+          {previewSrc && pdfRender ? (
             <div className="att-preview-scroll">
               <img src={previewSrc} alt={item.filename || "Attachment preview"} />
             </div>
