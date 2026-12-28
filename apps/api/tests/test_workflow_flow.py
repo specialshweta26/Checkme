@@ -404,3 +404,17 @@ async def test_what_the_person_asked_to_get_must_reach_the_last_step(monkeypatch
     chain = {"name": "W", "mode": "sequential", "steps": [{k: v for k, v in s.items() if k != "after"} for s in lost["steps"]]}
     _, asked = await _draft(monkeypatch, [chain, kept], reviews=[review("")])
     assert len(asked) == 2
+
+
+async def test_opposite_endings_that_would_both_run_are_sent_back(monkeypatch):
+    ask = {"id": "q", "name": "Q", "type": "if", "config": {"condition": {"type": "judge", "value": "Is it urgent?"}}, "after": [flow_edge("a")]}
+    start = [agent("a", "trigger"), ask, agent("y", "q:yes"), agent("n", "q:no"), agent("log", "a")]
+    clash = {"name": "W", "mode": "flow", "steps": [*start, agent("ye", "y", "log"), agent("ne", "n", "log")]}
+    joined = {**clash, "steps": [*start, agent("end", "y", "n", "log")]}
+    out, asked = await _draft(monkeypatch, [clash, joined])
+    assert len(asked) == 2 and "belong to different paths" in asked[1]
+    fine = (joined["steps"], [*start[:4], agent("ye", "y"), agent("ne", "n")],
+            [*start, agent("end", "y", "log")],  # one ending with something extra on a path
+            [*start[:4], agent("ye", "q:yes", "a"), agent("ne", "q:no", "a")])  # fmt: skip
+    for steps in fine:
+        assert flow.clashing_ends(clean(*steps)["steps"]) is None
