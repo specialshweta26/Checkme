@@ -68,10 +68,12 @@ async def sync_builtin(db: AsyncSession, connector: Connector) -> None:
 
 
 async def sync_mcp(db: AsyncSession, connector: Connector) -> None:
-    from app.auth.tokens import mcp_access_token
+    from app.auth.tokens import ReauthRequired, mcp_access_token
     from app.connectors.mcp_client import list_mcp_tools
-    from app.security import decrypt_json
+    from app.security import LOCKED, decrypt_json, locked
 
+    if locked(connector.credentials_enc):
+        raise ReauthRequired(LOCKED)
     creds = decrypt_json(connector.credentials_enc)
     if connector.auth_type == "oauth":
         creds["access_token"] = await mcp_access_token(connector.id)
@@ -88,7 +90,34 @@ async def index_mcp_tools(db: AsyncSession, connector: Connector, tools: list) -
     await mark_synced(db, connector)
 
 
+async def flag_locked(db: AsyncSession, user_id: uuid.UUID, rows: list[Connector]) -> None:
+    """Mark connections whose saved sign-in can't be read as needing a reconnect, and take the mark off again if they
+    can be (a server that briefly had the wrong key must not leave them marked). The cloud computer and a paired laptop
+    are left out: they save a new record by themselves."""
+    from app.security import LOCKED, locked
+
+    accounts = {a.id: a.refresh_token_enc for a in (await db.execute(select(Account).where(Account.user_id == user_id))).scalars()}
+    changed = False
+    for row in rows:
+        if row.kind == "mcp":
+            shut = locked(row.credentials_enc)
+        elif row.provider in BUILTIN_META:
+            shut = locked(accounts.get(row.account_id))
+        else:
+            continue
+        if shut and (row.health, row.health_detail) != ("auth_expired", LOCKED):
+            row.health, row.health_detail = "auth_expired", LOCKED
+            changed = True
+        elif not shut and row.health == "auth_expired" and row.health_detail == LOCKED:
+            row.health, row.health_detail = ("ok" if row.last_synced_at else "pending"), ""
+            changed = True
+    if changed:
+        await db.commit()
+
+
 async def sync_connector(db: AsyncSession, connector: Connector) -> None:
+    from app.auth.tokens import ReauthRequired
+
     try:
         if connector.kind == "builtin":
             await sync_builtin(db, connector)
@@ -96,7 +125,7 @@ async def sync_connector(db: AsyncSession, connector: Connector) -> None:
             await sync_mcp(db, connector)
     except Exception as exc:  # noqa: BLE001
         log.warning("sync failed for %s: %s", connector.id, exc)
-        connector.health = "down"
+        connector.health = "auth_expired" if isinstance(exc, ReauthRequired) else "down"
         connector.health_detail = str(exc)[:500]
         await db.commit()
         raise

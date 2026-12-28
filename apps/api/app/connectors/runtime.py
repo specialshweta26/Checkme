@@ -9,7 +9,7 @@ from outlook_mcp import OutlookConnector
 from app.auth.tokens import ReauthRequired, account_access_token, mcp_access_token
 from app.connectors.mcp_client import call_mcp_tool
 from app.models import Connector
-from app.security import decrypt_json
+from app.security import LOCKED, decrypt_json, locked
 
 _BUILTIN = {"gmail": GmailConnector, "outlook": OutlookConnector}
 
@@ -84,6 +84,8 @@ class RuntimeConnector:
 
             return await cls(token).call(name, args)
 
+        if locked(self.row.credentials_enc):
+            raise ReauthRequired(LOCKED)
         creds = decrypt_json(self.row.credentials_enc)
         if self.row.auth_type == "oauth":
             creds["access_token"] = await mcp_access_token(self.row.id)

@@ -13,6 +13,7 @@ import {
   getMe,
   loadWorkspace,
   nextAssignedAgents,
+  saveConnectorKey,
   channelsOverview,
   type Me,
   type ChannelsOverview,
@@ -33,6 +34,7 @@ type Connector = {
   enabled: boolean;
   health: string;
   health_detail?: string;
+  auth_type?: string;
   tags: string[];
   default_for: string[];
   tool_count?: number;
@@ -499,6 +501,7 @@ export default function ConnectorsPage() {
                 onPatch={(body) => patch(current.connector.id, body)}
                 onRemove={() => remove(current.connector.id)}
                 onAssign={(nextIds, previous) => assignConnector(current.connector.id, nextIds, previous)}
+                onReconnected={refresh}
               />
             ) : (
               <p className="muted">{marketLoading ? "Loading…" : "That connector isn't here any more."}</p>
@@ -567,6 +570,45 @@ function AgentAssign({
   );
 }
 
+/** Connected with a pasted key or token, so it is reconnected with a new one, not by signing in. */
+function usesKey(c: Connector) {
+  return c.kind === "mcp" && (c.auth_type === "bearer" || c.auth_type === "header");
+}
+
+function NewKey({ c, onSaved }: { c: Connector; onSaved: () => void }) {
+  const [key, setKey] = useState("");
+  const [header, setHeader] = useState(c.auth_type === "header" ? "" : "Authorization");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await saveConnectorKey(c.id, key.trim(), header.trim());
+      onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save that key");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form className="stack" onSubmit={save}>
+      {c.auth_type === "header" ? (
+        <input type="text" aria-label="Header name" placeholder="Header name, e.g. X-API-Key" value={header} onChange={(e) => setHeader(e.target.value)} />
+      ) : null}
+      <input type="password" autoComplete="off" aria-label="New key" placeholder="Paste a new key or token" value={key} onChange={(e) => setKey(e.target.value)} />
+      <button className="btn" type="submit" disabled={busy || !key.trim() || !header.trim()}>
+        {busy ? "Checking…" : "Reconnect"}
+      </button>
+      {error ? <p className="err">{error}</p> : null}
+    </form>
+  );
+}
+
 function ConnectorDetail({
   c,
   draft,
@@ -581,6 +623,7 @@ function ConnectorDetail({
   onPatch,
   onRemove,
   onAssign,
+  onReconnected,
 }: {
   c: Connector;
   draft: { alias: string; description: string };
@@ -595,6 +638,7 @@ function ConnectorDetail({
   onPatch: (body: Record<string, unknown>) => Promise<void>;
   onRemove: () => void;
   onAssign: (nextIds: string[], previous: string[]) => void;
+  onReconnected: () => void;
 }) {
   const restricted = assignments[c.id] || [];
   const canRemove = c.slug !== "computer";
@@ -610,7 +654,8 @@ function ConnectorDetail({
         {c.kind} · @{c.slug}
         {c.tool_count != null ? ` · ${c.tool_count} tools` : ""}
       </div>
-      {c.kind === "mcp" && (c.health === "pending" || c.health === "auth_expired") ? (
+      {(c.health === "auth_expired" || c.health === "down") && usesKey(c) ? <NewKey c={c} onSaved={onReconnected} /> : null}
+      {c.kind === "mcp" && !usesKey(c) && (c.health === "pending" || c.health === "auth_expired") ? (
         <a className="btn" href={`/api/connectors/${c.id}/oauth/start`}>
           Finish sign-in
         </a>

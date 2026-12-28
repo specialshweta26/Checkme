@@ -59,6 +59,20 @@ def decrypt(token: str | None) -> str | None:
         return None
 
 
+LOCKED = "Its saved sign-in can't be read any more. Connect it again to keep using it."
+
+
+def locked(token: str | None) -> bool:
+    """Something is saved, but this server's key doesn't open it: whoever saved it has to sign in again."""
+    if not token:
+        return False
+    try:
+        _fernet().decrypt(token.encode())
+    except InvalidToken:
+        return True
+    return False
+
+
 def decrypt_json(token: str | None) -> dict:
     raw = decrypt(token)
     return json.loads(raw) if raw else {}
