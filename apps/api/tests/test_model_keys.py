@@ -161,6 +161,8 @@ async def test_saved_keys_without_an_address_run_at_the_providers_own(monkeypatc
                SimpleNamespace(key_id=2, scope="user", purpose="small", model="llama", tier="", reasoning=""),
                SimpleNamespace(key_id=1, scope="agent-a", purpose="agent", model="gpt-y", tier="", reasoning=""),
                SimpleNamespace(key_id=3, scope="agent-b", purpose="agent", model="gpt-z", tier="", reasoning="")]  # fmt: skip
+    # An agent that only picked a reasoning level keeps the user's default model; it isn't moved to Lumio's.
+    choices.insert(0, SimpleNamespace(key_id=None, scope="agent-c", purpose="agent", model="", tier="", reasoning="high"))
 
     async def fake_keys(db, user_id):
         return keys
@@ -177,6 +179,7 @@ async def test_saved_keys_without_an_address_run_at_the_providers_own(monkeypatc
     assert out["agent-a"]["agent"].base_url == providers.PROVIDERS["openai"].base_url
     assert out["agent-a"]["agent"].source == "agent"
     assert out["agent-b"]["agent"].base_url == "https://eu.example.com/v1"
+    assert (out["agent-c"]["agent"].model, out["agent-c"]["agent"].reasoning) == ("gpt-x", "high")
 
 
 def _mine(model="my-model", purpose="agent"):

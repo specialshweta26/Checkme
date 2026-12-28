@@ -205,6 +205,22 @@ def options() -> list[dict]:
     ]
 
 
+def who_line(agent) -> str:
+    """Who the agent says it is. Only the user's default agent is their chief of staff; an agent with no title says
+    what it is from its own name and settings, never another agent's role."""
+    name = getattr(agent, "name", None) or "Chief"
+    title = str(getattr(agent, "title", "") or "").strip()
+    if title:
+        return f"You are {name}, this user's {title}."
+    if agent is None or getattr(agent, "kind", "") == "default":
+        return f"You are {name}, this user's chief of staff."
+    return (
+        f"You are {name}, one of this user's agents. The user hasn't given you a job title: when asked who you are, say your "
+        "name and what your instructions and skills cover (or that you can help with anything, if you have none). Don't "
+        "give yourself a title, and don't use one an earlier message gave you."
+    )
+
+
 GENERAL_TITLES = {"", "chief of staff", "assistant", "personal assistant", "general assistant"}
 
 

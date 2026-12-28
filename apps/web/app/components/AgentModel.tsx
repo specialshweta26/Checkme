@@ -70,6 +70,7 @@ export function AgentModel({ agent }: { agent: WorkspaceAgent }) {
       const d = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(apiError(d, "Couldn't save the model."));
       fill(d);
+      window.dispatchEvent(new Event("lumio:models"));
       setNotice(draft.key_id ? `${agent.name} now uses ${draft.model}.` : `${agent.name} uses your default again.`);
     } catch (e: any) {
       setError(e.message);

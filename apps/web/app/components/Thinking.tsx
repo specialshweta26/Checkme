@@ -1,76 +1,57 @@
 "use client";
 
-import { AgentAvatar } from "./AgentAvatar";
+import { useEffect, useState } from "react";
 
 /**
- * Live status for an in-flight chat turn.
- *
- * Lines come from the API (`GET /api/chat/progress/{id}`), which narrates the agent's
- * real steps: the connector and tool it is calling, what it searched for, which
- * teammate it asked, and so on. Before the first step arrives we show what the agent
- * is starting on (the user's own request), not a canned phrase. While the model writes its
- * answer, the streamed draft shows above the status so the reply appears as it is typed.
+ * A chat turn in flight: three typing dots and one short status, until the answer is ready. The agent's individual steps
+ * aren't narrated here (background jobs keep their own timeline). While the model writes its answer, the streamed draft
+ * shows above the dots, so the reply appears as it is typed.
  */
+const LONG_MS = 25_000;
+const VERY_LONG_MS = 70_000;
+
+export function thinkingStatus({ steps, draft, stopping, waitedMs }: { steps: string[]; draft: string; stopping: boolean; waitedMs: number }): string {
+  if (stopping) return "Stopping";
+  if (draft.trim()) return "Writing";
+  if (waitedMs > VERY_LONG_MS) return "Still working, this one takes a little longer";
+  if (waitedMs > LONG_MS) return "Working through it";
+  return steps.some((s) => s && s !== "Done") ? "Processing" : "Thinking";
+}
+
 export function Thinking({
   steps = [],
-  hint = "",
   draft = "",
   stopping = false,
   stalled = false,
-  name = "",
-  color = "",
-  avatar = "",
 }: {
   steps?: string[];
-  hint?: string;
   draft?: string;
   stopping?: boolean;
   /** No update for a while (or the connection dropped): say so, so the row never looks stuck. */
   stalled?: boolean;
-  name?: string;
-  color?: string;
-  avatar?: string;
 }) {
-  const clean = steps.filter((s) => s && s !== "Done");
-  const brief = hint.replace(/\s+/g, " ").trim();
-  const start = brief ? `Starting on “${brief.length > 60 ? `${brief.slice(0, 59)}…` : brief}”` : "Starting";
-  const current = clean.length ? clean[clean.length - 1] : start;
-  const trail = clean.slice(-4, -1);
+  const [waitedMs, setWaited] = useState(0);
+  useEffect(() => {
+    const started = Date.now();
+    const id = window.setInterval(() => setWaited(Date.now() - started), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  const status = thinkingStatus({ steps, draft, stopping, waitedMs });
   return (
-    <div className="turn assistant" aria-live="polite" aria-label={`Lumio is working: ${current}`}>
+    <div className="turn assistant">
       {draft.trim() ? <div className="think-draft">{draft}</div> : null}
-      <div className="think-card">
-        {avatar ? (
-          <AgentAvatar name={name || "Lumio"} color={color} avatar={avatar} working className="agent-avatar think-mascot" />
-        ) : (
-          <span className="think-orb" />
-        )}
-        <div className="think-card-copy">
-          {trail.length ? (
-            <ul className="think-trail">
-              {trail.map((s, i) => (
-                <li key={`${i}-${s}`}>{s}</li>
-              ))}
-            </ul>
-          ) : null}
-          <div className="think">
-            <span className="think-copy" key={current}>
-              {stopping ? "Stopping…" : current}
-            </span>
-          </div>
-          {clean.length || draft.trim() ? null : (
-            <div className="think-bars">
-              <div className="bar w1" />
-              <div className="bar w2" />
-              <div className="bar w3" />
-            </div>
-          )}
-        </div>
+      <div className="typing" role="status" aria-live="polite">
+        <span className="typing-dots" aria-hidden>
+          <i />
+          <i />
+          <i />
+        </span>
+        <span className="typing-copy" key={status}>
+          {status}
+        </span>
       </div>
       {stalled && !stopping ? (
-        <p className="think-stalled" role="status">
-          No update for a while. It may still be working. Use Stop in the message box, or send a new message to redirect it.
-        </p>
+        <p className="think-stalled">No update for a while. It may still be working. Use Stop in the message box, or send a new message to redirect it.</p>
       ) : null}
     </div>
   );
