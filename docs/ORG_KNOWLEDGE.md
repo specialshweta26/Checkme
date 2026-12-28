@@ -89,7 +89,7 @@ Lumio's own memory is **always** kept as well, so nothing depends on Memoryx bei
 
 - What the user keeps for one agent only ("just for you") is stored under a separate `userId`, `<user>:agent:<agent>`,
   because Memoryx returns `agentId` memories to any search for their user. It needs a service key; with a personal key
-  those notes stay in Lumio. `GET /api/memory/sync` says how much is saved, how much waits, and why.
+  those notes stay in Lumio. The What I know page (`GET /api/memory/sync`) says how much is saved, how much waits, and why.
 - Memories are the user's: `userId` is the Lumio user id, and agents that use the same knowledge base share them, as
   in Lumio. A team's knowledge base keeps members apart only with a Memoryx **service key** (a personal key stores
   everything as its owner), so link team knowledge bases with a service key that has *Write memory*.

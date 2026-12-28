@@ -1209,6 +1209,14 @@ input.tasks-search { width: min(260px, 100%); }
 .memory-level { margin-top: 10px; font-size: var(--text-sm); }
 .memory-level select { width: auto; max-width: 100%; }
 .memory-reset { margin-bottom: var(--space-4); }
+.memory-sync { margin-bottom: var(--space-4); }
+.memory-sync-head { justify-content: space-between; }
+.memory-sync .status-dot { text-transform: none; }
+.memory-sync .status-dot.paused::before { background: var(--danger); }
+.memory-sync dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: var(--space-3, 12px); margin: 0; }
+.memory-sync dl > div { display: flex; flex-direction: column-reverse; justify-content: flex-end; }
+.memory-sync dt { color: var(--muted); font-size: var(--text-sm); }
+.memory-sync dd { margin: 0; font-size: 1.375rem; font-weight: 600; }
 .task-detail {
   grid-column: 1 / -1;
   padding-top: 8px;
