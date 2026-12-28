@@ -272,6 +272,14 @@ async def scan_admin(db, user, runtime) -> dict:
     return {"added": len(saved), "items": saved}
 
 
+async def _link_goal(db, user, args: dict, kind: str, ref: str, title: str) -> None:
+    """Show a reminder or routine made for a goal under that goal (docs/GOALS.md)."""
+    if args.get("goal_id"):
+        from app.goals import coach
+
+        await coach.link(db, user.id, str(args["goal_id"]), kind, ref, title)
+
+
 async def set_reminder(db, user, args: dict, session_id=None) -> dict:
     """A plain reminder: at the time, Lumio notifies the user (app, desktop, their default channel). No work runs."""
     from app.nudges import service as nudges
@@ -280,12 +288,13 @@ async def set_reminder(db, user, args: dict, session_id=None) -> dict:
     try:
         minutes = args.get("in_minutes")
         at = reminder_time(user, args.get("when"), int(minutes) if minutes not in (None, "") else None, nudges.now_utc())
-        href = f"/chat?conversation={session_id}" if session_id else ""
+        href = f"/chat?c={session_id}" if session_id else ""
         row = await nudges.set_reminder(db, user, str(args.get("text") or ""), at, href=href,
                                         source={"session_id": str(session_id)} if session_id else {})  # fmt: skip
     except ValueError as exc:
         return {"error": str(exc)}
     local = at.astimezone(nudges.zone(user.timezone or ""))
+    await _link_goal(db, user, args, "reminder", str(row.id), row.title)
     return {"created": True, "reminder": {"id": row.id, "text": row.title, "at": local.isoformat()},
             "note": "The user can see, snooze or cancel it from the bell in the app."}  # fmt: skip
 
@@ -314,6 +323,7 @@ async def schedule_task(db, user, args: dict, agent=None, session_id=None) -> di
         )
     except ValueError as exc:
         return {"error": str(exc)}
+    await _link_goal(db, user, args, "routine", str(task.get("id") or ""), task.get("title") or prompt)
     return {"created": True, "task": task}
 
 

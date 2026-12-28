@@ -1197,7 +1197,7 @@ async def progress(job: AgentJob, kind: str, text: str) -> bool:
 def watch_message(job: AgentJob) -> str:
     """The proactive message for a finished watch job."""
     title = (job.title or "Your watch").strip()
-    link = f"{get_settings().public_web_url}/chat?session={job.session_id}" if job.session_id else ""
+    link = f"{get_settings().public_web_url}/chat?c={job.session_id}" if job.session_id else ""
     if job.status == "failed":
         body = f"Couldn't finish: {(job.error or 'unknown error')[:300]}"
     elif job.status == "waiting_approval":

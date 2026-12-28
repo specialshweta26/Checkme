@@ -403,8 +403,11 @@ export default function ChatPage() {
         try {
           const draft = JSON.parse(rawDraft);
           if (draft.agent === new URLSearchParams(location.search).get("agent") && typeof draft.text === "string") {
-            setText(draft.text);
-            box.current?.focus();
+            if (draft.send) setAutoSend({ text: draft.text, agent: draft.agent });
+            else {
+              setText(draft.text);
+              box.current?.focus();
+            }
           }
         } catch { /* A stale draft should never interrupt chat. */ }
       }
@@ -439,6 +442,14 @@ export default function ChatPage() {
     }
     end.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, pending, busyScopes]);
+
+  // A page that already has the user's words (Goals: "Plan it with me") starts the new chat with them.
+  const [autoSend, setAutoSend] = useState<{ text: string; agent: string } | null>(null);
+  useEffect(() => {
+    if (!autoSend || !me || agentId !== autoSend.agent || !roster.agents.some((a) => a.id === autoSend.agent)) return;
+    setAutoSend(null);
+    void send(autoSend.text, [], { agentId: autoSend.agent, sessionId: null, messages: [] });
+  }, [autoSend, me, agentId, roster]);
 
   async function send(
     message: string,

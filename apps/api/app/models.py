@@ -657,6 +657,9 @@ class Goal(Base):
     status: Mapped[str] = mapped_column(String(20), default="active")  # active | proposed | done | retired
     source: Mapped[str] = mapped_column(String(10), default="user")  # user | agent | reflect
     note: Mapped[str] = mapped_column(Text, default="")  # why the agent proposed it, or what changed
+    # How the assistant follows it (app/goals/coach.py): about, headline, rhythm, chat, links to routines and reminders.
+    coach: Mapped[dict] = mapped_column(JSONB, default=dict)
+    checkin_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)  # next time it writes first
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
@@ -781,6 +784,31 @@ class NudgeState(Base):
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error: Mapped[str] = mapped_column(Text, default="")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class PushSubscription(Base):
+    """One browser that gets Web Push notifications (docs/NUDGES.md). Tied to the sign-in that turned it on, so signing
+    out stops them."""
+
+    __tablename__ = "push_subscriptions"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    session_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    endpoint: Mapped[str] = mapped_column(Text, unique=True)
+    p256dh: Mapped[str] = mapped_column(String(200))
+    auth: Mapped[str] = mapped_column(String(100))
+    mobile: Mapped[bool] = mapped_column(Boolean, default=False)
+    failures: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class PushKey(Base):
+    """This installation's Web Push signing key (VAPID), made once; the private half is stored encrypted."""
+
+    __tablename__ = "push_keys"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    public: Mapped[str] = mapped_column(String(200))
+    private: Mapped[str] = mapped_column(Text)
 
 
 class AdminItem(Base):

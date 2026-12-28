@@ -149,6 +149,7 @@ async def lifespan(_app: FastAPI):
     from app.tasks.scheduler import start_scheduler
     from app.workflows.runner import start_workflow_scheduler
     from app.goals.loop import start_loop as start_goals_loop
+    from app.goals.coach import start_coach as start_goal_coach
     from app.nudges.engine import start_nudges
 
     # "worker" retains the combined deployment. Split installations run scheduler,
@@ -206,6 +207,7 @@ async def lifespan(_app: FastAPI):
             await start_memoryx_sync(),
             await start_goals_loop(),
             await start_nudges(),
+            await start_goal_coach(),
         ]
         if role in ("worker", "services"):
             workers.append(await start_wake_listener())

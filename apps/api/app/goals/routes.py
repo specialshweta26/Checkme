@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.deps import current_user
-from app.goals import board, briefing, loop, reflect, service, thread
+from app.goals import board, briefing, coach, loop, reflect, service, thread
 from app.models import User
 
 router = APIRouter(prefix="/goals", tags=["goals"])
@@ -31,7 +31,7 @@ class Milestone(BaseModel):
 
 
 class GoalPlan(BaseModel):
-    category: Literal["Health", "Relationships", "Finance", "Career", "Interests", "Productivity", "Other"] = "Other"
+    category: str = Field("Other", max_length=40)
     steps: list[Milestone] = Field(default_factory=list, max_length=30)
 
 
@@ -82,7 +82,7 @@ async def list_goals(all: bool = False, user: User = Depends(current_user), db: 
 async def add_goal(body: GoalIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     try:
         goal = await service.add_goal(
-            db, user.id, body.text, source="user", plan=body.plan.model_dump() if body.plan else None
+            db, user.id, body.text, source="user", plan=body.plan.model_dump() if body.plan else None, follow=True
         )
     except service.GoalError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -107,6 +107,26 @@ async def update_goal(
     return service.serialize(goal)
 
 
+@router.get("/{short_id}/detail")
+async def goal_detail(short_id: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    goal = await service.get_goal(db, user.id, short_id)
+    if goal is None:
+        raise HTTPException(404, "Goal not found")
+    return await coach.detail(db, user, goal)
+
+
+class CheckInsIn(BaseModel):
+    on: bool
+
+
+@router.post("/{short_id}/check-ins")
+async def goal_check_ins(short_id: str, body: CheckInsIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        return service.serialize(await coach.set_check_ins(db, user.id, short_id, body.on))
+    except service.GoalError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
 @router.delete("/{short_id}")
 async def remove_goal(short_id: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     from sqlalchemy import delete
@@ -115,6 +135,9 @@ async def remove_goal(short_id: str, user: User = Depends(current_user), db: Asy
     goal = await service.get_goal(db, user.id, short_id)
     if goal is None:
         raise HTTPException(404, "Goal not found")
+    was, goal.status = goal.status, "retired"
+    await coach.status_changed(db, goal, was)  # its routines and reminders stop with it
+    await db.flush()
     await db.execute(delete(LoopNote).where(LoopNote.user_id == user.id, LoopNote.goal_id == goal.short_id))
     await db.delete(goal)
     await db.commit()

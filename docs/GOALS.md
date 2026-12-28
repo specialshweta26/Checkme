@@ -13,14 +13,39 @@ agents sees the same list; another user never does.
   The same words twice fold into one goal.
 - **API:** `GET /api/goals` (active and proposed; `?all=true` for every goal), `POST /api/goals {text}`,
   `PATCH /api/goals/{id} {text?, status?}`. There is no delete: finished goals are `done`, dropped ones `retired`.
+- **The Goals page:** says what each goal stands at, in one line. "Plan it with me" and the areas under "Create a goal" start
+  a chat with the words already sent; nothing has to be filled in. A goal's sheet shows its story, plan, what is running for it
+  (check-ins, routines, reminders, events), its activity, and Talk about it, Done, Pause, Rename, Delete.
 - **Daily Digest:** a Goals panel under the digest: add, edit in place, mark done, retire, and Accept or Dismiss a
   suggested goal.
-- **Agent tools:** `goals_list`, `goals_add`, `goals_update` (`app/goals/tools.py`). No delete tool.
+- **Agent tools:** `goals_list`, `goals_add`, `goals_update`, `goals_log` (`app/goals/tools.py`). No delete tool. The agent asks at
+  most three short questions, proposes a plan, and saves it when the user agrees: about, steps, status line, the rhythm of check-ins in
+  words and the time of the first. `set_reminder` and `schedule_task` take a `goal_id`, so what is set up shows under the goal.
 - **Turn context:** the active goals go into the per-turn context message (`app/agent/turn_context.py`), capped at
   about 500 tokens (2,000 chars). Proposed goals never do. A failed read leaves the block out; the turn goes on.
 - **Safety:** after a turn has read third-party content (a page, an email, a webhook), `goals_add` saves the goal as
   `proposed`, so it waits on the Daily Digest for the user's Accept, and `goals_update` can't reword or reactivate a goal.
   Outside text can't plant a goal that then steers every later turn.
+
+### Check-ins: the assistant writes first (`app/goals/coach.py`)
+
+- **When:** `goals.checkin_at`. A worker loop claims due goals every 45 seconds with a 10 minute lease, so one worker writes. A goal
+  typed on a page is due after 30 seconds: the first message opens the planning. An active goal nobody follows is picked up once it has
+  been still for a week.
+- **What it reads:** the goal, its plan and log, the last messages of its chat, what its routines last found, reminders coming and the next
+  day's calendar. All of it is marked as data, never instructions.
+- **What it decides:** one model call returns whether a message is worth sending, the message, the phone line, the goal's status line and
+  when to look again. It follows the agreed rhythm, or chooses one as a coach would. It only writes: reminders, routines and events are
+  set up in chat, with the user.
+- **Where it lands:** in the goal's chat, as a normal message the user answers, and as a `goal` nudge (docs/NUDGES.md). That chat's turns
+  carry the goal in full and always have the goal tools, so an answer as short as "89.4" is logged.
+- **Restraint:** quiet hours unless the user asked for that hour, not while they are typing in that chat, at most four a day over all goals,
+  the background budget. After three unanswered in a row it writes at most weekly; after five it rests until they come back to the goal.
+- **Ending:** done, paused or deleted goals pause their routines and drop their reminders; starting again resumes the routines.
+- **Store:** `goals.coach` (JSONB) and `goals.checkin_at`; the log is `loop_notes` with kind `activity`.
+- **API:** `GET /api/goals/{id}/detail`, `POST /api/goals/{id}/check-ins {on}`.
+
+The background loop's notes (section 4) also reach the user as a `goal` nudge, at most one a day per goal.
 
 ## 2. Conversation goal and token budget
 

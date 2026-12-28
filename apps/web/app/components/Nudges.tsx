@@ -2,10 +2,12 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isLumioDesktop, relativeTime } from "../lib";
+import { pushState } from "../push";
+import { NotifyButton } from "./NotifyButton";
 
 // Nudges (docs/NUDGES.md): reminders Lumio sends by itself, shown in the notification bell and on the Daily Digest. While the
-// app is open in a browser, a new one also shows as a browser notification (the desktop app gets its own from the
-// server, so it is skipped there).
+// app is open in a browser that hasn't turned on Web Push, a new one also shows as a browser notification (the desktop
+// app and Web Push get theirs from the server).
 
 export type Nudge = {
   id: number;
@@ -31,6 +33,7 @@ export type NudgeSettings = {
   quiet_end: string;
   desktop: boolean;
   channel: boolean;
+  web: boolean;
   meeting_lead: number;
   brief_lead: number;
 };
@@ -82,7 +85,7 @@ export function useNudges() {
     }
     const fresh = (next.nudges || []).filter((n) => !n.seen && !shown.includes(n.id));
     // On the first load only remember them: a page load shouldn't replay old notifications.
-    if (!first.current) fresh.slice(0, 3).forEach(browserNotify);
+    if (!first.current && fresh.length && (await pushState()) !== "on") fresh.slice(0, 3).forEach(browserNotify);
     first.current = false;
     if (fresh.length) {
       try {
@@ -127,6 +130,15 @@ export async function markNudgesSeen() {
   await fetch("/api/nudges/seen", { method: "POST", credentials: "include" }).catch(() => null);
 }
 
+/** "Comes today, 6:30 pm" for a reminder still ahead. */
+export function comesAt(iso: string | null, lead = "Comes") {
+  if (!iso) return "";
+  const at = new Date(iso);
+  const days = Math.round((new Date(at).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000);
+  const day = days === 0 ? "today" : days === 1 ? "tomorrow" : at.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
+  return `${lead} ${day}, ${at.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}`.trim();
+}
+
 function isExternal(href: string) {
   return /^https:\/\//.test(href);
 }
@@ -155,7 +167,7 @@ export function NudgeRow({ n, compact = false }: { n: Nudge; compact?: boolean }
       <strong className="nudge-title">{n.title}</strong>
       {n.body && !compact ? <span className="nudge-body">{n.body}</span> : null}
       <span className="nudge-meta">
-        {n.status === "pending" ? `Comes ${relativeTime(n.notify_at || "")}` : relativeTime(n.sent_at || "")}
+        {n.status === "pending" ? comesAt(n.notify_at) : relativeTime(n.sent_at || "")}
       </span>
       <span className="nudge-actions">
         {n.href ? (
@@ -189,10 +201,6 @@ export function NudgeRow({ n, compact = false }: { n: Nudge; compact?: boolean }
 
 /** The reminders part of the notification bell. */
 export function BellNudges({ nudges }: { nudges: Nudge[] }) {
-  const [perm, setPerm] = useState<string>("");
-  useEffect(() => {
-    if (typeof window !== "undefined" && "Notification" in window && !isLumioDesktop()) setPerm(Notification.permission);
-  }, []);
   const open = nudges.slice(0, 6);
   return (
     <div className="notify-nudges">
@@ -209,11 +217,7 @@ export function BellNudges({ nudges }: { nudges: Nudge[] }) {
           ))}
         </div>
       )}
-      {perm === "default" ? (
-        <button type="button" className="nudge-perm" onClick={() => Notification.requestPermission().then(setPerm)}>
-          Show reminders as browser notifications
-        </button>
-      ) : null}
+      <NotifyButton quiet lead="Get these even when Lumio is closed." />
     </div>
   );
 }

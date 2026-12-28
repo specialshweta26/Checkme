@@ -26,6 +26,7 @@ import { AgentRoutinesPanel, PanelContext, type PanelKind } from "./Routines";
 import { AgentAboutPanel } from "./AgentAbout";
 import { IconArtifact, IconData, IconGauge, IconKnow, IconQuality, IconRoutines, IconRuns, IconWorkflows, IconApi, IconModel, IconSkills, IconVault } from "./ProfileIcons";
 import { BrandMark } from "./BrandMark";
+import { syncPush } from "../push";
 import { BoardIcon } from "./TaskBoard";
 import { AgentAvatar } from "./AgentAvatar";
 import { BellNudges, markNudgesSeen, useNudges, type Nudge } from "./Nudges";
@@ -346,6 +347,9 @@ export function AppShell({
   }, [current]);
   const [alerts, setAlerts] = useState<InboxAlert[]>([]);
   const { data: nudgeData, reload: reloadNudges } = useNudges();
+  useEffect(() => {
+    if (me?.user_id) void syncPush(me.user_id);
+  }, [me?.user_id]);
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   // The right-hand panel (docs/DESIGN.md "Side panel"): an agent's Routines (the clock) or About (ⓘ, or right-click

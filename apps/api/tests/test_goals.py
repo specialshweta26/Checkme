@@ -52,6 +52,15 @@ class _Recorder:
 async def test_agent_goal_after_outside_content_is_proposed(monkeypatch):
     seen = {}
 
+    async def save_plan(*a, **k):
+        return None
+
+    async def get_goal(*a):
+        return None
+
+    monkeypatch.setattr(goal_tools.coach, "save_plan", save_plan)
+    monkeypatch.setattr(service, "get_goal", get_goal)
+
     async def add_goal(db, user_id, text, *, source, status, note=""):
         seen.update(source=source, status=status)
         return Goal(short_id="g9zz", text=text, status=status, source=source)

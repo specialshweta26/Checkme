@@ -16,7 +16,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AdminItem, AgentJob, BoardCard, Commitment, ConversationGoal, Goal, InboxItem, LoopNote, User
+from app.models import AdminItem, AgentJob, BoardCard, Commitment, ConversationGoal, InboxItem, User
 from app.nudges.service import clip, zone
 
 log = logging.getLogger(__name__)
@@ -24,7 +24,6 @@ log = logging.getLogger(__name__)
 SOON = timedelta(hours=24)  # a commitment is "coming due" a day ahead
 BILL_SOON = timedelta(days=3)
 OVERDUE_FOR = timedelta(days=3)  # older overdue items are left to the briefing, not nudged on a first scan
-STALL = timedelta(days=7)
 WAITING = timedelta(minutes=30)  # work waiting this long for the user gets a nudge
 WAITING_MAX = timedelta(days=3)
 MEETING_HORIZON = timedelta(hours=2)
@@ -167,39 +166,10 @@ def meetings(events: list[dict], user: User, settings: dict, now: datetime) -> l
 # ---------------------------------------------------------------- goals and waiting work
 
 
-def _week(now: datetime, tz: str) -> str:
-    y, w, _ = now.astimezone(zone(tz)).isocalendar()
-    return f"{y}-W{w:02d}"
-
-
 async def goals(db: AsyncSession, user: User, now: datetime) -> list[dict]:
-    """Active goals with nothing noted for a week get one check-in a week; a conversation goal paused by its budget
-    gets one nudge."""
+    """A conversation goal paused by its budget gets one nudge. Check-ins on long-term goals are written by the
+    assistant itself (app/goals/coach.py)."""
     out = []
-    rows = (
-        await db.execute(
-            select(Goal).where(Goal.user_id == user.id, Goal.status == "active", Goal.created_at <= now - STALL,
-                               Goal.updated_at <= now - STALL)
-        )
-    ).scalars().all()  # fmt: skip
-    if rows:
-        recent = set(
-            (
-                await db.execute(
-                    select(LoopNote.goal_id).where(LoopNote.user_id == user.id, LoopNote.goal_id != "", LoopNote.created_at > now - STALL)
-                )
-            ).scalars().all()
-        )
-        for g in rows:
-            if g.short_id in recent:
-                continue
-            days = max(7, (now - (g.updated_at or g.created_at)).days)
-            out.append({
-                "kind": "goal", "key": f"goal:{g.id}:checkin:{_week(now, user.timezone or '')}",
-                "title": f"Check in on your goal: {clip(g.text, 150)}",
-                "body": f"Nothing has moved on it for {days} days. Is it still on, or should it change?",
-                "href": "/digest#goals", "action": "Check in", "source": {"goal_id": g.short_id},
-            })  # fmt: skip
     paused = (
         await db.execute(
             select(ConversationGoal).where(ConversationGoal.user_id == user.id, ConversationGoal.status == "budget_limited",
@@ -211,7 +181,7 @@ async def goals(db: AsyncSession, user: User, now: datetime) -> list[dict]:
             "kind": "goal", "key": f"cgoal:{cg.session_id}:budget:{_stamp(cg.updated_at or now)}",
             "title": f"Paused, budget reached: {clip(cg.objective, 150)}",
             "body": "This conversation's goal used up its token budget. Raise the budget to go on, or wrap it up.",
-            "href": f"/chat?conversation={cg.session_id}", "action": "Open the chat", "source": {"session_id": str(cg.session_id)},
+            "href": f"/chat?c={cg.session_id}", "action": "Open the chat", "source": {"session_id": str(cg.session_id)},
         })  # fmt: skip
     return out[:PER_KIND]
 
@@ -247,7 +217,7 @@ async def waiting_work(db: AsyncSession, user: User, now: datetime) -> list[dict
             "kind": "task", "key": f"card:{c.id}:awaiting:{_stamp(c.updated_at or now)}",
             "title": f"Card waiting for your OK: {clip(c.title, 150)}",
             "body": "A task on a conversation's board is waiting for you before the agent goes on.",
-            "href": f"/chat?conversation={c.session_id}", "action": "Open the board", "source": {"card_id": c.id},
+            "href": f"/chat?c={c.session_id}", "action": "Open the board", "source": {"card_id": c.id},
         })  # fmt: skip
     return out[:PER_KIND]
 

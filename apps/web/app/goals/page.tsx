@@ -1,5 +1,5 @@
-import { Discovery } from "../components/Discovery";
+import { Goals } from "../components/Goals";
 
-export default function Goals() {
-  return <Discovery view="goals" />;
+export default function GoalsPage() {
+  return <Goals />;
 }

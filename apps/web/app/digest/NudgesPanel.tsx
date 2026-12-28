@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { NotifyButton } from "../components/NotifyButton";
 import { NudgeRow, useNudges, type NudgeSettings } from "../components/Nudges";
 
 /** Reminders on the Daily Digest (docs/NUDGES.md): what Lumio told you, what's coming, a reminder of your own, and settings
@@ -120,6 +121,11 @@ export function NudgesPanel() {
               <input type="checkbox" checked={settings.desktop} onChange={(e) => save({ desktop: e.target.checked })} />
               On my computer (Lumio desktop app){data.desktop_online ? "" : <small> · not connected now</small>}
             </label>
+            <label className="brief-check">
+              <input type="checkbox" checked={settings.web} onChange={(e) => save({ web: e.target.checked })} />
+              In my browsers and on my phone, even with Lumio closed
+            </label>
+            {settings.web ? <NotifyButton /> : null}
             <label className="brief-check">
               <input type="checkbox" checked={settings.channel} onChange={(e) => save({ channel: e.target.checked })} />
               On my default messaging channel{data.default_channel ? <small> · {data.default_channel}</small> : <small> · <a href="/connectors">pick one</a></small>}

@@ -8,6 +8,7 @@ export type Goal = {
   status: "active" | "proposed" | "done" | "retired";
   source: "user" | "agent" | "reflect";
   note?: string;
+  headline?: string;
 };
 
 type Proposal = { id: number; op: "done" | "retire" | "reword"; goal_id: string; goal_text: string; text: string; why: string };
@@ -128,7 +129,7 @@ export function GoalsPanel({ onActive }: { onActive?: (count: number) => void } 
         </svg>
         <h2 id="goals-title">Goals</h2>
         {active.length > 0 ? <span className="today-count">{active.length}</span> : null}
-        <span className="goals-hint">Your bots weigh their work against these.</span>
+        <span className="goals-hint">I plan these with you and check in. <a href="/goals">Open goals</a></span>
         {active.length > 0 ? (
           <button type="button" className="goals-suggest" disabled={busy} onClick={suggest}>
             Suggest changes
@@ -218,7 +219,7 @@ export function GoalsPanel({ onActive }: { onActive?: (count: number) => void } 
                   }}
                 >
                   {goal.text}
-                  {goal.source !== "user" ? <small>Added by a bot</small> : null}
+                  {goal.headline ? <small>{goal.headline}</small> : goal.source !== "user" ? <small>Added by a bot</small> : null}
                 </button>
               )}
               <span className="goals-actions">
@@ -239,7 +240,7 @@ export function GoalsPanel({ onActive }: { onActive?: (count: number) => void } 
       ) : null}
       {active.length < max ? (
         <form className="goals-add" onSubmit={add}>
-          <input value={text} maxLength={300} onChange={(e) => setText(e.target.value)} placeholder="Add a goal…" aria-label="Add a goal" />
+          <input value={text} maxLength={300} onChange={(e) => setText(e.target.value)} placeholder="Add a goal, and I'll write to you to plan it…" aria-label="Add a goal" />
           <button type="submit" disabled={busy || !text.trim()}>
             Add
           </button>

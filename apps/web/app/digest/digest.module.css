@@ -46,6 +46,8 @@
 .mail textarea { width: 100%; margin-top: 8px; font-size: 1rem; }
 .acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .lower { display: grid; gap: 14px; margin-top: 14px; }
+/* These grow with what they hold (settings, suggestions): a height cap ran them underneath the next card. */
+.lower :global(.today-card) { max-height: none; }
 .lower h2.section { margin: 10px 0 0; font-size: 0.9375rem; font-weight: 600; color: var(--muted); }
 @media (max-width: 860px) {
   .cols { grid-template-columns: minmax(0, 1fr); }

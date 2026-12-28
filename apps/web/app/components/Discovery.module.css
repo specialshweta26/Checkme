@@ -226,7 +226,7 @@
   margin: auto;
   border: 1px solid var(--line);
   border-radius: 24px;
-  background: var(--panel);
+  background: linear-gradient(var(--panel), var(--panel)), var(--bg);
   color: var(--text);
   box-shadow: var(--surface-shadow);
   width: min(500px, 92vw);
