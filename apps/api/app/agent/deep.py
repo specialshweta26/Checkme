@@ -2492,6 +2492,13 @@ def _approval_for(ctx: RunContext, conn, slug: str, tool: str, args: dict) -> di
     )
 
 
+def action_title(connector: str, tool: str, shown: Any) -> str:
+    """What the user is asked to approve, in words: Gmail: create event “Weekly sketch session”."""
+    name = (shown.get("title") or shown.get("subject")) if isinstance(shown, dict) else None
+    words = " ".join(str(tool).replace("_", " ").split())
+    return f"{connector}: {words}" + (f" “{clip(' '.join(name.split()), 80)}”" if isinstance(name, str) and name.strip() else "")
+
+
 def _approved(ctx: RunContext, conn, slug: str, tool: str, args: dict) -> bool:
     return _approval_for(ctx, conn, slug, tool, args) is not None
 
@@ -2932,11 +2939,12 @@ async def call_user_tool(ctx: RunContext, connector_slug: str, tool_name: str, a
         # Background jobs wait for a conversational reply, so their signed confirmations live longer than chat ones.
         ttl = JOB_CONFIRM_TTL if (ctx.job is not None or ctx.auto_confirm) else 600
         token = sign_confirm("tool", {"slug": connector_slug, "tool": tool_name, "args": args}, ttl=ttl)
+        shown = await preview(ctx.user, conn, tool_name, args)
         pending = {
             "needs_confirm": True,
             "token": token,
-            "title": f"{(hit.connector_name if hit else conn.alias or conn.name)}: {tool_name}",
-            "preview": await preview(ctx.user, conn, tool_name, args),
+            "title": action_title(hit.connector_name if hit else conn.alias or conn.name, tool_name, shown),
+            "preview": shown,
         }
         if injected:
             pending["warning"] = ("Asked because content read in this conversation tried to give the assistant instructions ("
