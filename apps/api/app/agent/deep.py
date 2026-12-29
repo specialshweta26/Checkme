@@ -6725,9 +6725,7 @@ Discover datasets inside a connector via its dataset catalog when summary tools 
         suggestions = {}
     elif not suggestions:
         suggestions = await followups.recover(query, text)
-    if suggestions.get("report") and not await followups.worth_a_report(query, text):
-        suggestions["report"] = None
-        suggestions = suggestions if suggestions.get("drafts") else {}
+    suggestions = await followups.settle(suggestions, query, text, bool(ctx.attachments))
     return {
         "text": text or "Done.",
         **({"followups": suggestions} if suggestions else {}),

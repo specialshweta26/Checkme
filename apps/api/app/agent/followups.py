@@ -153,3 +153,12 @@ and the answer already settles it. A table or many numbers in the answer is not 
     except Exception as exc:  # noqa: BLE001 - the answer stands without the offer
         logging.getLogger(__name__).info("Report offer not judged (%s)", type(exc).__name__)
         return False
+
+
+async def settle(suggestions: dict, question: str, answer: str, has_file: bool) -> dict:
+    """The last word on the report offer, whoever suggested it: none beside a file this reply already made, and otherwise
+    only when the question is one for a report."""
+    if suggestions.get("report") and (has_file or not await worth_a_report(question, answer)):
+        suggestions = {**suggestions, "report": None}
+        return suggestions if suggestions.get("drafts") else {}
+    return suggestions

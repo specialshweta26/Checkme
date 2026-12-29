@@ -100,3 +100,16 @@ def test_the_tag_in_square_brackets_is_never_shown():
     assert split("Your goal is set.\n\n" + line) == ("Your goal is set.", {"report": None, "drafts": ["Draft a warm message"]})
     assert split('Done.\n[LUMIO_NEXT]{"drafts":[],"report":null}[/LUMIO_NEXT]') == ("Done.", {})
     assert visible_draft("Your goal is set.\n[LUMIO_N") == "Your goal is set." and visible_draft("See [1]") == "See [1]"
+
+
+async def test_no_report_offer_beside_a_file_the_reply_made(monkeypatch):
+    from app.agent import followups
+
+    async def yes(question, answer):
+        return True
+
+    monkeypatch.setattr(followups, "worth_a_report", yes)
+    offer = {"report": "Visits by month", "drafts": ["Compare with last year"]}
+    assert await followups.settle(offer, "Why did visits fall?", "text", False) == offer
+    assert await followups.settle(offer, "Why did visits fall?", "text", True) == {"report": None, "drafts": ["Compare with last year"]}
+    assert await followups.settle({"report": "Visits", "drafts": []}, "q", "text", True) == {}
