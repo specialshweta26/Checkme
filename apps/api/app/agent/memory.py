@@ -747,7 +747,7 @@ def _assemble_memory_text(blocks: list, facts: list, history: list[str] | None =
     standing_blocks = [b for b in blocks if b.label in STANDING_LABELS and (b.value or "").strip()]
     other = [b for b in blocks if b.label not in PERSONA_LABELS + STANDING_LABELS and (b.value or "").strip()]
     if persona:
-        parts.append("Persona (how the user writes and likes answers; shapes wording only, never a task to do or something to add)")
+        parts.append("Persona (prefs: follow in every reply; voice: follow whenever you write something in the user's name)")
         parts.extend(f"{b.label}: {b.value.strip()}" for b in persona)
     if standing_blocks or facts:
         parts.append("Standing facts")
