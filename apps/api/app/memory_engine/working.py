@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import uuid
 from typing import Any
 
 log = logging.getLogger(__name__)
 
 _TTL_S = 36 * 3600
+PAGE_MINUTES = 6 * 60  # as long as a chat's task can be picked up again (skills/task_state.py CHAT_RESUME_HOURS)
 
 
 def _key(user_id, task_key: str) -> str:
@@ -256,6 +258,7 @@ async def note_browser(ctx, url: str = "", detail: dict | None = None) -> None:
                     browser[name] = source.get(name)
     if not browser:
         return
+    browser["at"] = time.time()
     try:
         await save_working(
             user.id,
@@ -266,6 +269,28 @@ async def note_browser(ctx, url: str = "", detail: dict | None = None) -> None:
         )
     except Exception as exc:  # noqa: BLE001
         log.info("browser working memory skipped: %s", type(exc).__name__)
+
+
+async def last_page(user_id, task_key: str) -> str:
+    """Where this task's browser was, as a line for the next turn's prompt, so it carries on from there instead of
+    starting over. Only the site and path: the rest of an address can hold a key, and a title is the page's own words."""
+    from urllib.parse import urlsplit
+
+    try:
+        browser = (await load_working(user_id, task_key)).get("browser") or {}
+        minutes = int((time.time() - float(browser.get("at") or 0)) // 60)
+        url = urlsplit(str(browser.get("url") or ""))
+        host = url.hostname or ""
+    except Exception as exc:  # noqa: BLE001 - only a hint
+        log.info("last page skipped: %s", type(exc).__name__)
+        return ""
+    if url.scheme not in ("http", "https") or not host or not 0 <= minutes <= PAGE_MINUTES:
+        return ""
+    path = "".join(ch for ch in url.path if ch.isprintable() and not ch.isspace())[:200]
+    return (
+        f"\nEarlier in this task the computer's browser was on {url.scheme}://{host}{path} ({minutes} min ago). If the request "
+        "carries on from there, look at the open page first (browser_snapshot); it may have changed or closed.\n"
+    )
 
 
 async def save_from_task(state: dict) -> None:
