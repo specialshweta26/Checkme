@@ -54,7 +54,8 @@ type Change = {
 };
 type Reconnect = { id: number; name: string; days_quiet: number; mail_out: number; meetings: number };
 type Doc = { id: number; title: string; start: string; at: string };
-type Tab = "about" | "style" | "people" | "meetings" | "agent" | "files" | "week";
+type Drawn = { on: boolean; memories: { id: string; kb_id: string; content: string; created_at: string }[]; errors: string[] };
+type Tab = "about" | "style" | "people" | "meetings" | "agent" | "files" | "drawn" | "week";
 type Section = "about" | "meetings" | "agent";
 const SECTIONS: Section[] = ["about", "meetings", "agent"];
 const NO_FACTS: FactPage = { facts: [], total: 0, agents: [] };
@@ -155,6 +156,7 @@ export default function MemoryPage() {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [sync, setSync] = useState<Sync | null>(null);
   const [docs, setDocs] = useState<{ documents: Doc[]; total: number }>({ documents: [], total: 0 });
+  const [drawn, setDrawn] = useState<Drawn | null>(null); // asked for when its tab is opened: Memoryx can be slow
   const [resetting, setResetting] = useState(false);
   const [resetWord, setResetWord] = useState("");
   const [changes, setChanges] = useState<Change[]>([]);
@@ -219,6 +221,18 @@ export default function MemoryPage() {
     if (me) load();
   }, [me, load]);
 
+  const loadDrawn = useCallback(async () => {
+    try {
+      setDrawn(await call("/api/memory/drawn"));
+    } catch (e) {
+      setDrawn({ on: true, memories: [], errors: [(e as Error).message] });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (me && tab === "drawn") loadDrawn();
+  }, [me, tab, loadDrawn]);
+
   async function act(key: string, fn: () => Promise<unknown>, done = "") {
     setBusy(key);
     setNotice("");
@@ -254,6 +268,7 @@ export default function MemoryPage() {
     () => people.filter((p) => !q || p.name.toLowerCase().includes(q) || p.org.toLowerCase().includes(q) || p.emails.some((e) => e.includes(q))),
     [people, q],
   );
+  const shownDrawn = (drawn?.memories || []).filter((m) => !q || m.content.toLowerCase().includes(q));
   const learned = counts.add || 0;
   const tidied = (counts.supersede || 0) + (counts.fade || 0) + (counts.merge || 0);
 
@@ -364,6 +379,7 @@ export default function MemoryPage() {
     { id: "meetings", label: "Meetings", count: facts.meetings.total },
     { id: "agent", label: "Only for one agent", count: facts.agent.total },
     { id: "files", label: "Files", count: docs.total },
+    ...(sync?.on || tab === "drawn" ? [{ id: "drawn" as const, label: "Found by Memoryx" }] : []),
     { id: "week", label: "This week" },
   ];
 
@@ -413,6 +429,7 @@ export default function MemoryPage() {
                       setResetting(false);
                       setOpen(null);
                       setDrafts({});
+                      setDrawn(null);
                     }, "Your memory is empty. Any copies in Memoryx are being removed.")
                   }
                 >
@@ -681,6 +698,48 @@ export default function MemoryPage() {
                 </div>
               ))}
               {!asked && docs.total > docs.documents.length ? <p className="muted">Showing the newest {docs.documents.length} of {docs.total}. Search to find the rest.</p> : null}
+            </div>
+          ) : null}
+
+          {tab === "drawn" ? (
+            <div className="task-list">
+              <p className="muted">What Memoryx worked out from your chats by itself. Your agents may use it next to everything else on this page.</p>
+              {!drawn ? <p className="muted">Loading…</p> : null}
+              {drawn?.errors.map((e) => (
+                <p key={e} className="err">
+                  {e}
+                </p>
+              ))}
+              {drawn && !drawn.errors.length && !shownDrawn.length ? (
+                <div className="task-empty">
+                  <p className="muted">{q ? "Nothing matches your search." : drawn.on ? "Nothing yet." : "None of your agents keeps a copy in Memoryx."}</p>
+                </div>
+              ) : null}
+              {shownDrawn.slice(0, 200).map((m) => (
+                <div key={`${m.kb_id}-${m.id}`} className="task-card">
+                  <div className="task-main">
+                    <strong>{m.content}</strong>
+                    <div className="task-meta">
+                      <span className="faint">since {day(m.created_at)}</span>
+                    </div>
+                  </div>
+                  <div className="task-actions">
+                    <button
+                      className="btn secondary"
+                      disabled={!!busy}
+                      onClick={() =>
+                        act(`drawn${m.id}`, async () => {
+                          await call(`/api/knowledge-bases/${m.kb_id}/memories/${m.id}`, { method: "DELETE" });
+                          await loadDrawn();
+                        }, "Removed from Memoryx.")
+                      }
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {shownDrawn.length > 200 ? <p className="muted">Showing the newest 200 of {shownDrawn.length}. Search to find the rest.</p> : null}
             </div>
           ) : null}
 

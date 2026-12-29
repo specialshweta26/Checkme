@@ -24,9 +24,9 @@ MAX_FACTS = 100
 MAX_WIKI = 12
 
 
-def _memories(data: dict) -> list[dict]:
+def _memories(data: dict, limit: int = MAX_MEMORIES) -> list[dict]:
     out = []
-    for m in (data.get("memories") or [])[:MAX_MEMORIES]:
+    for m in (data.get("memories") or [])[:limit]:
         if not isinstance(m, dict) or m.get("id") is None:
             continue
         content = _text(m.get("content") or m.get("memory"), 500)
@@ -74,6 +74,14 @@ async def _who(row: KnowledgeBase, user: User, transport=None) -> str:
     if who is None:
         raise KnowledgeError("Couldn't confirm this key keeps your memories apart. Link it with a Memoryx service key.")
     return f"userId={quote(who['userId'])}&" if who else ""
+
+
+async def memories_of(row: KnowledgeBase, user: User, limit: int, *, transport=None) -> list[dict]:
+    """The user's own memories in this project, newest first."""
+    who = await _who(row, user, transport)
+    data = await service.call(row, "GET", f"/projects/{row.project_id}/memories?{who}limit={limit}", transport=transport)
+    own = [m for m in data.get("memories") or [] if isinstance(m, dict) and m.get("visibility", "private") == "private"]
+    return _memories({"memories": own}, limit)
 
 
 async def brain(row: KnowledgeBase, user: User, query: str = "", *, transport=None) -> dict:

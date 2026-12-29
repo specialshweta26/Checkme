@@ -46,6 +46,7 @@ MESSAGE_CHARS = 4000  # what Memoryx keeps of one message
 FOUND = ["memories", "messages"]  # what matches the question
 BACKGROUND = ["blocks", "profile", "facts"]
 BACKGROUND_TOKENS = 700  # the profile comes first and can take half of it; the facts get the rest
+LISTED, LIST_TIMEOUT_S = 1000, 10  # for the What I know page: the most Memoryx lists at once
 SETTLE_S = 120  # Memoryx reads a chat in the background; removing it sooner could miss what it is still drawing from it
 SAVE, DELETE = "save", "delete"
 PENDING, DONE, SKIPPED = "pending", "done", "skipped"
@@ -794,6 +795,32 @@ async def _gone(db, user, kb, remote_ids: list[int]) -> set[int]:
     ).all()  # fmt: skip
     kept = {remote for remote, active in rows if active}
     return {remote for remote, _ in rows} - kept
+
+
+async def drawn(db, user, *, transport=None) -> dict:
+    """What Memoryx remembers about the user that Lumio didn't send: what it drew from their chats by itself. For the
+    page, so everything a reply may use can be seen and removed."""
+    from app.org_knowledge import brain
+
+    choices = await Choices.load(db, user)
+    kbs = [choices.kbs[kb_id] for kb_id in choices.in_use()]
+    sent: dict = {}
+    for kb_id, remote in (await db.execute(select(MemorySync.knowledge_base_id, MemorySync.remote_id).where(
+            MemorySync.user_id == user.id, MemorySync.remote_id.is_not(None)))).all():  # fmt: skip
+        sent.setdefault(kb_id, set()).add(str(remote))
+
+    async def one(kb) -> tuple[list[dict], str]:
+        try:
+            rows = await asyncio.wait_for(brain.memories_of(kb, user, LISTED, transport=transport), LIST_TIMEOUT_S)
+        except service.KnowledgeError as exc:
+            return [], str(exc)
+        except Exception as exc:  # noqa: BLE001
+            log.info("memoryx list failed: %s", type(exc).__name__)
+            return [], "Memoryx didn't answer. Try again in a minute."
+        return [{**row, "kb_id": str(kb.id)} for row in rows if row["id"] not in sent.get(kb.id, set())], ""
+
+    found = await asyncio.gather(*(one(kb) for kb in kbs))
+    return {"on": bool(kbs), "memories": [row for rows, _ in found for row in rows], "errors": list(dict.fromkeys(e for _, e in found if e))}
 
 
 async def status(db, user) -> dict:

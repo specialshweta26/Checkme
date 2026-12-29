@@ -720,3 +720,25 @@ async def test_the_reason_a_key_cant_be_checked_is_shown(setup, status, kind, wh
     async with s.factory() as db:
         assert why in (await memoryx.status(db, user))["problems"][0]["why"]
     assert s.remote.memories == {}
+
+
+async def test_what_memoryx_drew_by_itself_is_listed_without_the_copies_lumio_sent(setup):
+    from app.agent import memory
+    from app.memory_engine import memoryx
+
+    factory, remote, transport = setup.factory, setup.remote, setup.transport
+    ann, _ = await _user_with_agents(factory)
+    ben, _ = await _user_with_agents(factory)
+    kb = await setup.link(ann)
+    async with factory() as db:
+        assert (await memoryx.drawn(db, ben, transport=transport)) == {"on": False, "memories": [], "errors": []}
+        await memory.remember(db, ann.id, "archival", "Lives in Pune")
+    await setup.run()
+    remote.memories[900] = {"who": ("ws_1", str(ann.id)), "content": "Enjoys trekking"}
+    remote.memories[901] = {"who": ("ws_1", str(ben.id)), "content": "Ben's secret"}
+    async with factory() as db:
+        out = await memoryx.drawn(db, ann, transport=transport)
+        assert [(m["id"], m["content"], m["kb_id"]) for m in out["memories"]] == [("900", "Enjoys trekking", str(kb.id))]
+        remote.down = True
+        out = await memoryx.drawn(db, ann, transport=transport)
+        assert out["memories"] == [] and out["errors"]
