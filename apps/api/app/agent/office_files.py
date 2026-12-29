@@ -99,7 +99,7 @@ _BUILDERS = {"xlsx": build_xlsx, "docx": build_docx}
 
 
 def file_name(filename: str, kind: str) -> str:
-    stem = re.sub(r"[^\w .-]+", "_", re.sub(r"['’‘]|[:;,!?]+(?=\s|$)", "", str(filename or "document"))).strip(" .") or "document"
+    stem = re.sub(r"[^\w .-]+", "_", re.sub(r"['’‘]|[:;,!?]+(?=\s|$)", "", re.sub(r"\s*[–—]\s*", " - ", str(filename or "document")))).strip(" .") or "document"
     return stem if stem.lower().endswith(f".{kind}") else f"{stem}.{kind}"
 
 
