@@ -31,6 +31,16 @@ VALUES = (
     "valid ones from the same connector's list, options or overview tool, or use another of its tools that needs no such "
     "value. A question that names nobody in particular means all of them. Ask only for what no tool can tell you. "
 )
+# Seen live: "summarize my emails from the last 5 days" came back as a digest by topic, so no email could be opened from its
+# own summary. In both prompts: a plain read runs on compact_rules, not on the full one.
+MAIL_ITEMS = (
+    "When an answer covers more than one email, and always when asked to summarize or list emails, never group them by topic: "
+    "give every email of the period its own numbered item, newest first. Each item starts with the email's exact full subject "
+    "in bold, as the mailbox has it, then who sent it and when, then one or two sentences on what it says and whether it needs "
+    "the user. Newsletters and automatic notices get one short line each, still as their own item. Past 30 emails, "
+    "list the 30 that matter most and say how many are left out. The app puts a button to read that email, and its "
+    "attachments, right under each item, so write no links to emails and no list of attached files. "
+)
 ANSWER = SCOPE + VALUES + (
     "Lead with the figures and rows the sources returned, listed by what was asked. Mention a real gap (missing days, "
     "missing pages, a measure not available) once, in one short sentence after them. Never reply only that something "
@@ -298,6 +308,7 @@ before calculating anything from preview rows. If the source is incomplete, expa
 Check all requested sources and metrics. Investigate missing facts and conflicting evidence. Report limitations,
 including unspecified units. Cite the source and lead with the answer. """
         + ANSWER
+        + " " + MAIL_ITEMS
         + """ Honor requested formats and user preferences.
 """
         + injection

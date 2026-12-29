@@ -43,3 +43,24 @@ def test_five_days_of_mail_link_every_email_that_is_summarised():
                           "has_attachments": i == 2} for i in range(20)]}  # fmt: skip
     refs = _mail_threads(_ctx(many), "\n".join(f"{i + 1}. **Notice number {i}x** from Sender{i}" for i in range(20)))
     assert len(refs) == 20 and [r["has_attachments"] for r in refs[:3]] == [False, False, True]
+
+
+def test_emails_from_before_the_period_asked_for_are_not_linked():
+    from datetime import datetime, timedelta
+
+    now = datetime.now()
+    rows = [{"message_id": f"d{n}", "thread_id": f"d{n}", "subject": f"Usage alert {n}", "from": "Usage <u@x.co>",
+             "date": f"{now - timedelta(days=n):%d %b %Y}, 5:31 AM IST"} for n in (0, 4, 9)]  # fmt: skip
+    ctx = _ctx({"messages": rows})
+    text = "**Usage alert 0**, **Usage alert 4**, **Usage alert 9**"
+    ctx.query = "Summarize my emails from the last 5 days"
+    assert [r["message_id"] for r in _mail_threads(ctx, text)] == ["d0", "d4"]
+    ctx.query = "Summarize my usage alerts"
+    assert len(_mail_threads(ctx, text)) == 3
+
+
+def test_a_plain_read_is_also_told_to_keep_every_email_apart():
+    """A read runs on the short rules, where this was missing: the answer came back as a digest by topic."""
+    from app.agent.read_context import MAIL_ITEMS, compact_rules
+
+    assert MAIL_ITEMS in compact_rules("You are Lumio.", "", "detailed")

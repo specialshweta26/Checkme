@@ -10,6 +10,9 @@ const squash = (s: string) => s.replace(/[*_`#[\]]/g, "").replace(/[“”]/g, '
 const subjectOf = (r: MailThreadRef) => squash(r.subject || "").replace(/^((re|fwd?|aw)\s*:\s*)+/, "");
 const senderOf = (r: MailThreadRef) => squash((r.from || "").split("<")[0].replace(/"/g, "")) || squash((r.from || "").replace(/[<>]/g, ""));
 
+const COMMON = new Set("this that with from your have been will about were they their email emails mail message update updates daily weekly notice alert".split(" "));
+const words = (s: string) => (squash(s).match(/[a-z0-9]{4,}/g) || []).map((w) => w.replace(/s$/, "")).filter((w) => !COMMON.has(w));
+
 /** How high a line stands: 1 heading, 2 bold title, 3 numbered item, 4 bullet, 0 anything else. */
 function level(lines: string[], i: number): number {
   const line = lines[i];
@@ -46,7 +49,7 @@ export function mailSections(text: string, refs: MailThreadRef[]): { sections: M
     for (let h = i - 1; h >= 0; h -= 1) {
       if (!plain[h] && !levels[h + 1]) return -1;
       if (levels[h] === 3 || levels[h] === 2) return h;
-      if (levels[h] === 1) return /\d|:/.test(lines[h]) && i - h < 4 ? h : -1;
+      if (levels[h] === 1) return /^#+\s*\d+[.)]/.test(lines[h]) ? h : -1; // "### 1. Signed lease", not a title over the whole list
     }
     return -1;
   };
@@ -72,7 +75,23 @@ export function mailSections(text: string, refs: MailThreadRef[]): { sections: M
     return true;
   };
   const left = refs.filter((r) => !place(r, subjectOf(r)));
-  for (const r of left) if (!place(r, senderOf(r))) rest.push(r);
+  const unnamed = left.filter((r) => !place(r, senderOf(r)));
+
+  // Neither its subject nor its sender in full ("Aditya's sales dashboard"): the part that shares the most words with it.
+  const starts = levels.map((l, i) => (l > 1 && !(l === 4 && parentOf(i) >= 0) ? i : -1)).filter((i) => i >= 0);
+  const parts = starts.map((i) => new Set(words(lines.slice(i, endOf(i)).join(" "))));
+  for (const r of unnamed) {
+    const own = [...new Set(words(`${r.subject || ""} ${senderOf(r)}`))];
+    // A word that only one part has says more than one they share.
+    const scores = parts.map((p) => own.reduce((n, w) => n + (p.has(w) ? (parts.filter((x) => x.has(w)).length === 1 ? 2 : 1) : 0), 0));
+    const best = Math.max(0, ...scores);
+    if (best < 3 || scores.filter((n) => n === best).length > 1) {
+      rest.push(r);
+      continue;
+    }
+    const end = endOf(starts[scores.indexOf(best)]);
+    cuts.set(end, [...(cuts.get(end) || []), r]);
+  }
 
   const sections: MailSection[] = [];
   let from = 0;

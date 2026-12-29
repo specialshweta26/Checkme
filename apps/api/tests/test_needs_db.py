@@ -116,3 +116,11 @@ async def test_a_plan_can_be_decided_with_exactly_what_the_list_sent(factory):  
         sent = DecideIn(decisions=[{**{k: item[k] for k in ("id", "kind", "job_id", "token") if k in item}, "approve": False}])
         out = await approvals.decide(db, user, [d.model_dump() for d in sent.decisions])
         assert out[0]["ok"] and (await service.listing(db, user, datetime.now(timezone.utc)))["items"] == []
+
+
+def test_what_ran_out_comes_after_everything_that_can_still_be_done():
+    from app.needs.service import order
+
+    old, older = ({"tier": 9, "expired": True, "expires_at": t, "id": n} for t, n in ((200, "old"), (100, "older")))
+    news = {"tier": 5, "since": "2026-12-28", "id": "mail"}
+    assert [i["id"] for i in sorted([older, old, news], key=order)] == ["mail", "old", "older"]

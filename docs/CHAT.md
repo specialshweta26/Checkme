@@ -33,6 +33,8 @@ chat (`?c=<session id>`) always opens it. Agents' own windows keep their welcome
 - Each email an answer talks about can be opened right under the words about it, with that email's attachments. The reply's
   `meta.mail_threads` lists them (`_mail_threads` in `app/agent/deep.py`, up to 30): the emails that were opened, and those of
   a list whose subject or sender the answer names. `components/mailSections.ts` finds each one's place in the answer.
+- `MAIL_ITEMS` (`app/agent/read_context.py`) asks for one numbered item per email. It is in the full prompt and in the short one
+  a plain read uses; a rule in only one of them is missed. Emails older than the period asked for get no button.
 - Attachments are listed by name (`GET /api/chat/mail/files`) and fetched only when one is opened (`POST /api/chat/mail/file`).
 
 Tests: `apps/api/tests/test_chat_window_db.py`, `test_mail_links.py`, `test_mail_answer_files.py`.

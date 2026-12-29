@@ -9,7 +9,7 @@ import re
 import time as _time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from email.utils import parseaddr
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
@@ -878,11 +878,35 @@ def _complete_thread_args(ctx: RunContext, args: dict) -> dict:
     return out
 
 
+_PERIOD = re.compile(r"\b(?:last|past|previous)\s+(\d{1,3})?\s*(hour|day|week|month)s?\b|\b(today|yesterday)\b", re.I)
+
+
+def _mail_since(query: str, now: datetime) -> datetime | None:
+    """The first day a question about mail asks for ("the last 5 days"), so older emails a search also found get no button."""
+    m = _PERIOD.search(query or "")
+    if not m:
+        return None
+    days = {"today": 0, "yesterday": 1}.get((m[3] or "").lower())
+    if days is None:
+        days = int(m[1] or 1) * {"hour": 1 / 24, "day": 1, "week": 7, "month": 31}[m[2].lower()]
+    return (now - timedelta(days=days)).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _mail_date(value: Any) -> datetime | None:
+    """A mail row's own date, "29 Dec 2026, 5:31 AM IST", without its zone."""
+    m = re.match(r"\s*(\d{1,2} [A-Za-z]{3} \d{4})", str(value or ""))
+    try:
+        return datetime.strptime(m[1], "%d %b %Y") if m else None
+    except ValueError:
+        return None
+
+
 def _mail_threads(ctx: RunContext, answer: str = "") -> list[dict]:
     """The emails behind a reply, each with its own button in the chat. An opened email always counts; from a list or a
     search, only the ones the answer talks about (all of them when there are few)."""
     out: list[dict] = []
     seen: set[tuple[str, str]] = set()
+    since = _mail_since(str(getattr(ctx, "query", "") or ""), datetime.now())
     for row in ctx.results:
         tool = str(row.get("source_tool") or "")
         args = row.get("args") if isinstance(row.get("args"), dict) else {}
@@ -906,7 +930,7 @@ def _mail_threads(ctx: RunContext, answer: str = "") -> list[dict]:
         msgs = [m for m in (hit.get("messages") if isinstance(hit.get("messages"), list) else []) if isinstance(m, dict)]
         found = [m for m in msgs if m.get("thread_id")]
         if not tid and found:
-            rows = _mentioned_mail(found, answer)
+            rows = _mentioned_mail([m for m in found if not since or (_mail_date(m.get("date")) or since) >= since], answer)
         else:
             if not mid and msgs:
                 mid = str(msgs[-1].get("message_id") or "").strip()
@@ -4737,7 +4761,7 @@ def system_prompt(
 ) -> str:
     """``hidden``: tool groups this turn starts without (tool_scope); their rules are left out too (prompt_rules)."""
     from app.agent import prompt_rules
-    from app.agent.read_context import SCOPE, VALUES
+    from app.agent.read_context import MAIL_ITEMS, SCOPE, VALUES
 
     tz = getattr(user, "timezone", None) or "Asia/Kolkata"
     now = _now(tz)
@@ -5025,9 +5049,7 @@ def system_prompt(
         "for future follow-through, and keep approval enabled for external actions unless the user explicitly changes it. "
         "Tell them the scheduled time only when you actually called schedule_task.\n"
         "Never invent emails, events, ids, or numbers that did not come from a tool result. "
-        "When an answer covers more than one email, give every email its own numbered item: its exact subject in bold, then who sent it and when, "
-        "then what it says and whether it needs the user. Keep every email apart, never several in one paragraph. The app puts a button to read that email, "
-        "and its attachments, right under each item, so write no links to emails and no list of attached files. "
+        + MAIL_ITEMS
         + injection_rule() + " "
         + (("Lead with the answer. Use one to three short sentences in a single paragraph, under 50 words. Omit headings, lists, and follow-up questions unless necessary or requested. "
             if reply_style=="brief" else SPOKEN_RULES if reply_style=="spoken" else

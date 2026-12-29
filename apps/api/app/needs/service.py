@@ -63,7 +63,7 @@ async def _approvals(db: AsyncSession, user: User) -> list[dict]:
             why = f"This approval ran out. Ask {name} in the chat to prepare it again."
         out.append(_item(
             i["id"], "approvals", kind, i["title"], name, why=why, lines=i["lines"], text=i.get("text") or "", since=i.get("since"),
-            expires_at=i.get("expires_at"), tier=5 if i.get("expired") else 0 if kind in ("chat", "handoff") else 3 if kind == "plan" else 1,
+            expires_at=i.get("expires_at"), tier=9 if i.get("expired") else 0 if kind in ("chat", "handoff") else 3 if kind == "plan" else 1,
             href=f"/chat?c={i['session_id']}" if i.get("session_id") else "",
             **{k: i.get(k) for k in ("agent_id", "agent_name", "agent_color", "agent_avatar", "session_id", "job_id", "job_title", "token",
                                      "message_id", "options", "expired") if i.get(k) is not None},
@@ -192,8 +192,10 @@ async def _goals(db: AsyncSession, user_id, now: datetime) -> list[dict]:
 
 def order(item: dict) -> tuple:
     """Most urgent first: what runs out in minutes, then agents that are stuck, then what is due by tomorrow, then the rest.
-    Within a step, the nearest deadline comes first, then what has waited longest."""
+    Within a step, the nearest deadline comes first, then what has waited longest. What has run out comes last, newest first."""
     expires = item.get("expires_at")
+    if item.get("expired"):
+        return (item["tier"], -(expires or 0), "", "")
     return (item["tier"], expires or float("inf"), item.get("due_at") or "9999", item.get("since") or "9999")
 
 
