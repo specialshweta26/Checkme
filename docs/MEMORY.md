@@ -60,6 +60,10 @@ rows, marked "always include", so they stay in every prompt up to a size limit a
 - **MemoryX is the long-term copy**: every active user fact, agent-only note, meeting note and episode summary.
 - **Stays in Postgres only:** people learned from mail and calendar, mail counts, voice samples, the current task and
   the change log. Passwords, keys and codes are never saved in either.
+- **Files attached in a web chat** are Postgres only, at the user level: their text (up to 30,000 characters a file) in
+  `semantic_documents`, cut into overlapping passages in `semantic_chunks`. The worker reads them from storage after the
+  reply. Images, unreadable files, lines with a password or key, and files from a turn that is private, about health or
+  asks to forget are left out. The same file is kept once. Files sent through WhatsApp and other channels are not kept yet.
 
 ### Keeping the levels apart in MemoryX
 
@@ -101,6 +105,21 @@ than that column follow the user's default. Turning MemoryX off leaves what is t
 4. While it works, an agent can look again with `recall_memory`. A query (not a label) also asks MemoryX, for its memories
    and earlier messages, under the same two levels, time limit and rules about forgotten things. If MemoryX doesn't
    answer, the result says so, so the agent doesn't claim something was never mentioned.
+5. **Files** give the few passages that match the question by meaning, or by words when there is no vector; never the whole
+   file. They are labelled as data, and a passage that tries to give the agent instructions is left out.
+
+### Why there is no vector index
+
+Every memory search filters by user first, and that is fast on its own. Measured on 29 Dec 2026 with 18,000 rows of 1,536
+numbers (pgvector 0.8.7):
+
+| Search | User with 300 facts | 2,000 | 10,000 |
+|---|---|---|---|
+| Exact, as now | 0.4 ms, all 16 right | 2.8 ms, all 16 | 13.4 ms, all 16 |
+| Forced HNSW index | 0.35 of 16 found | 4.9 of 16 | 14.85 of 16 |
+
+An index covers all users at once and filters afterwards, so users with little memory would lose most of theirs. Look
+again when one user has about 100,000 facts, and then split the table by user before adding one.
 
 ### When MemoryX is down
 
@@ -116,6 +135,7 @@ date" or how many are waiting.
   other agents can still find them when they look back. Meeting notes can't be made private: meetings use them.
 - **How I like answers** edits the `prefs` and `voice` notes. They stay in Postgres. The two mail styles are learned again
   from sent mail about once a week, which can replace an edit.
+- **Files** lists the attached files agents can search. Removing one leaves it in its chat.
 - The agent page keeps a short "Only for this agent" list and links to What I know.
 - **Forget** removes the Postgres copy at once and queues the MemoryX one.
 - **Deleting an agent** removes its agent-only memory in both places. User memory stays.
@@ -171,7 +191,7 @@ the original messages are kept too. How it is done, and how it stays safe:
 On 27 Dec 2026 the user had every user's memory deleted, to start fresh while Lumio is still being built. The code that did
 it ran once and was removed (PR 428 has it). It can't be undone.
 
-- **Deleted:** facts, notes, writing style and preferences, people and how they relate, past experiences, the change log,
+- **Deleted:** facts, notes, the text of attached files, writing style and preferences, people and how they relate, past experiences, the change log,
   and copies in Memoryx.
 - **Kept:** chats, goals, commitments, tasks, skills, meetings and settings.
 - Agents don't search chats from before `users.memory_reset_at`. A chat that is still open keeps its own recent messages.

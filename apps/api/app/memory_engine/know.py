@@ -23,6 +23,7 @@ from app.models import (
     MemoryPassage,
     MemoryRelation,
     MemorySync,
+    SemanticDocument,
     User,
     WorkspaceAgent,
 )
@@ -210,6 +211,10 @@ async def document(db, user) -> str:
     from app.memory_engine.memoryx import episode_text
 
     add("Past work", [f"- {episode_text(e)} [{_day(e.created_at)}]" for e in past])
+    docs = (await db.execute(select(SemanticDocument.title, SemanticDocument.created_at).where(
+        SemanticDocument.user_id == user.id, SemanticDocument.status == "active", SemanticDocument.source != "fact")
+        .order_by(SemanticDocument.id))).all()  # fmt: skip
+    add("Files it can search", [f"- {title or 'Untitled'} [{_day(at)}]" for title, at in docs])
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -230,7 +235,7 @@ async def reset(db, user) -> dict:
     removed = {}
     for model, keep in ((MemoryExtractJob, ()), (MemoryChange, ()), (MemoryRelation, ()), (MemoryEntityAlias, ()),
                         (MemoryPassage, unsure[memoryx.FACT]), (MemoryEntity, ()), (MemoryEpisode, unsure[memoryx.EPISODE]),
-                        (MemoryBlock, ())):  # fmt: skip
+                        (MemoryBlock, ()), (SemanticDocument, ())):  # fmt: skip
         if keep:
             await db.execute(update(model).where(model.user_id == uid, model.id.in_(keep)).values(status="deleted"))
         gone = await db.execute(delete(model).where(model.user_id == uid, model.id.not_in(keep) if keep else True)

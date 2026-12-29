@@ -720,6 +720,7 @@ async def chat(
                         assistant_text=result.get("text") or "",
                         thread=result.get("thread"),
                         used_tools=result.get("used_tools"),
+                        files=[{"key": u["key"], "filename": u.get("filename") or ""} for u in public_uploads],
                     )
                     await mem_db.commit()
             except Exception as mem_exc:  # noqa: BLE001

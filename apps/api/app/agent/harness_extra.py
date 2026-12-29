@@ -853,7 +853,7 @@ def extra_harness_tools(ctx) -> list[StructuredTool]:
         return await _save("save_shared_memory", text, label, True, only_this_agent)
 
     async def recall(query: str = "", label: str = "") -> str:
-        """Look up saved memory for this agent. Pass query or a label (prefs, people, voice, work, coding). A query also searches the long-term copy of memory and past conversations when the user has linked one (long_term); its lines can be out of date, so prefer passages where they disagree."""
+        """Look up saved memory for this agent. Pass query or a label (prefs, people, voice, work, coding). A query also searches files the user attached in any chat (documents), and the long-term copy of memory and past conversations when the user has linked one (long_term); its lines can be out of date, so prefer passages where they disagree."""
         ctx.used_tools.append("recall_memory")
         return _dumps(await recall_memory(ctx, query, label))
 

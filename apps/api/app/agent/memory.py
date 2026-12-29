@@ -902,6 +902,11 @@ async def recall_memory(ctx, query: str = "", label: str = "", *, transport=None
     ]
     out = {"blocks": block_rows, "passages": passages}
     if q and not tag:
+        from app.memory_engine.semantic import search_documents
+
+        documents = await search_documents(ctx.db, ctx.user.id, owner.id, q)
+        if documents:
+            out["documents"] = documents
         out.update(await _long_term(ctx, owner, q, [row["text"] or "" for row in (*block_rows, *passages)], transport=transport))
     return out
 
@@ -989,6 +994,9 @@ async def _forget_everywhere(db: AsyncSession, user: User, owner, needle: str) -
     for ep in episodes:
         ep.status = "deleted"
         removed.append(f"episode:{ep.id}")
+    from app.memory_engine import semantic
+
+    removed += await semantic.forget(db, user.id, needle)
     if entity_ids:
         for entity in (
             await db.execute(select(MemoryEntity).where(MemoryEntity.user_id == user.id, MemoryEntity.id.in_(entity_ids)))

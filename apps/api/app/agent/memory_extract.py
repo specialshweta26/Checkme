@@ -51,6 +51,7 @@ async def enqueue_extract(
     peer: bool = False,
     used_tools: list | None = None,
     instructed: bool = False,
+    files: list | None = None,
 ) -> MemoryExtractJob | None:
     if not agent_id or not (request_id or "").strip():
         return None
@@ -76,6 +77,7 @@ async def enqueue_extract(
             "peer": bool(peer),
             "used_tools": sorted({str(t) for t in used_tools or []}),
             "instructed": bool(instructed),
+            **({"files": files} if files else {}),
         },
     )
     db.add(row)
@@ -94,8 +96,10 @@ async def enqueue_turn(
     thread: list | None = None,
     used_tools: list | None = None,
     instructed: bool = False,
+    files: list | None = None,
 ) -> None:
-    """``instructed``: nobody spoke; user_text is a stored task's instruction (a routine, a workflow step)."""
+    """``instructed``: nobody spoke; user_text is a stored task's instruction (a routine, a workflow step). ``files``:
+    what the user attached, as {key, filename}; its text is kept for later chats (memory_engine/semantic.py)."""
     agent_id = getattr(agent, "id", None)
     await enqueue_extract(
         db,
@@ -107,6 +111,7 @@ async def enqueue_turn(
         assistant_text=assistant_text,
         used_tools=used_tools,
         instructed=instructed,
+        files=files,
     )
     seen = {str(agent_id)} if agent_id else set()
     for item in thread or []:
@@ -426,11 +431,16 @@ async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
         job.status = "done"
         job.last_error = ""
         return job.status
+    health = await _tells_health(db, job)
+    files = (job.payload or {}).get("files")
+    if files and not health:
+        from app.memory_engine import semantic
+
+        await semantic.store_uploads(db, user, agent.id, files)
     if _skip_turn(user_text, assistant_text):
         job.status = "done"
         job.last_error = ""
         return job.status
-    health = await _tells_health(db, job)
     if health:
         assistant_text = ""
     if not pending and not health:
