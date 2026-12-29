@@ -90,7 +90,7 @@ async def test_figures_from_the_phone_are_not_remembered(factory, monkeypatch):
 
     learned, whole = [], []
 
-    async def fake_extract(user_text, assistant_text, known, saved):
+    async def fake_extract(user_text, assistant_text, known, saved, **_):
         learned.append((user_text, assistant_text))
         return {"discard": True}
 

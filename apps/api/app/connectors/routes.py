@@ -136,6 +136,9 @@ async def marketplace_connect(body: ConnectAppBody, user: User = Depends(current
         pass
     elif not data.get("redirect_url"):
         raise HTTPException(400, "Composio did not return a sign-in URL. This app may need an API key instead of OAuth.")
+    from app.connectors.app_connect import switch_on
+
+    await switch_on(db, user)  # its tools come through the marketplace connector
     assignee_ids = list(dict.fromkeys([*(body.agent_ids or []), *([body.agent_id] if body.agent_id else [])]))
     from app.agents import service as agents_service
 

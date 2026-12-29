@@ -310,7 +310,6 @@ async def test_run_deep_agent_executes_confirmed_workspace_delete(ws, monkeypatc
     monkeypatch.setattr(deep, "toolkit_assignment_map", no_assign)
     monkeypatch.setattr(deep, "load_memory", memory)
     monkeypatch.setattr(deep, "call_user_tool", fake_call_user_tool)
-    monkeypatch.setattr(deep, "_maybe_start_connect", noop)
     monkeypatch.setattr(deep, "build_agent", lambda ctx, prompt: Graph())
 
     out = await deep.run_deep_agent(
