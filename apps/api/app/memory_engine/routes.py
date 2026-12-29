@@ -22,7 +22,7 @@ from app.memory_engine import entities as ent
 from app.memory_engine import know
 from app.memory_engine.consolidate import effective_confidence, record
 from app.memory_engine.standing import scrub_old_notes
-from app.models import MemoryChange, MemoryEntity, MemoryEntityAlias, MemoryPassage, MemoryRelation, User, WorkspaceAgent
+from app.models import MemoryChange, MemoryEntity, MemoryEntityAlias, MemoryPassage, MemoryRelation, SemanticDocument, User, WorkspaceAgent
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/memory", tags=["memory"])
@@ -219,6 +219,26 @@ async def sync_status(user: User = Depends(current_user), db: AsyncSession = Dep
     from app.memory_engine import memoryx
 
     return await memoryx.status(db, user)
+
+
+@router.get("/documents")
+async def documents(q: str = "", user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """The files whose text the user's agents can search, newest first."""
+    mine = [SemanticDocument.user_id == user.id, SemanticDocument.status == "active", SemanticDocument.source != "fact"]
+    words = q.strip()[:80]
+    match = [SemanticDocument.title.icontains(words, autoescape=True) | SemanticDocument.body.icontains(words, autoescape=True)] if words else []
+    rows = (await db.execute(select(SemanticDocument.id, SemanticDocument.title, func.left(SemanticDocument.body, 200), SemanticDocument.created_at)
+                             .where(*mine, *match).order_by(SemanticDocument.id.desc()).limit(200))).all()  # fmt: skip
+    return {"total": await db.scalar(select(func.count()).select_from(SemanticDocument).where(*mine)),
+            "documents": [{"id": i, "title": title, "start": " ".join(start.split()), "at": _iso(at)} for i, title, start, at in rows]}  # fmt: skip
+
+
+@router.delete("/documents/{document_id}")
+async def delete_document(document_id: int, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Agents can't search this file any more. The file stays in the chat it was attached to."""
+    await db.delete(await _owned(db, SemanticDocument, user, document_id))
+    await db.commit()
+    return {"ok": True}
 
 
 @router.get("/facts")

@@ -126,13 +126,14 @@ async def _jobs(db, user_id, words: list[str]) -> list[str]:
 async def _documents(db, user_id, words: list[str]) -> list[str]:
     from sqlalchemy import or_, select
 
+    from app.agent.injection import scan
     from app.models import SemanticDocument
 
     q = (select(SemanticDocument.title, SemanticDocument.source, SemanticDocument.body)
          .where(SemanticDocument.user_id == user_id, SemanticDocument.status == "active",
                 or_(*[SemanticDocument.title.ilike(f"%{w}%") for w in words]))
          .order_by(SemanticDocument.created_at.desc()).limit(20))  # fmt: skip
-    rows = list((await db.execute(q)).all())
+    rows = [r for r in (await db.execute(q)).all() if not scan([r.title, _clip(r.body, 240)])]
     rows.sort(key=lambda r: _score(r.title, words), reverse=True)
     return [f"- {r.source}: \"{_clip(r.title, 120)}\": {_clip(r.body, 240)}" for r in rows[:PER_SOURCE]]
 

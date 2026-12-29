@@ -68,10 +68,12 @@ def test_episode_normalizer_drops_secrets_and_keeps_failures():
 
 
 def test_documents_are_indexed_in_pages_and_kept_whole():
-    body = "p" * 4500
+    body = "".join(f"{n:05d}" for n in range(500))  # 2,500 characters, no two parts the same
     pages = chunk_text(body)
-    assert "".join(pages) == body
-    assert len(pages) == 3
+    assert [len(p) for p in pages] == [1200, 1200, 400]
+    assert pages[0][-150:] == pages[1][:150]  # what one page's end cuts is whole in the next
+    assert pages[0] + "".join(p[150:] for p in pages[1:]) == body
+    assert chunk_text("") == [] and chunk_text("short") == ["short"]
 
 
 @pytest.mark.asyncio

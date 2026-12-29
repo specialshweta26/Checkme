@@ -53,7 +53,8 @@ type Change = {
   undo_label: string;
 };
 type Reconnect = { id: number; name: string; days_quiet: number; mail_out: number; meetings: number };
-type Tab = "about" | "style" | "people" | "meetings" | "agent" | "week";
+type Doc = { id: number; title: string; start: string; at: string };
+type Tab = "about" | "style" | "people" | "meetings" | "agent" | "files" | "week";
 type Section = "about" | "meetings" | "agent";
 const SECTIONS: Section[] = ["about", "meetings", "agent"];
 const NO_FACTS: FactPage = { facts: [], total: 0, agents: [] };
@@ -153,6 +154,7 @@ export default function MemoryPage() {
   const [notes, setNotes] = useState<StyleNote[]>([]);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [sync, setSync] = useState<Sync | null>(null);
+  const [docs, setDocs] = useState<{ documents: Doc[]; total: number }>({ documents: [], total: 0 });
   const [resetting, setResetting] = useState(false);
   const [resetWord, setResetWord] = useState("");
   const [changes, setChanges] = useState<Change[]>([]);
@@ -187,12 +189,13 @@ export default function MemoryPage() {
 
   const load = useCallback(async () => {
     try {
-      const [p, c, s, n, y, ...f] = await Promise.all([
+      const [p, c, s, n, y, d, ...f] = await Promise.all([
         call("/api/memory/people"),
         call("/api/memory/changes?days=7"),
         call("/api/memory/suggestions").catch(() => ({ reconnect: [] })),
         call("/api/memory/style"),
         call("/api/memory/sync").catch(() => null),
+        call(`/api/memory/documents?q=${encodeURIComponent(asked)}`),
         ...SECTIONS.map((id) => call(`/api/memory/facts?section=${id}&q=${encodeURIComponent(asked)}`)),
       ]);
       setPeople(p.people);
@@ -200,6 +203,7 @@ export default function MemoryPage() {
       setFacts({ about: f[0], meetings: f[1], agent: f[2] });
       setNotes(n.notes);
       setSync(y);
+      setDocs(d);
       setChanges(c.changes);
       setCounts(c.counts);
       setQuiet(s.reconnect || []);
@@ -359,6 +363,7 @@ export default function MemoryPage() {
     { id: "people", label: "People", count: people.length },
     { id: "meetings", label: "Meetings", count: facts.meetings.total },
     { id: "agent", label: "Only for one agent", count: facts.agent.total },
+    { id: "files", label: "Files", count: docs.total },
     { id: "week", label: "This week" },
   ];
 
@@ -390,7 +395,7 @@ export default function MemoryPage() {
             <section className="wf-section stack memory-reset" aria-label="Reset memory">
               <strong>Delete everything your assistant remembers?</strong>
               <p className="muted">
-                This removes facts, people, how you like answers, meeting notes in memory, each agent's own notes and summaries of past work, here and
+                This removes facts, people, how you like answers, meeting notes in memory, each agent's own notes, the text of files and summaries of past work, here and
                 in Memoryx. Your chats, meetings, goals, tasks and skills stay. Mail it has already read isn't read again, so people come back as new
                 mail and meetings arrive. It can't be undone: download a copy first if you may want it.
               </p>
@@ -648,6 +653,34 @@ export default function MemoryPage() {
             <div className="task-list">
               <p className="muted">Notes only one of your agents uses. To add one, tell that agent “remember this, just for you”.</p>
               {factList("agent", "No agent has notes of its own.", true)}
+            </div>
+          ) : null}
+
+          {tab === "files" ? (
+            <div className="task-list">
+              <p className="muted">Files you attached in a chat. Your agents can find what they say in any later chat. Removing one here leaves it in its chat.</p>
+              {loaded && docs.documents.length === 0 ? (
+                <div className="task-empty">
+                  <p className="muted">{asked ? "Nothing matches your search." : "No files yet. Attach a document in any chat and it appears here."}</p>
+                </div>
+              ) : null}
+              {docs.documents.map((d) => (
+                <div key={d.id} className="task-card">
+                  <div className="task-main">
+                    <strong>{d.title || "Untitled"}</strong>
+                    <span className="muted">{d.start}</span>
+                    <div className="task-meta">
+                      <span className="faint">since {day(d.at)}</span>
+                    </div>
+                  </div>
+                  <div className="task-actions">
+                    <button className="btn secondary" disabled={!!busy} onClick={() => act(`doc${d.id}`, () => call(`/api/memory/documents/${d.id}`, { method: "DELETE" }), "Removed. The file is still in its chat.")}>
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {!asked && docs.total > docs.documents.length ? <p className="muted">Showing the newest {docs.documents.length} of {docs.total}. Search to find the rest.</p> : null}
             </div>
           ) : null}
 
