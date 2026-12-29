@@ -453,7 +453,7 @@ def _matrix(p: Page, w: float, accent: str) -> str:
 
 def _body(p: Page, accent: str) -> str:
     if p.kind in {"summary", "appendix"}:
-        rows = "".join(f'<div>{f"<div class=fig>{_e(x.figure)}</div>" if x.figure else ""}<div class="txt">{f"<b class=head>{_e(x.head)}</b>" if x.head else ""}{_e(x.text)}</div></div>' for x in p.points)
+        rows = "".join(f'<div>{f"<div class=fig>{_e(x.figure)}</div>" if x.figure else ""}<div class="txt">{f"<b class=head>{_e(x.head)}</b>" if x.head else ""}{_source(x.text)}</div></div>' for x in p.points)
         return (f'<p class="answer">{_e(p.answer)}</p>' if p.answer else "") + f'<div class="rows{" tight" if p.kind == "appendix" else ""}">{rows}</div>'
     if p.kind in {"kpis", "chart"}:
         cells = "".join(

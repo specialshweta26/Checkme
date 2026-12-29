@@ -39,7 +39,7 @@ pages: a list; each has kind, title, and optional section (small label), so_what
 - roadmap: periods [names], tracks [{name, steps: [{name, start, end}]}] with start and end as period numbers from 1
 - decisions: decisions [{decision, owner, by}]
 - appendix: points [{head, text}] (method, scope, limits, assumptions)
-A chart: {type, title (what is measured, unit, period), labels, series: [{name, values}], prefix, suffix, decimals, highlight: [labels or series names that make the point], reference: {label, value}}. Types: column or bar (compare; bar for rankings and long names), line (time), stacked (parts and total), share (mix in %), waterfall (what moved a total: start, steps as signed changes, end, with totals: [start and end labels]), doughnut (one split, up to 6 parts), scatter (x: [numbers], x_title, y_title; relation of two measures), area. Values are plain numbers in one readable unit: 6.5 with suffix "M", not 6500000.
+A chart: {type, title (what is measured, unit, period), labels, series: [{name, values}], prefix, suffix, decimals, highlight: [labels or series names that make the point], reference: {label, value}}. Types: column or bar (compare; bar for rankings and long names), line (time), stacked (parts and total), share (mix in %), waterfall (what moved a total: start, steps as signed changes, end, with totals: [start and end labels]), doughnut (one split, up to 6 parts), scatter (x: [numbers], x_title, y_title; relation of two measures), area. One chart holds one measure: never growth rates beside shares, or amounts beside percentages, even when both are in %; make two charts, or put one of them in the insights. Compare groups over periods with the periods as labels and one series per group. Values are plain numbers in one readable unit: 6.5 with suffix "M", not 6500000.
 
 If it returns fix, correct those points and call again with replace only: {"3": the whole corrected page 3, "5": null to drop page 5, "11": a new page after page 10}. Title, format and the other pages are kept; page numbers are those of the last call. When it works, reply with the main conclusion in two or three sentences and say what is attached; don't repeat the pages."""
 
@@ -50,6 +50,7 @@ serious first, each naming the page number, what is wrong and what to do. Only r
 - a chart of made-up scores, weights or rankings instead of measured data
 - a trend shown only by its first and last period, or a claim about causes, when the deciding data could be looked up and isn't there
 - a title that names a topic instead of the conclusion, or that its own page doesn't support
+- a chart that mixes different measures (growth with share, amounts with percentages, different scopes or years presented as alike)
 - the argument carried by tables of sentences when measured figures over time or across groups could be charted
 - two pages or charts showing the same figures again
 - figures that disagree between pages, or sums that don't add up
@@ -102,11 +103,14 @@ def _merged(ctx: Any, given: dict, replace: dict | None) -> dict:
     last = ctx.routing.get("report_brief") or {}
     raw = {**last, **{k: v for k, v in given.items() if v}} if replace or not given["pages"] else dict(given)
     pages = list(raw.get("pages") or [])
+    named = {str(p.get("title")).strip().lower(): i for i, p in enumerate(pages, 1) if isinstance(p, dict)}
     added = []
     for key, page in sorted((replace or {}).items(), key=lambda kv: int(kv[0]) if str(kv[0]).isdigit() else 10**6):
         n = int(key) if str(key).isdigit() else 0
         if 1 <= n <= len(pages):
             pages[n - 1] = page
+        elif page and (same := named.get(str(page.get("title")).strip().lower())):
+            pages[same - 1] = page  # a miscounted page number: it is that page again, not a second one
         elif page:
             added.append(page)
     raw["pages"] = [p for p in [*pages, *added] if p]
@@ -150,8 +154,8 @@ async def create(ctx: Any, title: str = "", pages: list | None = None, format: s
             f"These figures aren't in the data read this turn: {', '.join(loose[:20])}. Correct them. Keep one only if it comes from a "
             "source or calculation you can name: then name it on that page, or call it an estimate."
         )
-    if purpose != "general" and not ctx.routing.get("report_reviewed"):
-        ctx.routing["report_reviewed"] = True
+    if purpose != "general" and tries < 4 and ctx.routing.get("report_reviews", 0) < 2:  # the draft, and once more after its corrections
+        ctx.routing["report_reviews"] = ctx.routing.get("report_reviews", 0) + 1
         notes = await review(brief)
         fix += [f"Reviewer: {n}" for n in notes]
         if notes:

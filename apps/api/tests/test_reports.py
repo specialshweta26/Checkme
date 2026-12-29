@@ -84,7 +84,7 @@ def test_the_deck_has_native_charts_and_tables_and_nothing_leaves_the_slide():
 def test_text_that_cannot_fit_is_reported_with_its_page():
     page = {"kind": "cards", "title": "Too much", "cards": [{"head": "One", "text": "many words in a card " * 120}, {"head": "Two", "text": "short"}]}
     _, problems = deck.build(briefs.load(with_page(**page)))
-    assert problems and "Page 7" in problems[0] and "Shorten" in problems[0]
+    assert problems and "Page 6" in problems[0] and "Shorten" in problems[0]
 
 
 def test_a_waterfall_adds_up_through_zero():
@@ -159,18 +159,18 @@ async def test_a_wrong_brief_makes_nothing(stored):
     assert not out["ok"] and out["fix"] and not stored
 
 
-async def test_the_draft_is_reviewed_once_before_it_is_attached(stored, monkeypatch):
+async def test_the_draft_is_reviewed_before_it_is_attached(stored, monkeypatch):
     seen = []
 
     async def review(brief):
         seen.append(brief.title)
-        return ["Page 2 charts scores nobody measured. Use the meter readings."]
+        return ["Page 2 charts scores nobody measured. Use the meter readings."] if len(seen) == 1 else []
 
     monkeypatch.setattr(service, "review", review)
     c = ctx()
     first = await make(c, fmt="deck")
     assert not first["ok"] and "nobody measured" in " ".join(first["fix"]) and not c.attachments
-    assert (await make(c, fmt="deck"))["ok"] and len(seen) == 1
+    assert (await make(c, fmt="deck"))["ok"] and len(seen) == 2  # and once more, after the corrections
 
 
 async def test_a_reviewer_that_fails_does_not_stop_the_report(monkeypatch):
@@ -205,3 +205,20 @@ def test_a_source_address_is_shown_as_its_site():
     line = "Grid report: https://www.example.org/a/long/path_2025.pdf ; own meters"
     assert briefs.sites(line) == "Grid report: example.org ; own meters"
     assert document._source(line).count("example.org") == 2 and ">example.org</a> ; own meters" in document._source(line)
+
+
+async def test_a_corrected_page_sent_under_a_wrong_number_is_not_added_twice(stored):
+    c = ctx()
+    broken = copy.deepcopy(BRIEF)
+    source = broken["pages"][1].pop("source")
+    await make(c, broken, "deck")
+    out = await service.create(c, replace={"12": {**broken["pages"][1], "source": source}})
+    assert out["ok"] and out["pages"] == len(BRIEF["pages"]) + 1
+    with pytest.raises(briefs.BriefError) as err:
+        briefs.load({**BRIEF, "pages": [*BRIEF["pages"], BRIEF["pages"][1]]})
+    assert "same title" in " ".join(err.value.issues)
+
+
+def test_rows_are_not_numbered_twice():
+    assert briefs.Action(action="1. Fix the vents").action == "Fix the vents"
+    assert briefs.Risk(risk="2) Power cuts").risk == "Power cuts" and briefs.Action(action="24 vents to fix").action == "24 vents to fix"
