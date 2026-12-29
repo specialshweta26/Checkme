@@ -3,6 +3,7 @@ the in-sandbox caption tracker."""
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -168,3 +169,53 @@ def test_signed_in_bot_skips_the_name_box_only_on_meet(tmp_path):
     assert meetbot.Bot(env).google_state == str(state)
     assert meetbot.Bot({**env, "PLATFORM": "zoom"}).google_state == ""
     assert meetbot.Bot({**env, "GOOGLE_STATE": str(tmp_path / "missing.json")}).google_state == ""
+
+
+def test_the_bot_leaves_a_call_that_is_over():
+    from app.meetings.meetbot import CallOver
+
+    left = CallOver(joined=0)
+    assert not left.why(10, 0, True, False)
+    assert not left.why(20, 0, False, True)
+    assert not left.why(100, 0, False, True)
+    assert "left" in left.why(141, 0, False, True)
+    back = CallOver(joined=0, company=True)
+    back.why(10, 0, False, True)
+    back.why(100, 0, False, False)  # someone came back
+    assert not back.why(150, 0, False, True)
+    first = CallOver(joined=0)  # the bot is early: it waits for people
+    assert not first.why(5, 0, False, True) and not first.why(600, 0, False, True)
+    assert "nobody" in first.why(906, 0, False, True)
+    over = CallOver(joined=0, end_at=1000)
+    assert not over.why(900, 990, True, False)
+    assert not over.why(1000, 1100, False, False)  # past its end, but people just spoke
+    assert "time was over" in over.why(1201, 1300, False, False)
+    silent = CallOver(joined=0)  # captions never came on: silence says nothing
+    assert not silent.why(5000, 0, False, False)
+
+
+def test_a_silent_bot_is_lost_and_its_minutes_are_capped(monkeypatch):
+    now = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
+    ago = lambda **k: (now - timedelta(**k)).isoformat()  # noqa: E731
+    assert not bot.lost({"state": "joining", "started_at": ago(minutes=3)}, now)
+    assert bot.lost({"state": "joining", "started_at": ago(minutes=16)}, now)
+    assert not bot.lost({"state": "in_call", "started_at": ago(minutes=50), "seen_at": ago(minutes=1)}, now)
+    assert bot.lost({"state": "in_call", "started_at": ago(minutes=50), "seen_at": ago(minutes=6)}, now)
+    assert not bot.lost({"state": "ended", "started_at": ago(days=6)}, now)
+    never = bot.closed_out({"state": "joining", "started_at": ago(days=6)})
+    assert never["state"] == "failed" and bot.bot_minutes(never) == 0
+    was = bot.closed_out({"state": "in_call", "in_call_at": ago(minutes=40), "started_at": ago(minutes=42), "seen_at": ago(minutes=10)})
+    assert was["state"] == "ended" and bot.bot_minutes(was) == 32
+    assert bot.bot_minutes({"started_at": ago(days=6), "ended_at": now.isoformat()}) == bot.max_minutes() + 15
+
+
+def test_a_call_in_two_calendars_gets_one_bot():
+    from app.meetings import autojoin
+
+    now = datetime(2026, 12, 23, 9, 55, tzinfo=timezone.utc)
+    e = {"join_url": "https://meet.google.com/abc-defg-hij", "start_iso": "2026-12-23T10:00:00+00:00"}
+    twice = [{**e, "event_id": "a"}, {**e, "event_id": "b", "start_iso": "2026-12-23T15:30:00+05:30"}]
+    got = autojoin.wanted(twice, now, set(), set())
+    assert len(got) == 1
+    taken = autojoin.taken_keys([type("M", (), {"bot": {"join_url": e["join_url"], "at": e["start_iso"]}, "event": {}})()])
+    assert not autojoin.wanted(twice, now, set(), taken)

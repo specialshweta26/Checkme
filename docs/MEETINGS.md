@@ -136,3 +136,11 @@ The user chose a self-hosted bot that runs in E2B, December 2026. Code: `app/mee
 | `MEETING_BOT_MAX_MINUTES` | 120 | Longest a bot stays (5 to 240) |
 | `MEETING_BOT_ADMIT_WAIT_S` | 600 | How long it waits to be let in |
 | `E2B_API_KEY` | | Needed: without it, the bot buttons don't show |
+
+**When a call is over.** The bot leaves by itself when the call closes, when everyone else has left for two minutes (15
+minutes if nobody ever came), when the calendar end has passed and nobody has spoken for five minutes, after 25 silent
+minutes in a call where people did speak, and at its time limit. It sends a sign of life every 30 seconds from the
+moment it starts. The server closes a bot it hasn't heard from for five minutes (15 before its first word), a meeting
+whose bot left during a restart, and a recording whose tab has sent nothing for two hours, and writes their notes
+(`close_finished` in `app/meetings/bot.py`). The same call in two calendars gets one bot.
+

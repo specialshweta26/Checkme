@@ -71,6 +71,7 @@ def _at(value: Any) -> datetime | None:
 def wanted(events: list[dict], now: datetime, skipped: set[str], taken: set[str]) -> list[tuple[dict, datetime, str, str]]:
     """(event, start, join_url, platform) for each meeting that should get a bot now."""
     out = []
+    calls: set[tuple] = set()  # the same call can be in two calendars, or twice in one
     for e in events:
         key = event_key(e)
         if not e.get("join_url") or key in skipped or key in taken:
@@ -87,8 +88,16 @@ def wanted(events: list[dict], now: datetime, skipped: set[str], taken: set[str]
             url, platform = bot.clean_join_url(str(e["join_url"]))
         except bot.BotError:
             continue
+        if call_key(url, start) in taken or call_key(url, start) in calls:
+            continue
+        calls.add(call_key(url, start))
         out.append((e, start, url, platform))
     return out
+
+
+def call_key(url: str, start: datetime) -> str:
+    """One call, whichever calendar it came from: its link and start."""
+    return f"{url}|{start.astimezone(timezone.utc).isoformat(timespec='minutes')}"
 
 
 def taken_keys(meetings: list) -> set[str]:
@@ -102,12 +111,14 @@ def taken_keys(meetings: list) -> set[str]:
             out.add(str(b["event_key"]))
         if (m.event or {}).get("event_id"):
             out.add(event_key(m.event))
+        if b.get("join_url") and _at(b.get("at")):
+            out.add(call_key(str(b["join_url"]), _at(b["at"])))
     return out
 
 
 async def plan_for(db: Any, user: Any, now: datetime | None = None) -> int:
     """Give a scheduled bot to each of this user's meetings that is about to start. Returns how many."""
-    from sqlalchemy import select
+    from sqlalchemy import select, text
 
     from app.agent import meter
     from app.meetings import service
@@ -117,6 +128,8 @@ async def plan_for(db: Any, user: Any, now: datetime | None = None) -> int:
     if not is_on(user) or bot.provider() is None or await meter.over_user_cap(db, user):
         return 0
     events, _, _ = await service.upcoming(db, user, hours=1)
+    # Two servers plan at once during a deploy: one at a time per user, so a meeting gets one bot.
+    await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"meeting-autojoin:{user.id}"})
     recent = (
         await db.execute(select(Meeting).where(Meeting.user_id == user.id, Meeting.created_at >= now - timedelta(days=2)))
     ).scalars().all()
@@ -137,7 +150,7 @@ async def plan_for(db: Any, user: Any, now: datetime | None = None) -> int:
         m.title = (str(e.get("title") or "").strip()[:300]) or f"{bot.PLATFORM_NAMES[platform]} call"
         m.source = "bot"
         m.bot = {"state": "scheduled", "platform": platform, "join_url": url, "at": start.isoformat(), "note": "",
-                 "started_at": None, "auto": True, "event_key": key}  # fmt: skip
+                 "started_at": None, "auto": True, "event_key": key, "end_at": str(e.get("end_iso") or "")}  # fmt: skip
         made += 1
     if made:
         await db.commit()

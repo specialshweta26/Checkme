@@ -46,6 +46,11 @@ export type Bot = {
   auto?: boolean; // sent by auto-join
 };
 export const BOT_LIVE = ["starting", "joining", "waiting_admission", "in_call"];
+/** A word or two for a list row; botLabel says it in full. */
+export function botBadge(b: Bot): string {
+  const words: Record<string, string> = { scheduled: "Bot will join", starting: "Bot starting", joining: "Bot joining", waiting_admission: "Waiting to be let in", in_call: "Bot in call", failed: "Bot couldn't join", needs_signin: "Bot needs sign-in" };
+  return words[b.state] || "";
+}
 export function botLabel(b: Bot | null | undefined): string {
   if (!b) return "";
   const where = b.platform_name || "the call";
@@ -102,7 +107,7 @@ async function call<T>(path: string, method = "GET", body?: unknown, fallback = 
 }
 
 export const meetingsStatus = () => call<{ enabled: boolean; bot?: boolean }>("/status").catch(() => ({ enabled: false, bot: false }));
-export const sendBot = (body: { join_url: string; consent: boolean; title?: string; meeting_id?: string; at?: string; event_key?: string }) =>
+export const sendBot = (body: { join_url: string; consent: boolean; title?: string; meeting_id?: string; at?: string; end_at?: string; event_key?: string }) =>
   call<Meeting>("/bot", "POST", body, "Couldn't send the bot");
 export const stopBot = (id: string) => call<Meeting>(`/${encodeURIComponent(id)}/bot/stop`, "POST", undefined, "Couldn't stop the bot");
 export const listMeetings = () => call<{ meetings: MeetingRow[] }>("");
