@@ -224,9 +224,8 @@ async def _outside_copies(db: AsyncSession, user: User) -> dict:
     """Best effort, before the rows go: cloud computers, stored files, the memory service's copies."""
     from app import storage
     from app.connectors import e2b_box
-    from app.models import WorkspaceAgent
 
-    done = {"computers": 0, "files": 0, "memory_agents": 0}
+    done = {"computers": 0, "files": 0}
     try:
         from app.cache import get_redis
 
@@ -249,14 +248,6 @@ async def _outside_copies(db: AsyncSession, user: User) -> dict:
         done["files"] = len(keys)
     except Exception:  # noqa: BLE001
         log.warning("delete account: files", exc_info=True)
-    try:
-        from app.agent.memory import forget_letta_agent
-
-        for agent in (await db.execute(select(WorkspaceAgent).where(WorkspaceAgent.user_id == user.id))).scalars():
-            await forget_letta_agent(agent, user)
-            done["memory_agents"] += 1
-    except Exception:  # noqa: BLE001
-        log.warning("delete account: memory service", exc_info=True)
     return done
 
 

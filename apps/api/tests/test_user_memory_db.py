@@ -48,7 +48,6 @@ async def factory(monkeypatch):
     monkeypatch.setattr(memory, "embed_one", embed)
     monkeypatch.setattr("app.llm.embed_one", embed)
     monkeypatch.setattr(semantic, "_embed", embed)
-    monkeypatch.setattr(memory, "_letta_down", lambda: True)
     engine = create_async_engine(URL)
     async with engine.begin() as conn:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))

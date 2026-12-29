@@ -96,7 +96,7 @@ async def test_a_chat_turn_returns_and_stores_its_usage(monkeypatch):
     monkeypatch.setattr(chat_routes, "run_deep_agent", fake_agent)
     monkeypatch.setattr(get_settings(), "model_prices", '{"gpt-6-luna": [2.0, 8.0]}')
     db = FakeDB()
-    user = SimpleNamespace(id="u1", letta_agent_id="x", timezone="Asia/Kolkata")
+    user = SimpleNamespace(id="u1", timezone="Asia/Kolkata")
     body = chat_routes.ChatIn(message="What is on my calendar tomorrow?")
     out = await chat_routes.chat(body, SimpleNamespace(add_task=lambda *a, **k: None), SimpleNamespace(headers={}), user, db)
     assert out["usage"]["input"] == 1200 and out["usage"]["output"] == 80

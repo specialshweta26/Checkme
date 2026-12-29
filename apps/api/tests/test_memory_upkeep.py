@@ -18,7 +18,7 @@ def _user():
 
 
 def _agent(user):
-    return SimpleNamespace(id=uuid.uuid4(), user_id=user.id, name="Home", kind="custom", letta_agent_id=None)
+    return SimpleNamespace(id=uuid.uuid4(), user_id=user.id, name="Home", kind="custom")
 
 
 def _fact(fid, user, agent, text, *, scope=SCOPE_AGENT, status=STATUS_ACTIVE, days_old=1):
@@ -117,24 +117,15 @@ class _RememberDB:
         return None
 
 
-def _quiet_remember(monkeypatch, owner, forgotten):
+def _quiet_remember(monkeypatch, owner):
     async def owner_for(*_a, **_k):
         return owner
-
-    async def nothing(*_a, **_k):
-        return None
 
     async def vec(_text):
         return [0.0]
 
-    async def forget(agent, snippet):
-        forgotten.append(snippet)
-
     monkeypatch.setattr(memory, "_memory_agent", owner_for)
     monkeypatch.setattr("app.agents.service.ensure_default_agent", owner_for)
-    monkeypatch.setattr(memory, "_ensure_saved_letta", nothing)
-    monkeypatch.setattr(memory, "_write_letta_passage", nothing)
-    monkeypatch.setattr(memory, "_forget_letta_text", forget)
     monkeypatch.setattr(memory, "embed_one", vec)
 
 
@@ -144,8 +135,7 @@ async def test_remember_retires_the_replaced_fact_and_writes_no_second_copy(monk
     agent = _agent(user)
     old = _fact(12, user, agent, "Lives in Bangalore")
     old.scope = memory.SCOPE_USER
-    forgotten = []
-    _quiet_remember(monkeypatch, agent, forgotten)
+    _quiet_remember(monkeypatch, agent)
 
     async def must_not_copy(*_a, **_k):
         raise AssertionError("facts are stored once, in memory_passages")
@@ -155,7 +145,6 @@ async def test_remember_retires_the_replaced_fact_and_writes_no_second_copy(monk
     row = await memory.remember(db, user.id, "archival", "Lives in Pune", agent.id, supersedes_id=12)
     assert old.status == STATUS_SUPERSEDED
     assert row.supersedes_id == 12
-    assert forgotten == ["Lives in Bangalore"]
     # One fact row; the rest is the change log (memory_changes), not another copy of the fact.
     assert [type(o) for o in db.added if type(o).__name__ != "MemoryChange"] == [MemoryPassage]
 
@@ -165,13 +154,11 @@ async def test_remember_will_not_retire_another_agents_fact(monkeypatch):
     user = _user()
     mine, theirs = _agent(user), _agent(user)
     other = _fact(12, user, theirs, "Lives in Bangalore")
-    forgotten = []
-    _quiet_remember(monkeypatch, mine, forgotten)
+    _quiet_remember(monkeypatch, mine)
     db = _RememberDB(user, [other])
     row = await memory.remember(db, user.id, "archival", "Lives in Pune", mine.id, supersedes_id=12)
     assert other.status == STATUS_ACTIVE
     assert row.supersedes_id is None
-    assert forgotten == []
 
 
 # --- core blocks (M3) -------------------------------------------------------------------------------------------
@@ -448,11 +435,10 @@ async def test_retire_fact_only_touches_facts_this_agent_can_see(monkeypatch):
     mine, theirs = _agent(user), _agent(user)
     own = _fact(4, user, mine, "Lives in Bangalore")
     other = _fact(5, user, theirs, "Private to sales")
-    forgotten = []
-    _quiet_remember(monkeypatch, mine, forgotten)
+    _quiet_remember(monkeypatch, mine)
     db = _RememberDB(user, [own, other])
     assert await memory.retire_fact(db, user, mine, 4) is True
-    assert own.status == STATUS_SUPERSEDED and forgotten == ["Lives in Bangalore"]
+    assert own.status == STATUS_SUPERSEDED
     assert await memory.retire_fact(db, user, mine, 5) is False
     assert other.status == STATUS_ACTIVE
 

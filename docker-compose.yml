@@ -37,14 +37,6 @@ services:
     volumes:
       - minio:/data
 
-  letta:
-    image: letta/letta:latest
-    ports:
-      - "8283:8283"
-    environment:
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-    profiles: ["letta"]
-
   api:
     build:
       context: .

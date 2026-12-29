@@ -41,7 +41,11 @@ PART_CHARS = 950  # Memoryx cuts a memory at 1,000 characters
 ERASE_DELAY_S = 60  # lets a save that is already on its way land before the erase
 ERASE_KEEP_DAYS = 30
 FACT, EPISODE, CHAT = "fact", "episode", "chat"
+SEARCH_ITEMS, SEARCH_CHARS = 8, 600  # of each kind, for the recall_memory tool
 MESSAGE_CHARS = 4000  # what Memoryx keeps of one message
+FOUND = ["memories", "messages"]  # what matches the question
+BACKGROUND = ["blocks", "profile", "facts"]
+BACKGROUND_TOKENS = 400
 SETTLE_S = 120  # Memoryx reads a chat in the background; removing it sooner could miss what it is still drawing from it
 SAVE, DELETE = "save", "delete"
 PENDING, DONE, SKIPPED = "pending", "done", "skipped"
@@ -657,6 +661,66 @@ def _plain(text: str) -> str:
     return " ".join(re.findall(r"\w+", (text or "").lower()))
 
 
+async def _ask(db, user, kb, agent_id, q: str, *, background: bool = False, transport=None) -> tuple[list[dict], bool]:
+    """What Memoryx finds for the question at the user's level and, when it holds some, in this agent's own notes; with
+    ``background`` also the user's profile and graph facts. Each gets at most RECALL_TIMEOUT_S; one that is slow or down
+    is left out. The second value says whether that happened.
+
+    The background is asked for on its own: Memoryx fills one answer with graph facts first and memories last, so
+    together a few long facts leave no room for the memory that answers the question."""
+    has_own = await db.scalar(select(exists().where(
+        MemorySync.user_id == user.id, MemorySync.knowledge_base_id == kb.id, MemorySync.agent_id == agent_id,
+        MemorySync.remote_id.is_not(None)))) if agent_id is not None else False  # fmt: skip
+    label = _label(await _agent_name(db, agent_id))
+
+    async def ask(level, include, tokens) -> dict | None:
+        async def run():
+            who = await identity(kb, user, level, transport=transport)
+            if who is None:
+                return None
+            body = {**who, "query": q, "maxTokens": tokens, "include": include, "metadata": label}
+            return await service.call(kb, "POST", f"/projects/{kb.project_id}/context", body, transport=transport)
+
+        try:
+            data = await asyncio.wait_for(run(), agent_memory.RECALL_TIMEOUT_S)
+        except Exception as exc:  # noqa: BLE001 - answer with Lumio's memory alone
+            log.info("memoryx recall skipped: %s", type(exc).__name__)
+            return None
+        if data is None:
+            return None
+        return data.get("result") if isinstance(data.get("result"), dict) else {}
+
+    asks = [ask(None, FOUND, agent_memory.RECALL_TOKENS)]
+    if has_own:
+        asks.append(ask(agent_id, ["memories"], 300))
+    if background:
+        asks.append(ask(None, BACKGROUND, BACKGROUND_TOKENS))
+    answers = await asyncio.gather(*asks)
+    return [a for a in answers if a is not None], any(a is None for a in answers)
+
+
+def _content(item) -> str:
+    return str(item.get("content") or item.get("memory") or "") if isinstance(item, dict) else ""
+
+
+async def _hidden(db, user, kb, results: list[dict], local: str) -> set[str]:
+    """What must not be shown from these results, as plain text: what ``local`` already says, and what was forgotten or
+    replaced in Lumio but is still in Memoryx."""
+    found = {}
+    for result in results:
+        for m in result.get("memories") or []:
+            if isinstance(m, dict) and str(m.get("id") or "").isdigit():
+                found[int(m["id"])] = _plain(_content(m))
+    said = _plain(local)
+    drop = {body for body in found.values() if body and body in said}
+    drop |= {found[i] for i in await _gone(db, user, kb, list(found)) if found[i]}
+    if any(result.get("messages") for result in results):
+        for text in await _dropped_messages(db, user, kb):
+            drop.add(_plain(text)[:300])
+        drop.discard("")
+    return drop
+
+
 async def recall(db, user, agent_id, query: str, local: str = "", *, transport=None) -> str:
     """``local`` (Lumio's memory) followed by what Memoryx adds for this user and this agent's own notes. Memoryx gets at
     most RECALL_TIMEOUT_S; whichever level is slow or down is left out. What was forgotten or replaced in Lumio, and what
@@ -665,41 +729,8 @@ async def recall(db, user, agent_id, query: str, local: str = "", *, transport=N
     q = " ".join(str(query or "").split())[:1000]
     if kb is None or not q:
         return local
-    has_own = await db.scalar(select(exists().where(
-        MemorySync.user_id == user.id, MemorySync.knowledge_base_id == kb.id, MemorySync.agent_id == agent_id,
-        MemorySync.remote_id.is_not(None)))) if agent_id is not None else False  # fmt: skip
-    label = _label(await _agent_name(db, agent_id))
-
-    async def ask(level) -> dict:
-        async def run():
-            who = await identity(kb, user, level, transport=transport)
-            if who is None:
-                return {}
-            body = {**who, "query": q, "maxTokens": agent_memory.RECALL_TOKENS if level is None else 300, "metadata": label}
-            if level is not None:
-                body["include"] = ["memories"]
-            return await service.call(kb, "POST", f"/projects/{kb.project_id}/context", body, transport=transport)
-
-        try:
-            data = await asyncio.wait_for(run(), agent_memory.RECALL_TIMEOUT_S)
-        except Exception as exc:  # noqa: BLE001 - answer with Lumio's memory alone
-            log.info("memoryx recall skipped: %s", type(exc).__name__)
-            return {}
-        return data.get("result") if isinstance(data.get("result"), dict) else {}
-
-    results = await asyncio.gather(*(ask(level) for level in ([None, agent_id] if has_own else [None])))
-    found = {}
-    for result in results:
-        for m in result.get("memories") or []:
-            if isinstance(m, dict) and str(m.get("id") or "").isdigit():
-                found[int(m["id"])] = _plain(str(m.get("content") or m.get("memory") or ""))
-    said = _plain(local)
-    drop = {body for body in found.values() if body and body in said}
-    drop |= {found[i] for i in await _gone(db, user, kb, list(found)) if found[i]}
-    if any(result.get("messages") for result in results):
-        for text in await _dropped_messages(db, user, kb):
-            drop.add(_plain(text)[:300])
-        drop.discard("")
+    results, _ = await _ask(db, user, kb, agent_id, q, background=True, transport=transport)
+    drop = await _hidden(db, user, kb, results, local)
     lines = []
     for result in results:
         for line in str(result.get("context") or "").strip()[:6000].splitlines():
@@ -707,6 +738,36 @@ async def recall(db, user, agent_id, query: str, local: str = "", *, transport=N
             if line.strip() and line not in lines and not any(body in plain for body in drop):
                 lines.append(line)
     return agent_memory.merge(local, "\n".join(lines), kb.name)
+
+
+async def search(db, user, agent_id, query: str, local: str = "", *, transport=None) -> dict | None:
+    """One look-up while the agent works (the recall_memory tool): the memories and earlier messages Memoryx finds, with
+    the same limits as ``recall``. None when this agent's memory stays in Lumio. ``missed`` means Memoryx, or one level
+    of it, didn't answer, so finding nothing proves nothing."""
+    kb = await agent_memory.provider_for(db, user, agent_id)
+    q = " ".join(str(query or "").split())[:1000]
+    if kb is None or not q:
+        return None
+    results, missed = await _ask(db, user, kb, agent_id, q, transport=transport)
+    drop = await _hidden(db, user, kb, results, local)
+    out: dict = {"source": f"{kb.name} (Memoryx)", "memories": [], "messages": [], "missed": missed}
+    seen: set[str] = set()
+    for result in results:
+        for kind in ("memories", "messages"):
+            for item in result.get(kind) or []:
+                text = " ".join(_content(item).split())
+                plain = _plain(text)
+                if not plain or plain in seen or any(body in plain for body in drop):
+                    continue
+                seen.add(plain)
+                when = item.get("validFrom") or item.get("observedAt")
+                row = {"text": text[:SEARCH_CHARS], **({"date": str(when)[:10]} if when else {})}
+                if kind == "messages" and item.get("speaker"):
+                    row["speaker"] = str(item["speaker"])[:60]
+                out[kind].append(row)
+    for kind in ("memories", "messages"):
+        out[kind] = out[kind][:SEARCH_ITEMS]
+    return out
 
 
 async def _dropped_messages(db, user, kb) -> list[str]:

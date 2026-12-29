@@ -37,20 +37,8 @@ AND (
   OR EXISTS (SELECT 1 FROM memory_passages mp WHERE mp.user_id = u.id AND mp.agent_id IS NULL)
   OR EXISTS (SELECT 1 FROM scheduled_tasks st WHERE st.user_id = u.id AND st.agent_id IS NULL)
   OR EXISTS (SELECT 1 FROM automations au WHERE au.user_id = u.id AND au.agent_id IS NULL)
-  OR (u.letta_agent_id IS NOT NULL AND btrim(u.letta_agent_id) <> '')
 )
 ON CONFLICT (user_id, name) DO NOTHING
-"""
-
-COPY_CHIEF_LETTA_SQL = """
-UPDATE workspace_agents wa
-SET letta_agent_id = u.letta_agent_id
-FROM users u
-WHERE wa.user_id = u.id
-  AND wa.kind = 'default'
-  AND (wa.letta_agent_id IS NULL OR btrim(wa.letta_agent_id) = '')
-  AND u.letta_agent_id IS NOT NULL
-  AND btrim(u.letta_agent_id) <> ''
 """
 
 
