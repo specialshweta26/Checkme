@@ -132,7 +132,7 @@ class Deck:
         if not ok:
             need = height(plain, used, w, heavy, serif)
             keep = max(10, int(len(plain) * h / need * 0.95))
-            self.problems.append(f"Page {self.number}: {what or 'text'} is too long for its space. Shorten \"{plain[:50]}…\" to about {keep} characters.")
+            self.problems.append(f"Page {self.number - 1}: {what or 'text'} is too long for its space. Shorten \"{plain[:50]}…\" to about {keep} characters.")
         box = self.slide.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h))
         self._fill(box.text_frame, runs, used, color, align, anchor, theme.HEAD if serif else theme.BODY)
         return used
@@ -146,7 +146,7 @@ class Deck:
             self.text(page.section.upper(), LEFT, 0.34, WIDE, 0.22, 10, bold=True, color=self.accent, what="section")
         size, ok = fit(page.title, WIDE, 0.86, 24, 20, True, True)
         if not ok:
-            self.problems.append(f"Page {self.number}: the title needs more than two lines. Shorten it to about 130 characters: \"{page.title[:60]}…\"")
+            self.problems.append(f"Page {self.number - 1}: the title needs more than two lines. Shorten it to about 130 characters: \"{page.title[:60]}…\"")
         self._fill(self.slide.shapes.title.text_frame, [(page.title, True, "")], size, theme.INK, "left", "top", theme.HEAD)
         if page.notes:
             self.slide.notes_slide.notes_text_frame.text = page.notes
@@ -275,7 +275,7 @@ class Deck:
         heights = [tall(r, size) for r in rows]
         spare = (room - sum(heights)) / len(rows)
         if spare < 0.1:
-            self.problems.append(f"Page {self.number}: the rows hold too much text for one slide. Shorten each cell or split the page.")
+            self.problems.append(f"Page {self.number - 1}: the rows hold too much text for one slide. Shorten each cell or split the page.")
         pad = max(0.1, min(0.7, spare))
         for n, (row, t) in enumerate(zip(rows, heights, strict=True), 1):
             top = y + pad / 2
@@ -317,7 +317,7 @@ class Deck:
         heights = [tall_of(x, size) for x in p.points]
         pad = min(0.5, (end - y - sum(heights)) / len(p.points))
         if pad < 0.12:
-            self.problems.append(f"Page {self.number}: the summary holds too much text. Keep each point to two lines, or use fewer points.")
+            self.problems.append(f"Page {self.number - 1}: the summary holds too much text. Keep each point to two lines, or use fewer points.")
         for n, (x, t) in enumerate(zip(p.points, heights, strict=True), 1):
             if n > 1:
                 self.rule(LEFT, y, RIGHT, y, theme.RULE, 0.5)
@@ -747,7 +747,7 @@ class Deck:
                 break
             size -= 0.5
         if pad < 0.06:
-            self.problems.append(f"Page {self.number}: the table is too tall. Keep about {max(3, int(len(t.rows) * h / (sum(tall) + 0.1 * len(tall))))} rows and add the rest up, or shorten the cells.")
+            self.problems.append(f"Page {self.number - 1}: the table is too tall. Keep about {max(3, int(len(t.rows) * h / (sum(tall) + 0.1 * len(tall))))} rows and add the rest up, or shorten the cells.")
         pad = max(0.06, min(0.34, pad))
         frame = self.slide.shapes.add_table(len(t.rows) + 1, n, Inches(x), Inches(y), Inches(w), Inches(sum(tall) + pad * len(tall)))
         grid = frame.table
@@ -808,7 +808,7 @@ class Deck:
         while size > 10 and sum(height(i, size, inner) + 0.05 for i in items) > h:
             size -= 0.5
         if sum(height(i, size, inner) for i in items) > h + 0.03:
-            self.problems.append(f"Page {self.number}: too much text in the list starting \"{items[0][:40]}…\". Use fewer or shorter items.")
+            self.problems.append(f"Page {self.number - 1}: too much text in the list starting \"{items[0][:40]}…\". Use fewer or shorter items.")
         box = self.slide.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h))
         frame = box.text_frame
         self._fill(frame, [(items[0], False, "")], size, theme.TEXT, "left", anchor, theme.BODY)
@@ -956,14 +956,15 @@ class Deck:
 
     def appendix(self, p: Page) -> None:
         end = self.so_what(p)
+        points = [x.model_copy(update={"text": sites(x.text)}) for x in p.points]
         half = (len(p.points) + 1) // 2 if len(p.points) > 3 else len(p.points)
         wide = (WIDE - 0.5) / 2 if half < len(p.points) else WIDE
-        for i, group in enumerate([p.points[:half], p.points[half:]]):
+        for i, group in enumerate([points[:half], points[half:]]):
             y = TOP
             for x in group:
                 t = self._point_height(x, wide, 13) + 0.04
                 if y + t > end:
-                    self.problems.append(f"Page {self.number}: the appendix holds too much text.")
+                    self.problems.append(f"Page {self.number - 1}: the appendix holds too much text.")
                     break
                 self._point(x, LEFT + i * (wide + 0.5), y, wide, t, 13)
                 y += t + 0.25

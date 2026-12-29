@@ -127,12 +127,18 @@ class Spot(Part):
     highlight: bool = False
 
 
+def _unnumbered(text: str) -> str:
+    return re.sub(r"^\s*\d{1,2}[.)]\s+", "", text)  # the page numbers its rows itself
+
+
 class Action(Part):
     action: str
     why: str = ""
     impact: str = ""
     owner: str = ""
     timing: str = ""
+
+    _plain = field_validator("action")(_unnumbered)
 
 
 class Risk(Part):
@@ -141,6 +147,8 @@ class Risk(Part):
     impact: Level = "medium"
     mitigation: str = ""
     owner: str = ""
+
+    _plain = field_validator("risk")(_unnumbered)
 
 
 class Step(Part):
@@ -280,6 +288,10 @@ def issues(brief: Brief) -> list[str]:
             out.append(f"{at} needs a source line: where the data is from and its period.")
         if p.kind in EVIDENCE and brief.purpose == "decision" and not (p.insights or p.so_what):
             out.append(f"{at} shows data without saying what it means: add insights or so_what.")
+    titles = [p.title.strip().lower() for p in brief.pages]
+    for n, t in enumerate(titles, 1):
+        if t in titles[: n - 1]:
+            out.append(f"Pages {titles.index(t) + 1} and {n} have the same title. Drop or merge one.")
     if brief.purpose == "decision":
         kinds = [p.kind for p in brief.pages]
         if "summary" not in kinds[:2]:
