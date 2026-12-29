@@ -907,6 +907,9 @@ def _mail_threads(ctx: RunContext, answer: str = "") -> list[dict]:
     out: list[dict] = []
     seen: set[tuple[str, str]] = set()
     since = _mail_since(str(getattr(ctx, "query", "") or ""), datetime.now())
+    # A mailbox is often read in several pages: a sender whose email is listed from one page is not "only named" on the next.
+    pages = [row["data"].get("messages") for row in ctx.results if isinstance(row.get("data"), dict)]
+    listed = [m for page in pages if isinstance(page, list) for m in page if isinstance(m, dict)]
     for row in ctx.results:
         tool = str(row.get("source_tool") or "")
         args = row.get("args") if isinstance(row.get("args"), dict) else {}
@@ -930,7 +933,7 @@ def _mail_threads(ctx: RunContext, answer: str = "") -> list[dict]:
         msgs = [m for m in (hit.get("messages") if isinstance(hit.get("messages"), list) else []) if isinstance(m, dict)]
         found = [m for m in msgs if m.get("thread_id")]
         if not tid and found:
-            rows = _mentioned_mail([m for m in found if not since or (_mail_date(m.get("date")) or since) >= since], answer)
+            rows = _mentioned_mail([m for m in found if not since or (_mail_date(m.get("date")) or since) >= since], answer, listed)
         else:
             if not mid and msgs:
                 mid = str(msgs[-1].get("message_id") or "").strip()
@@ -978,8 +981,8 @@ def _conversation_messages(ctx: RunContext) -> dict[tuple[str, str], list[str]]:
     return found
 
 
-def _mentioned_mail(messages: list[dict], answer: str) -> list[dict]:
-    """The emails of a list that the answer names, by subject or by sender."""
+def _mentioned_mail(messages: list[dict], answer: str, listed: list[dict] | None = None) -> list[dict]:
+    """The emails of a list that the answer names, by subject or by sender. `listed` is every email read this turn."""
     text = " ".join((answer or "").casefold().split())
 
     def subject_of(m: dict) -> str:
@@ -988,7 +991,7 @@ def _mentioned_mail(messages: list[dict], answer: str) -> list[dict]:
     def by_subject(m: dict) -> bool:
         return len(subject_of(m)) > 3 and subject_of(m) in text
 
-    titled = [m for m in messages if by_subject(m)]
+    titled = [m for m in (listed or messages) if by_subject(m)]
     # An address inside a subject ("Quarantined for me@x.com") names no sender.
     around = text
     for subject in sorted({subject_of(m) for m in titled}, key=len, reverse=True):
@@ -1009,7 +1012,7 @@ def _mentioned_mail(messages: list[dict], answer: str) -> list[dict]:
         elif who and who not in known and count.get(who, 0) < 3:
             count[who] = count.get(who, 0) + 1
             hits.append(m)
-    return hits or (messages if len(messages) <= 3 else [])
+    return hits or (messages if len(messages) <= 3 and not titled else [])
 
 
 def _browser_views(ctx: RunContext) -> list[dict]:

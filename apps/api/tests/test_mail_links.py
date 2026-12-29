@@ -78,3 +78,10 @@ def test_an_email_knows_the_others_of_its_conversation_so_their_files_are_shown_
             {"message_id": "z", "thread_id": "z", "subject": "Studio invoice", "from": "Banyan <b@x.co>"}]  # fmt: skip
     refs = _mail_threads(_ctx({"messages": rows}), "**Re: Proposal** and **Studio invoice**")
     assert [(r["message_id"], r.get("thread_messages")) for r in refs] == [("new", ["old"]), ("z", None)]
+
+
+def test_a_sender_listed_from_one_page_gets_no_extra_emails_from_the_next():
+    first = {"messages": [{"message_id": f"a{i}", "thread_id": f"a{i}", "subject": f"Upload update {i}x", "from": "Adi Kumar <a@x.co>"} for i in range(3)]}
+    second = {"messages": [{"message_id": f"b{i}", "thread_id": f"b{i}", "subject": f"Older upload {i}x", "from": "Adi Kumar <a@x.co>"} for i in range(2)]}
+    refs = _mail_threads(_ctx(first, second), "1. **Upload update 0x** from Adi Kumar\n2. **Upload update 1x** from Adi Kumar")
+    assert [r["message_id"] for r in refs] == ["a0", "a1"]

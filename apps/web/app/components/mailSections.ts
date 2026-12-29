@@ -79,11 +79,13 @@ export function mailSections(text: string, refs: MailThreadRef[]): { sections: M
 
   // Neither its subject nor its sender in full ("Aditya's sales dashboard"): the part that shares the most words with it.
   const starts = levels.map((l, i) => (l > 1 && !(l === 4 && parentOf(i) >= 0) ? i : -1)).filter((i) => i >= 0);
-  const parts = starts.map((i) => new Set(words(lines.slice(i, endOf(i)).join(" "))));
+  // A part that already has its own email is about that one, not about a similar one.
+  const own = new Set(cuts.keys());
+  const parts = starts.map((i) => new Set(own.has(endOf(i)) ? [] : words(lines.slice(i, endOf(i)).join(" "))));
   for (const r of unnamed) {
-    const own = [...new Set(words(`${r.subject || ""} ${senderOf(r)}`))];
+    const said = [...new Set(words(`${r.subject || ""} ${senderOf(r)}`))];
     // A word that only one part has says more than one they share.
-    const scores = parts.map((p) => own.reduce((n, w) => n + (p.has(w) ? (parts.filter((x) => x.has(w)).length === 1 ? 2 : 1) : 0), 0));
+    const scores = parts.map((p) => said.reduce((n, w) => n + (p.has(w) ? (parts.filter((x) => x.has(w)).length === 1 ? 2 : 1) : 0), 0));
     const best = Math.max(0, ...scores);
     if (best < 3 || scores.filter((n) => n === best).length > 1) {
       rest.push(r);
