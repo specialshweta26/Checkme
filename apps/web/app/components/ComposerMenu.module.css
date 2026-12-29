@@ -1,7 +1,7 @@
 /* The + menu of the message box (docs/COMPOSER.md): a popover above it, a sheet on phones. */
 .plus[aria-expanded="true"] svg { transform: rotate(45deg); }
 .plus svg { transition: transform var(--motion-fast) var(--ease-standard); }
-.panel { position: fixed; z-index: 200; width: min(400px, calc(100vw - 16px)); padding: 6px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--line-strong); border-radius: calc(18px * var(--radius-k, 1)); background: var(--surface); color: var(--text); box-shadow: var(--elev-2); }
+.panel { position: fixed; z-index: 500; /* over .select-scrim (499), which dims the page behind the sheet */ width: min(400px, calc(100vw - 16px)); padding: 6px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--line-strong); border-radius: calc(18px * var(--radius-k, 1)); background: var(--surface); color: var(--text); box-shadow: var(--elev-2); }
 .sheet { right: 0; bottom: 0; left: 0; width: auto; max-height: min(82dvh, 640px); padding: 14px 10px calc(14px + env(safe-area-inset-bottom)); border-width: 1px 0 0; border-radius: calc(22px * var(--radius-k, 1)) calc(22px * var(--radius-k, 1)) 0 0; }
 .panel hr { height: 1px; margin: 6px 12px; border: 0; background: var(--line); }
 .row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 7px 12px; border: 0; border-radius: calc(12px * var(--radius-k, 1)); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
