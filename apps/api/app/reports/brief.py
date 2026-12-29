@@ -251,6 +251,8 @@ def _chart_issues(c: Chart) -> list[str]:
         out.append("has more than 5 series; keep the ones that make the point")
     if c.type in {"waterfall", "doughnut"} and len(c.series) != 1:
         out.append(f"a {c.type} chart takes one series")
+    if c.type in {"stacked", "share"} and len(c.series) < 2:
+        out.append(f"a {c.type} chart splits each bar into parts, so it needs one series per part (labels are the bars, such as years); for one figure per label use column or bar")
     if c.type in {"doughnut", "share", "stacked"} and any((v or 0) < 0 for s in c.series for v in s.values):
         out.append(f"a {c.type} chart can't show negative values")
     for name in (*c.highlight, *c.totals):

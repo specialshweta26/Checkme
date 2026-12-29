@@ -51,6 +51,7 @@ def test_a_decision_report_needs_evidence_actions_and_risks():
         ({"type": "doughnut", "labels": ["A", "B"], "series": [{"values": [4, -1]}]}, "negative"),
         ({"type": "bar", "labels": [f"R{i}" for i in range(30)], "series": [{"values": list(range(30))}]}, "Others"),
         ({"type": "column", "labels": ["A", "B"], "series": [{"values": [1, 2]}], "highlight": ["C"]}, "'C'"),
+        ({"type": "share", "labels": ["2024 metro", "2024 other"], "series": [{"values": [69, 31]}]}, "one series per part"),
     ],
 )
 def test_a_wrong_chart_is_sent_back_with_the_reason(chart, words):
