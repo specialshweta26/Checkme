@@ -221,6 +221,14 @@ async def sync_status(user: User = Depends(current_user), db: AsyncSession = Dep
     return await memoryx.status(db, user)
 
 
+@router.get("/drawn")
+async def drawn(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """What Memoryx worked out from the user's chats by itself, apart from the copies Lumio sent."""
+    from app.memory_engine import memoryx
+
+    return await memoryx.drawn(db, user)
+
+
 @router.get("/facts")
 async def facts(q: str = "", user: User = Depends(current_user), db: AsyncSession = Depends(get_db),
                 section: Literal["", "about", "meetings", "agent"] = ""):  # fmt: skip

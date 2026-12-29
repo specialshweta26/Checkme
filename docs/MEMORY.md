@@ -117,6 +117,8 @@ date" or how many are waiting.
 - **How I like answers** edits the `prefs` and `voice` notes. They stay in Postgres. The two mail styles are learned again
   from sent mail about once a week, which can replace an edit.
 - The agent page keeps a short "Only for this agent" list and links to What I know.
+- **Found by Memoryx** lists what Memoryx worked out from chats by itself, without the copies Lumio sent, asked for when
+  the tab is opened. It can be removed there, and Memoryx deletes it.
 - **Forget** removes the Postgres copy at once and queues the MemoryX one.
 - **Deleting an agent** removes its agent-only memory in both places. User memory stays.
 - **Deleting the account** erases every MemoryX identity the user ever had, retried until MemoryX confirms.
