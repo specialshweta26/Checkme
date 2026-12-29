@@ -1,3 +1,5 @@
+# Only the worker (checkme-worker-kw68) runs an image built here; it is the API image with PROCESS_ROLE=worker. Render
+# builds checkme-api and checkme-web from this repository itself and refuses an image for them (error 400).
 name: Render images
 on:
   workflow_dispatch:
@@ -6,7 +8,6 @@ on:
     paths:
       - apps/api/**
       - "!apps/api/tests/**"
-      - apps/web/**
       - packages/**
       - .dockerignore
       - .github/workflows/render-images.yml
@@ -39,28 +40,17 @@ jobs:
         run: |
           set -euo pipefail
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          for part in api web; do
-            image="ghcr.io/${GITHUB_REPOSITORY,,}-$part:$GITHUB_SHA"
-            docker build --platform linux/amd64 --build-arg "GIT_COMMIT=$GITHUB_SHA" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$GITHUB_SHA" -f "apps/$part/Dockerfile" -t "$image" .
-            docker push "$image"
-          done
-      - name: Deploy only after both images are published
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-api:$GITHUB_SHA"
+          docker build --platform linux/amd64 --build-arg "GIT_COMMIT=$GITHUB_SHA" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$GITHUB_SHA" -f apps/api/Dockerfile -t "$image" .
+          docker push "$image"
+      - name: Deploy the worker once its image is published
         env:
           WORKER: ${{ secrets.RENDER_WORKER_HOOK }}
-          API: ${{ secrets.RENDER_API_HOOK }}
-          WEB: ${{ secrets.RENDER_WEB_HOOK }}
         run: |
           set -euo pipefail
-          if [[ -z "$WORKER" && -z "$API" && -z "$WEB" ]]; then
-            echo "::warning::Bootstrap only. Configure all three Render image hooks after switching services."
-            exit 0
+          if [[ -z "$WORKER" ]]; then
+            echo "::error::RENDER_WORKER_HOOK is not set, so the worker was not deployed."
+            exit 1
           fi
-          for hook in "${WORKER:?}" "${API:?}" "${WEB:?}"; do
-            [[ "$hook" == https://api.render.com/deploy/* ]] || exit 1
-          done
-          deploy() {
-            curl --fail --silent --show-error --max-time 45 --get --data-urlencode "imgURL=ghcr.io/${GITHUB_REPOSITORY,,}-$2:$GITHUB_SHA" "$1" >/dev/null
-          }
-          deploy "$WORKER" api
-          deploy "$API" api
-          deploy "$WEB" web
+          [[ "$WORKER" == https://api.render.com/deploy/* ]] || { echo "::error::RENDER_WORKER_HOOK is not a Render deploy hook."; exit 1; }
+          curl --fail --silent --show-error --max-time 45 --get --data-urlencode "imgURL=ghcr.io/${GITHUB_REPOSITORY,,}-api:$GITHUB_SHA" "$WORKER" >/dev/null
