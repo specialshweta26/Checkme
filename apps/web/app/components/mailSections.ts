@@ -74,7 +74,7 @@ export function mailSections(text: string, refs: MailThreadRef[]): { sections: M
     cuts.set(end, [...(cuts.get(end) || []), ref]);
     return true;
   };
-  const left = refs.filter((r) => !place(r, subjectOf(r)));
+  const left = refs.filter((r) => !(r.group && place(r, squash(r.group))) && !place(r, subjectOf(r)));
   const unnamed = left.filter((r) => !place(r, senderOf(r)));
 
   // Neither its subject nor its sender in full ("Aditya's sales dashboard"): the part that shares the most words with it.

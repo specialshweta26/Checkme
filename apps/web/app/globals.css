@@ -803,6 +803,12 @@ input[type="search"]::-webkit-search-cancel-button { cursor: pointer; }
 .email-row-copy small { font-size: 0.8125rem; color: var(--muted); }
 .email-row-go { flex: none; padding: 8px 14px; border-radius: calc(12px * var(--radius-k, 1)); background: var(--fill); color: var(--on-fill); font-size: 0.8125rem; font-weight: 700; }
 .email-row[aria-expanded="true"] .email-row-go { background: var(--lift); color: var(--text); }
+/* On a phone the end of a subject is often what tells two notices apart: it wraps, and the envelope makes room. */
+@media (max-width: 640px) {
+  .email-row-icon { display: none; }
+  .email-row-copy strong, .email-row-copy small { white-space: normal; overflow-wrap: anywhere; }
+  .email-row-go { padding: 8px 11px; }
+}
 .mail-files { margin: 8px 0 0; }
 .email-thread-actions .att-widget { max-width: 600px; box-sizing: border-box; }
 .mail-files-row { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -812,6 +818,7 @@ input[type="search"]::-webkit-search-cancel-button { cursor: pointer; }
 .mail-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mail-file small { flex: none; color: var(--muted); font-weight: 500; }
 .prose + .email-thread-actions { margin: 8px 0 20px; }
+.email-thread-actions + .mail-more { display: block; margin: -10px 0 20px; }
 /* A link to an email inside an answer (components/Markdown.tsx): a button that says where it opens. */
 .prose a.mail-link { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; max-width: 100%; margin: 3px 2px; padding: 4px 13px 4px 11px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); font-size: 0.875rem; font-weight: 600; line-height: 1.25; text-decoration: none; vertical-align: middle; }
 .prose a.mail-link svg { flex: none; }

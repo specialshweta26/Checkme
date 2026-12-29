@@ -6,27 +6,39 @@ import { EmailThreadButton, fileOf, type MailThreadRef } from "./EmailThread";
 import { Markdown } from "./Markdown";
 import { mailSections } from "./mailSections";
 
-const SHOW = 4;
+const SHOW = 3;
+
+/** The emails of one part. A few are shown, those with files first; the rest (repeated notices) unfold. */
+function MailRows({ refs, files }: { refs: MailThreadRef[]; files: Attachment[] }) {
+  const [all, setAll] = useState(false);
+  const more = refs.length - SHOW;
+  const has = (r: MailThreadRef) => Number(files.some((f) => fileOf(f, r)));
+  const rows = more > 1 ? [...refs].sort((a, b) => has(b) - has(a)) : refs;
+  return (
+    <>
+      <EmailThreadButton refs={more > 1 && !all ? rows.slice(0, SHOW) : rows} files={files} />
+      {more > 1 ? (
+        <button type="button" className="btn secondary small mail-more" aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? "Show fewer" : `Show ${more} more emails`}
+        </button>
+      ) : null}
+    </>
+  );
+}
 
 /** An answer, with each email it talks about openable right under the words about it, and that email's files with it. */
 export function MailAnswer({ text, refs, files }: { text: string; refs: MailThreadRef[]; files: Attachment[] }) {
   const { sections, rest } = useMemo(() => mailSections(text, refs), [text, refs]);
-  const [all, setAll] = useState(false);
   if (!refs.length) return <Markdown text={text} />;
   return (
     <>
       {sections.map((s, i) => (
         <Fragment key={i}>
           {s.text ? <Markdown text={s.text} /> : null}
-          <EmailThreadButton refs={s.refs} files={files} />
+          <MailRows refs={s.refs} files={files} />
         </Fragment>
       ))}
-      <EmailThreadButton refs={all ? rest : rest.slice(0, SHOW)} files={files} />
-      {rest.length > SHOW && !all ? (
-        <button type="button" className="btn secondary small" onClick={() => setAll(true)}>
-          Show {rest.length - SHOW} more emails
-        </button>
-      ) : null}
+      <MailRows refs={rest} files={files} />
     </>
   );
 }

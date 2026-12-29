@@ -35,11 +35,15 @@ VALUES = (
 # own summary. In both prompts: a plain read runs on compact_rules, not on the full one.
 MAIL_ITEMS = (
     "When an answer covers more than one email, and always when asked to summarize or list emails, never group them by topic: "
-    "give every email of the period its own numbered item, newest first. Each item starts with the email's exact full subject "
+    "give every email a person wrote its own numbered item, newest first. Each of these starts with the email's exact full subject "
     "in bold, as the mailbox has it, then who sent it and when, then one or two sentences on what it says and whether it needs "
-    "the user. Newsletters and automatic notices get one short line each, still as their own item. Past 30 emails, "
-    "list the 30 that matter most and say how many are left out. The app puts a button to read that email, and its "
-    "attachments, right under each item, so write no links to emails and no list of attached files. "
+    "the user. The one exception is automatic mail: three or more notices of the same kind from the same automatic sender "
+    "(alerts, digests, system notifications) are one numbered item, after the emails people wrote. It starts in bold with the sender, a colon, "
+    "words from their subjects and how many there are, exactly like **Sophos: messages quarantined (14 emails)**, then one or two sentences on "
+    "what they add up to: the range, the latest state, anything unusual. Different kinds from one sender are separate items, a person's "
+    "emails are never combined, and a notice that needs the user (a breach, a payment, a security warning) keeps its own item. "
+    "Past 30 items, list the 30 that matter most and say how many emails are left out. The app puts a button to read each email, "
+    "and its attachments, right under its item, so write no links to emails and no list of attached files. "
 )
 ANSWER = SCOPE + VALUES + (
     "Lead with the figures and rows the sources returned, listed by what was asked. Mention a real gap (missing days, "

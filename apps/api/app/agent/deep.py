@@ -910,6 +910,7 @@ def _mail_threads(ctx: RunContext, answer: str = "") -> list[dict]:
     # A mailbox is often read in several pages: a sender whose email is listed from one page is not "only named" on the next.
     pages = [row["data"].get("messages") for row in ctx.results if isinstance(row.get("data"), dict)]
     listed = [m for page in pages if isinstance(page, list) for m in page if isinstance(m, dict)]
+    grouped = _grouped_mail([m for m in listed if not since or (_mail_date(m.get("date")) or since) >= since], answer, since)
     for row in ctx.results:
         tool = str(row.get("source_tool") or "")
         args = row.get("args") if isinstance(row.get("args"), dict) else {}
@@ -933,7 +934,8 @@ def _mail_threads(ctx: RunContext, answer: str = "") -> list[dict]:
         msgs = [m for m in (hit.get("messages") if isinstance(hit.get("messages"), list) else []) if isinstance(m, dict)]
         found = [m for m in msgs if m.get("thread_id")]
         if not tid and found:
-            rows = _mentioned_mail([m for m in found if not since or (_mail_date(m.get("date")) or since) >= since], answer, listed)
+            named = _mentioned_mail([m for m in found if not _in(m, grouped) and (not since or (_mail_date(m.get("date")) or since) >= since)], answer, listed, grouped)
+            rows = [m for m in found if m in named or _in(m, grouped)]
         else:
             if not mid and msgs:
                 mid = str(msgs[-1].get("message_id") or "").strip()
@@ -948,7 +950,8 @@ def _mail_threads(ctx: RunContext, answer: str = "") -> list[dict]:
             seen.add(key)
             out.append({"connector_slug": slug, "thread_id": tid, "message_id": mid, "subject": str(mail.get("subject") or "")[:300],
                         "from": str(mail.get("from") or "")[:200], "date": str(mail.get("date") or "")[:80],
-                        "has_attachments": mail.get("has_attachments")})  # fmt: skip
+                        "has_attachments": mail.get("has_attachments"),
+                        **({"group": grouped[mid]} if mid in grouped else {})})  # fmt: skip
     out = out[:MAX_MAIL_LINKS]
     same = _conversation_messages(ctx)
     for ref in out:
@@ -959,7 +962,48 @@ def _mail_threads(ctx: RunContext, answer: str = "") -> list[dict]:
     return out
 
 
-MAX_MAIL_LINKS = 40  # an answer lists at most 30 emails (MAIL_ITEMS); a few more may be named beside them
+MAX_MAIL_LINKS = 100  # an answer has at most 30 items (MAIL_ITEMS), and one item can stand for many notices
+
+_GROUP = re.compile(r"^\s*(?:#+\s*)?(?:\d+[.)]|[-*•])?\s*\**(?P<title>[^\n]{4,200}?)\**\s*\((?P<n>\d{1,3}) (?:emails|messages|notices|alerts)\)", re.M | re.I)
+_GROUP_COMMON = {"email", "emails", "message", "messages", "notice", "notices", "alert", "alerts", "from", "the", "for", "and", "has", "been", "your", "you", "com", "reply", "noreply", "mail", "www"}
+
+
+def _in(mail: dict, grouped: dict[str, str]) -> bool:
+    return str(mail.get("message_id") or "").strip() in grouped
+
+
+def _grouped_mail(mails: list[dict], answer: str, since: datetime | None) -> dict[str, str]:
+    """Repeated notices an answer sums up in one item ("Sophos: messages quarantined (14 emails)"): message id -> that title.
+
+    A notice belongs to an item that names its sender (by name or mail domain), and of those to the one whose words are most
+    like its subject. An email whose own subject is in the answer has its own item."""
+    groups = [(m["title"].strip(" *"), int(m["n"])) for m in _GROUP.finditer(answer or "")]
+    if not groups:
+        return {}
+    text = " ".join((answer or "").casefold().split())
+
+    def words(s: str) -> set[str]:
+        return {w[:6] for w in re.findall(r"[a-z0-9]{3,}", s.casefold()) if w not in _GROUP_COMMON}
+
+    picked: dict[str, list[dict]] = {}
+    for mail in {str(m.get("message_id") or "").strip(): m for m in mails}.values():
+        subject = " ".join(str(mail.get("subject") or "").casefold().split())
+        if not mail.get("message_id") or (len(subject) > 3 and subject in text):
+            continue
+        name, address = parseaddr(str(mail.get("from") or ""))
+        who = words(name) | words(address.rpartition("@")[2])
+        best, title = max(((len(words(t) & words(subject) - who), t) for t, _ in groups if words(t.split(":")[0]) & who), default=(0, ""))
+        if best:
+            picked.setdefault(title, []).append(mail)
+    out: dict[str, str] = {}
+    for title, n in groups:
+        rows = picked.get(title, [])
+        # "The last 5 days" may or may not count its first day. More than the answer counted: that day was left out.
+        if since and len(rows) > n:
+            inside = [m for m in rows if (_mail_date(m.get("date")) or datetime.max).date() > since.date()]
+            rows = inside if len(inside) >= n else rows
+        out.update({str(m["message_id"]).strip(): title for m in rows})
+    return out
 
 
 def _conversation_messages(ctx: RunContext) -> dict[tuple[str, str], list[str]]:
@@ -981,7 +1025,7 @@ def _conversation_messages(ctx: RunContext) -> dict[tuple[str, str], list[str]]:
     return found
 
 
-def _mentioned_mail(messages: list[dict], answer: str, listed: list[dict] | None = None) -> list[dict]:
+def _mentioned_mail(messages: list[dict], answer: str, listed: list[dict] | None = None, grouped: dict[str, str] | None = None) -> list[dict]:
     """The emails of a list that the answer names, by subject or by sender. `listed` is every email read this turn."""
     text = " ".join((answer or "").casefold().split())
 
@@ -1001,7 +1045,7 @@ def _mentioned_mail(messages: list[dict], answer: str, listed: list[dict] | None
         name, address = parseaddr(str(m.get("from") or ""))
         return next((p for p in (name.casefold().strip(), address.casefold()) if len(p) > 3 and p in around), "")
 
-    known = {sender(m) for m in titled}
+    known = {sender(m) for m in titled} | {sender(m) for m in listed or [] if _in(m, grouped or {})}
     # A sender named without any of their subjects: their newest few, not every email they ever sent.
     count: dict[str, int] = {}
     hits = []
@@ -1012,7 +1056,7 @@ def _mentioned_mail(messages: list[dict], answer: str, listed: list[dict] | None
         elif who and who not in known and count.get(who, 0) < 3:
             count[who] = count.get(who, 0) + 1
             hits.append(m)
-    return hits or (messages if len(messages) <= 3 and not titled else [])
+    return hits or (messages if len(messages) <= 3 and not titled and not grouped else [])
 
 
 def _browser_views(ctx: RunContext) -> list[dict]:

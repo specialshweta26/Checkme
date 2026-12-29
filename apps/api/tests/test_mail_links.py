@@ -85,3 +85,29 @@ def test_a_sender_listed_from_one_page_gets_no_extra_emails_from_the_next():
     second = {"messages": [{"message_id": f"b{i}", "thread_id": f"b{i}", "subject": f"Older upload {i}x", "from": "Adi Kumar <a@x.co>"} for i in range(2)]}
     refs = _mail_threads(_ctx(first, second), "1. **Upload update 0x** from Adi Kumar\n2. **Upload update 1x** from Adi Kumar")
     assert [r["message_id"] for r in refs] == ["a0", "a1"]
+
+
+def test_repeated_notices_summed_up_in_one_item_keep_every_button():
+    from datetime import datetime, timedelta
+
+    now = datetime.now()
+
+    def mail(mid, subject, sender, days=0):
+        return {"message_id": mid, "thread_id": mid, "subject": subject, "from": sender, "date": f"{now - timedelta(days=days):%d %b %Y}, 5:31 AM IST"}
+
+    sophos, konnect, github = "do-not-reply@cloud.sophos.com", "Konnect Insights <no-reply@konnectinsights.com>", "agi-engg <notifications@github.com>"
+    first = [mail(f"q{i}", f"Messages quarantined since Dec {i} for me@x.co", sophos) for i in range(6)] + [mail("p", "Signed lease", "Priya Nair <p@x.co>")]
+    second = [mail(f"k{i}", f"Account Monthly Mentions Limit Reached 8{i}%", konnect, i) for i in range(6)]  # k5 is the day before the five asked for
+    second += [mail("d1", 'The "agi" team "dev" has been deleted', github), mail("r1", 'You\'ve been removed from the "agi" team "ops"', github),
+               mail("o1", "Your invoice is ready", github)]  # fmt: skip
+    ctx = _ctx({"messages": first}, {"messages": second})
+    ctx.query = "Summarize my emails from the last 5 days"
+    answer = """1. **Signed lease** from Priya Nair
+2. **Sophos: messages quarantined (6 emails)**. One message each.
+3. **Konnect Insights: monthly mentions limit reached** (5 emails). Rose to 89%.
+4. **GitHub: teams deleted (1 emails)**
+5. **GitHub: removed from teams (1 emails)**"""
+    refs = {r["message_id"]: r.get("group") for r in _mail_threads(ctx, answer)}
+    assert refs == {"p": None, **{f"q{i}": "Sophos: messages quarantined" for i in range(6)},
+                    **{f"k{i}": "Konnect Insights: monthly mentions limit reached" for i in range(5)},
+                    "d1": "GitHub: teams deleted", "r1": "GitHub: removed from teams"}  # fmt: skip

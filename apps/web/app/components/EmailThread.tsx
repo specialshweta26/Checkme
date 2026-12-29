@@ -17,6 +17,8 @@ export type MailThreadRef = {
   has_attachments?: boolean | null;
   /** Other emails of the same conversation that the answer read. */
   thread_messages?: string[];
+  /** The title of the item that sums up this notice together with others like it. */
+  group?: string;
 };
 
 /** Whether a file came with this email, or with another one of its conversation. */
