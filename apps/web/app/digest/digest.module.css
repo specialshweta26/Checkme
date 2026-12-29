@@ -13,6 +13,8 @@
 .count { display: grid; place-items: center; min-width: 24px; height: 24px; padding: 0 7px; border-radius: 99px; background: var(--lift); color: var(--text); font-size: 0.8125rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 .counts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 .counts a { display: inline-flex; align-items: center; gap: 7px; min-height: 40px; padding: 0 15px 0 7px; border-radius: 99px; background: color-mix(in srgb, var(--sun-ink) 13%, transparent); color: var(--sun-ink); font-size: 0.9375rem; }
+/* On the banner every icon takes the banner's own two colours: a tint can vanish against a custom theme. */
+.counts :global(.topic) { background: var(--sun-ink); color: var(--sun-b); }
 .counts a:hover { background: color-mix(in srgb, var(--sun-ink) 21%, transparent); }
 .counts a:focus-visible { outline: 2px solid var(--sun-ink); outline-offset: 2px; }
 .face { display: grid; flex: none; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: var(--tint-c); color: var(--tint-c-ink); font-size: 0.875rem; font-weight: 700; }

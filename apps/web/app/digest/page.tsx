@@ -307,11 +307,23 @@ function TodoCard({ items, tz, onChanged }: { items?: Todo[]; tz?: string; onCha
   );
 }
 
+/** A workflow that ran many times today is one row, with its latest run and how often it ran. */
+function byWork(items: Done[]) {
+  const seen = new Map<string, Done & { times: number }>();
+  for (const d of items) {
+    const key = `${d.kind}:${d.title}:${d.ok}`;
+    const row = seen.get(key);
+    if (row) row.times += 1;
+    else seen.set(key, { ...d, times: 1 });
+  }
+  return [...seen.values()];
+}
+
 function DoneCard({ items }: { items?: Done[] }) {
   const [open, setOpen] = useState(false);
-  const rows = items || [];
+  const rows = byWork(items || []);
   return (
-    <Card id="done" topic="done" title="Finished today" count={rows.filter((d) => d.ok).length} order={5} link={{ href: "/runs", label: "All runs" }}>
+    <Card id="done" topic="done" title="Finished today" count={(items || []).filter((d) => d.ok).length} order={5} link={{ href: "/runs", label: "All runs" }}>
       {!items ? <Waiting /> : rows.length === 0 ? <Empty topic="done">Workflows, routines and tasks your agents finish today show up here.</Empty> : null}
       <ul className={css.list}>
         {(open ? rows : rows.slice(0, SHOW)).map((d) => (
@@ -319,7 +331,7 @@ function DoneCard({ items }: { items?: Done[] }) {
             <span className={`${css.dot} ${d.ok ? "" : css.bad}`} role="img" aria-label={d.ok ? "Finished" : "Failed"}>{d.ok ? <Check /> : <Bang />}</span>
             <a className={css.copy} href={d.href}>
               <strong>{d.title}</strong>
-              <small>{d.ok ? d.detail : `Didn't finish${d.detail ? `: ${d.detail}` : ""}`}</small>
+              <small>{[d.times > 1 ? `${d.times} times today` : "", d.ok ? d.detail || (d.times > 1 ? "" : "Finished") : `Didn't finish${d.detail ? `: ${d.detail}` : ""}`].filter(Boolean).join(" · ")}</small>
             </a>
             <span className={css.time}>{relativeTime(d.at || undefined)}</span>
           </li>

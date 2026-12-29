@@ -112,16 +112,22 @@ async def finish(db: AsyncSession, user_id, kind: str, item_id: int) -> bool:
 # ---------------------------------------------------------------- what got done, what runs next
 
 
+def said(output: str | None) -> str:
+    """What a run wrote, for one line. A run with no result stores an empty JSON value, which says nothing to a person."""
+    text = clip(output, 180)
+    return "" if text.strip() in {"null", "None", "{}", "[]", '""'} else text
+
+
 async def workflow_runs(db: AsyncSession, user_id, since: datetime) -> list[dict]:
     rows = (
         await db.execute(
             select(WorkflowRun, Workflow.name).join(Workflow, Workflow.id == WorkflowRun.workflow_id)
             .where(WorkflowRun.user_id == user_id, WorkflowRun.finished_at >= since, WorkflowRun.status.in_(("succeeded", "failed")))
-            .order_by(WorkflowRun.finished_at.desc()).limit(20)
+            .order_by(WorkflowRun.finished_at.desc()).limit(100)
         )
     ).all()  # fmt: skip
     return [
-        {"id": f"run:{r.id}", "kind": "workflow", "title": name, "detail": clip(r.error if r.status == "failed" else r.output, 180),
+        {"id": f"run:{r.id}", "kind": "workflow", "title": name, "detail": clip(r.error, 180) if r.status == "failed" else said(r.output),
          "ok": r.status == "succeeded", "at": r.finished_at.isoformat(), "href": f"/workflows?id={r.workflow_id}&run={r.id}"}
         for r, name in rows
     ]  # fmt: skip
