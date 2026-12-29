@@ -135,8 +135,25 @@ def _coerce(args: dict) -> dict:
     }
 
 
+def _draw(chart: dict, wide: int, tall: int) -> str:
+    """The chart as a labelled picture, by the same code as the business reports."""
+    from app.reports.brief import Chart
+    from app.reports.document import chart_svg
+    from app.reports.figures import legend
+
+    n = min(len(chart["labels"]), *(len(s["values"]) for s in chart["series"]))
+    series = [{"name": s["name"], "values": s["values"][:n]} for s in chart["series"]]
+    values = [v for s in series for v in s["values"]]
+    kind = "line" if chart["type"] == "line" else "column" if n <= 12 else "bar"
+    if chart["type"] == "pie" and n <= 6 and len(series) == 1 and min(values, default=0) >= 0 and sum(values) > 0:
+        kind = "doughnut"
+    made = Chart(type=kind, title=chart["title"], labels=chart["labels"][:n], series=series, decimals=0 if all(v == int(v) for v in values) else 2)
+    keys = "".join(f"<span style='margin-right:14px;color:#5b6779;font-size:13px'><i style='display:inline-block;width:11px;height:11px;margin-right:6px;background:#{color}'></i>{escape(name)}</span>" for name, color in legend(made))
+    return f"<div>{keys}</div>{chart_svg(made, wide, tall)}"
+
+
 def build_html(spec: dict) -> str:
-    payload = json.dumps({"tables": spec["tables"], "charts": spec["charts"]}, ensure_ascii=False).replace("<", "\\u003c")
+    payload = json.dumps({"tables": spec["tables"]}, ensure_ascii=False).replace("<", "\\u003c")
     findings = "".join(f"<li>{escape(item)}</li>" for item in spec["findings"])
     actions = "".join(f"<li>{escape(item)}</li>" for item in spec["actions"])
     table_blocks = []
@@ -150,10 +167,10 @@ def build_html(spec: dict) -> str:
             f"</section>"
         )
     chart_blocks = []
-    for idx, chart in enumerate(spec["charts"]):
+    for chart in spec["charts"]:
         chart_blocks.append(
             f"<section class='block'><h2>{escape(chart['title'])}</h2>"
-            f"<canvas id='chart-{idx}' width='920' height='320'></canvas></section>"
+            f"<div class='wide'>{_draw(chart, 860, 320)}</div><div class='narrow'>{_draw(chart, 340, 270)}</div></section>"
         )
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -177,7 +194,9 @@ th.sort-asc::after {{ content: " \\25B2"; font-size: 10px; }}
 th.sort-desc::after {{ content: " \\25BC"; font-size: 10px; }}
 tr:nth-child(even) {{ background: #f8faff; }}
 tr.hide {{ display: none; }}
-canvas {{ width: 100%; max-width: 920px; }}
+svg {{ display: block; width: 100%; height: auto; }}
+.narrow {{ display: none; }}
+@media (max-width: 680px) {{ .wide {{ display: none; }} .narrow {{ display: block; }} }}
 </style></head>
 <body><main>
 <h1>{escape(spec["title"])}</h1>
@@ -194,56 +213,6 @@ function num(v) {{
   const n = Number(String(v).replace(/[^0-9.+-]/g, ""));
   return Number.isFinite(n) ? n : String(v).toLowerCase();
 }}
-function drawBar(ctx, labels, series, w, h) {{
-  const pad = 36, max = Math.max(1, ...series.flatMap(s => s.values));
-  const n = labels.length || 1, bw = (w - pad * 2) / n;
-  ctx.clearRect(0,0,w,h); ctx.strokeStyle = "#e5e7eb"; ctx.beginPath(); ctx.moveTo(pad, h-pad); ctx.lineTo(w-pad, h-pad); ctx.stroke();
-  series.forEach((s, si) => {{
-    ctx.fillStyle = ["#2f6bff","#16a34a","#d97706","#7c3aed"][si % 4];
-    s.values.forEach((v, i) => {{
-      const bh = ((v || 0) / max) * (h - pad * 2);
-      const x = pad + i * bw + si * (bw / (series.length + 1));
-      ctx.fillRect(x, h - pad - bh, Math.max(4, bw / (series.length + 1) - 4), bh);
-    }});
-  }});
-  ctx.fillStyle = "#64748b"; ctx.font = "11px sans-serif";
-  labels.forEach((lb, i) => ctx.fillText(String(lb).slice(0,12), pad + i * bw, h - 14));
-}}
-function drawLine(ctx, labels, series, w, h) {{
-  const pad = 36, max = Math.max(1, ...series.flatMap(s => s.values));
-  const n = Math.max(1, labels.length - 1);
-  ctx.clearRect(0,0,w,h); ctx.strokeStyle = "#e5e7eb"; ctx.beginPath(); ctx.moveTo(pad, h-pad); ctx.lineTo(w-pad, h-pad); ctx.stroke();
-  series.forEach((s, si) => {{
-    ctx.strokeStyle = ["#2f6bff","#16a34a","#d97706","#7c3aed"][si % 4]; ctx.lineWidth = 2; ctx.beginPath();
-    s.values.forEach((v, i) => {{
-      const x = pad + (i / n) * (w - pad * 2);
-      const y = h - pad - ((v || 0) / max) * (h - pad * 2);
-      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-    }});
-    ctx.stroke();
-  }});
-}}
-function drawPie(ctx, labels, series, w, h) {{
-  const values = (series[0] && series[0].values) || [];
-  const total = values.reduce((a,b) => a + (b || 0), 0) || 1;
-  let a0 = -Math.PI / 2, cx = w/2, cy = h/2, r = Math.min(w,h)/2 - 24;
-  ctx.clearRect(0,0,w,h);
-  values.forEach((v, i) => {{
-    const a1 = a0 + ((v || 0) / total) * Math.PI * 2;
-    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, r, a0, a1); ctx.closePath();
-    ctx.fillStyle = ["#2f6bff","#16a34a","#d97706","#7c3aed","#dc4d5d","#0ea5e9"][i % 6]; ctx.fill();
-    a0 = a1;
-  }});
-}}
-DATA.charts.forEach((chart, i) => {{
-  const canvas = document.getElementById("chart-" + i);
-  if (!canvas) return;
-  const ctx = canvas.getContext("2d");
-  const w = canvas.width, h = canvas.height;
-  if (chart.type === "line") drawLine(ctx, chart.labels, chart.series, w, h);
-  else if (chart.type === "pie") drawPie(ctx, chart.labels, chart.series, w, h);
-  else drawBar(ctx, chart.labels, chart.series, w, h);
-}});
 DATA.tables.forEach((table, ti) => {{
   const root = document.querySelector("[data-table='" + ti + "']");
   if (!root) return;

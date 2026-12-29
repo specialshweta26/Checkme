@@ -315,6 +315,9 @@ def describe_tool(name: str, args: dict | None, connector_names: dict[str, str] 
         return f"Opening {_clip(a.get('name'), 30)} on the computer"
     if n == "computer_use":
         return f"Checking this computer: {_clip(a.get('action') or a.get('target'), 40)}"
+    if n == "create_report":
+        what = {"report": "report", "both": "report and slides"}.get(str(a.get("format") or ""), "slides")
+        return f"Building the {what}: {_clip(a.get('title'), 50)}"
     if n == "create_presentation":
         return f"Designing the deck {_clip(a.get('filename'), 40)}"
     if n == "render_plot":

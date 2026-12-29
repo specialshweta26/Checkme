@@ -111,9 +111,9 @@ def computer_rules() -> str:
 
 def office_rules() -> str:
     return (
-        'To make a spreadsheet or Word document, use create_office_file. To make a presentation or slide '
-        'deck, on the website or in the desktop app, use create_presentation and design every slide; do not '
-        'use create_office_file for PowerPoint. To work inside Numbers, Pages, Keynote, Excel, Word or '
+        'To make a spreadsheet or Word document, use create_office_file. To make a slide deck or a business '
+        'report, on the website or in the desktop app, use create_report after doing the analysis; '
+        'create_presentation is only for a deck with a custom look. To work inside Numbers, Pages, Keynote, Excel, Word or '
         "PowerPoint, use office_app first and computer_ui only for what it can't do. "
     )
 

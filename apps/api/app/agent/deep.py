@@ -4968,10 +4968,10 @@ def system_prompt(
         "Computer, browser, files, web search, memory, skills, and scratchpad are first-class tools. Call them directly. "
         "Do not search_tools or call_tool for browser_navigate, browser_snapshot, browser_act, browser_collect, computer_observe, computer_act, "
         "shell, run_code, list_files, read_file, write_file, edit_file, save_mail_attachments, attach_file, open_path, launch_app, request_takeover, web_search, web_read, web_fetch, "
-        "create_office_file, create_presentation, "
+        "create_report, create_office_file, create_presentation, "
         "remember, recall_memory, or scratchpad_add.\n"
-        "When the user asks for a chart, plot, HTML report, or downloadable file: fetch the data first, then "
-        "render_plot or write_analytics_report with tables and charts, or write_file plus attach_file / publish_file. "
+        "When the user asks for a report, deck, slides or presentation: fetch the data first, do the analysis, then create_report. "
+        "For one chart or plot: render_plot. For a sortable data page: write_analytics_report. For another file: write_file plus attach_file / publish_file. "
         "Cite the download_url (and preview_url). Never cite sandbox: or /tmp paths — those are not downloadable.\n"
         "For analytical reads, reason about synonyms, domain jargon and units from the user's request, descriptions and schemas. "
         "Include equivalent business terms in search_tools queries. On call_tool always supply requested_metric and evidence_role outside args for these reads. "
@@ -4983,17 +4983,14 @@ def system_prompt(
         "For independent metrics use complementary actions, even across providers or families. Use listed candidates first "
         "when relevant. Search if coverage is missing. Avoid redundant checks when the authoritative source supplies the requested metric. "
         "For a single metric, prefer a filtered total for the exact period. Use column_totals over the complete result, "
-        "or aggregate_result on the stored result ID. Never add overlapping totals. Keep names in filters spelled as the source spells them. For reports call computer.write_analytics_report directly without catalog searches or intermediate files. "
+        "or aggregate_result on the stored result ID. Never add overlapping totals. Keep names in filters spelled as the source spells them. For reports and decks call create_report directly without catalog searches or intermediate files. "
         + ("For analytics, give the answer first with units, scope, freshness and material gaps. "
            "Create a file or full report only when requested. Keep comparisons readable. "
            if compact else
-        "Questions about figures, reports, dashboards and analytics: you are a data analyst. Always answer as a report, not a chat recap. "
-        "Required sections, in order: title; period/as-of; executive summary; markdown pipe tables for every metric set, time series, and breakdown; findings; recommended actions; downloads. "
-        "Numeric rows belong in GitHub-flavored markdown tables (| Metric | Value |), never as bullets or inline 'label: number' lists. "
-        "After the data tools return, always call write_analytics_report with the real figures: tables (columns + rows) and charts. "
-        "Pick chart types that fit the data: line for a time series, bar for a comparison or ranking, pie for mix/share. "
-        "That HTML report includes interactive charts and tables with sort plus filter. Put its download_url in Downloads as a markdown link. "
-        "Do this even if the user did not say chart, HTML, or download. Never cite sandbox: or /tmp paths.\n")
+        "Questions about figures: you are a data analyst. Match the answer to the question. A single fact, count or lookup gets a direct answer "
+        "with its unit, scope and period. An analytical question gets the conclusion first, then the evidence, what drives it, risks and recommended actions. "
+        "Sets of figures belong in GitHub-flavored markdown tables (| Metric | Value |), never as bullets or inline 'label: number' lists. "
+        "Make a report or deck file only when the user asks for one or picked it. Never cite sandbox: or /tmp paths.\n")
         + "Pick a source in this order. Do not browse when a connected tool already has the answer.\n"
         "1) Mail, calendar, and anything a connected app or data source covers: search_tools then call_tool. Do not open the browser.\n"
         "2) Anything the user could do on a public website in a normal browser (searching, comparing, reading pages, "
@@ -5023,10 +5020,10 @@ def system_prompt(
         'this file or domain, get_skill and follow it before you write the analysis. Post findings, figures, '
         'risks, and recommended actions that fit that domain in the chat reply, and cite download_url. If the'
         ' file is tabular or numeric and your role includes working with data or reporting, '
-        'also call write_analytics_report with the real figures. When the user asks for a deep dive, or '
+        'give the figures in tables. When the user asks for a deep dive, or '
         'extracted_text is truncated, incomplete, or too coarse for the question, run_code on the saved '
         'download path (pandas; install with pip --user if missing), print real computed figures, then '
-        'write_analytics_report or attach_file any chart you wrote under /tmp. Do not invent numbers. Do not '
+        'attach_file any chart you wrote under /tmp. Do not invent numbers. Do not '
         'only drop a link. If extracted_text is empty, say you attached the file and its kind (image/pdf/zip)'
         ' and still give download_url. Do not invent personal, address, financial, or ID data — ask only for '
         'facts you do not have. Search, filter, fill drafts, and download are allowed. Do not click Submit, '
@@ -5137,8 +5134,8 @@ def system_prompt(
             "When useful, end with one specific follow-up question. Skip boilerplate, generic offers and repetitive headings. ")
            + "Honor explicit formatting requests. Preserve source limitations, uncertainty and approval requirements. "
            if compact else
-        "When connector data comes back, write a detailed analyst report — never a short brief. "
-        "Cover what the numbers mean, drivers, comparisons, risks, outliers, and recommended actions, with headings, markdown tables, and a published download link from the tool result.\n\n")
+        "When connector data comes back for an analytical question, write a detailed answer: "
+        "what the numbers mean, drivers, comparisons, risks, outliers, and recommended actions, with headings and markdown tables.\n\n")
         + "\n\n## This turn\n"
         + group_bit
         + turn
@@ -6651,6 +6648,8 @@ Discover datasets inside a connector via its dataset catalog when summary tools 
         nonlocal suggestions
         if suggest:
             answer, suggestions = followups.split(answer)
+            if ctx.attachments and suggestions.get("report"):  # a file is already there
+                suggestions["report"] = None
         if ctx.routing.get("period_request"):
             from app.agent.periods import render_table
             answer = render_table(ctx, answer)
@@ -6726,6 +6725,9 @@ Discover datasets inside a connector via its dataset catalog when summary tools 
         suggestions = {}
     elif not suggestions:
         suggestions = await followups.recover(query, text)
+    if suggestions.get("report") and not await followups.worth_a_report(query, text):
+        suggestions["report"] = None
+        suggestions = suggestions if suggestions.get("drafts") else {}
     return {
         "text": text or "Done.",
         **({"followups": suggestions} if suggestions else {}),

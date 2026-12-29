@@ -9,12 +9,14 @@ import css from "./ComposerMenu.module.css";
 // The + in the message box (docs/COMPOSER.md): things to add, and what this one message should do. What is picked shows
 // as a chip above the text and is sent with the message (apps/api/app/chat/picks.py). A sheet on phones.
 
-export type Pick = { tool?: "search" | "research" | "image"; app?: string; appName?: string; think?: boolean };
+export type Pick = { tool?: "search" | "research" | "image" | "report" | "slides"; app?: string; appName?: string; think?: boolean };
 
 const TOOLS = {
   search: { name: "Web search", detail: "Current news and facts", ask: "What should I look up?", color: "#3b9eff", icon: <><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c5 5.2 5 11.8 0 17M12 3.5c-5 5.2-5 11.8 0 17" /></> },
   research: { name: "Deep research", detail: "A detailed report with sources", ask: "What should I research?", color: "#8b7cff", icon: <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5M8 10.5h5M10.5 8v5" /></> },
   image: { name: "Create image", detail: "Describe a picture", ask: "Describe the image…", color: "#f59e0b", icon: <><rect x="3.5" y="4.5" width="17" height="15" rx="3" /><circle cx="9" cy="10" r="1.7" /><path d="m4 17 5-4 3.5 2.8L16 12l4.5 4.5" /></> },
+  report: { name: "Business report", detail: "Charts, insights, risks and actions", ask: "What should the report cover?", color: "#12a594", icon: <><path d="M6 3.5h8.5L19 8v12.5H6z" /><path d="M14 3.5V8.5h5M9.5 17v-3M12.5 17v-5.5M15.5 17v-2" /></> },
+  slides: { name: "Slide deck", detail: "Ready to present, editable in PowerPoint", ask: "What is the presentation about?", color: "#e2683c", icon: <><rect x="3.5" y="4.5" width="17" height="11.5" rx="2" /><path d="M12 16v4M8.5 20h7M8 12.5l2.5-3 2 2L16 8" /></> },
 } as const;
 const THINK = { name: "Think longer", detail: "More reasoning for hard questions", color: "#ec6ea8", icon: <path d="M12 5.5A3 3 0 0 0 6.5 7 3.3 3.3 0 0 0 5 12.5 3.3 3.3 0 0 0 7.5 18 2.9 2.9 0 0 0 12 18.5m0-13A3 3 0 0 1 17.5 7 3.3 3.3 0 0 1 19 12.5 3.3 3.3 0 0 1 16.5 18a2.9 2.9 0 0 1-4.5.5m0-13v13" /> };
 const APPS = <><path d="M9 3.5V8M15 3.5V8M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0zM12 17v3.5" /></>;

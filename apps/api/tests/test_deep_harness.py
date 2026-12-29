@@ -420,7 +420,7 @@ def test_system_prompt_has_no_product_recipes():
     assert "empty_folder" in lowered
     assert "get_thread" in lowered
     assert "never call get_thread with an empty thread_id" in lowered
-    assert "detailed analyst" in lowered
+    assert "make a report or deck file only when the user asks" in lowered
     assert "markdown pipe tables" in lowered or "markdown tables" in lowered
     assert "download_url" in lowered
     assert "data analyst" in lowered
@@ -445,7 +445,7 @@ def test_system_prompt_has_no_product_recipes():
     assert "microphone" in lowered
     assert "one computer-use task" in lowered
     assert "own screen" in lowered
-    assert "line for a time series" in lowered
+    assert "create_report" in lowered
     assert "keep answers short" not in lowered
     assert "schedule_task and do not fetch now" in lowered
     assert "one8" not in lowered

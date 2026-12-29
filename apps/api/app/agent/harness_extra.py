@@ -16,6 +16,7 @@ from app.agent import scratchpad as pad
 from app.agent import task_catalog as tasks
 from app.agent import web_tools
 from app.agent.memory import forget_memory, read_history, recall_memory, remember_fact, search_history
+from app.reports.service import GUIDE as REPORT_GUIDE
 from app.skills import service as skills
 
 
@@ -675,14 +676,21 @@ def extra_harness_tools(ctx) -> list[StructuredTool]:
         return _dumps(await computer.office_app(ctx, app, action, document, cells, text, title, notes, path, format))
 
     async def create_office_file(kind: str, filename: str, spec: dict[str, Any]) -> str:
-        """Create an Excel or Word file and attach it to this chat. No office app needs to be installed. Works on the website and in the desktop app. kind: xlsx or docx. For a slide deck, use create_presentation. xlsx spec: {"sheets": [{"name": "Sales", "rows": [["Item", "Amount"], ["Tea", 40], ["Total", "=SUM(B2:B2)"]], "chart": {"type": "bar", "title": "Amounts", "labels": "A2:A4", "values": "B2:B4"}}]} (chart type bar, line or pie; formulas calculate when the file is opened). docx spec: {"blocks": [{"type": "heading", "text": "...", "level": 1}, {"type": "paragraph", "text": "..."}, {"type": "bullets", "items": ["..."]}, {"type": "table", "rows": [["..."]]}]}."""
+        """Create an Excel or Word file and attach it to this chat. No office app needs to be installed. Works on the website and in the desktop app. kind: xlsx or docx. For a slide deck or a business report, use create_report. xlsx spec: {"sheets": [{"name": "Sales", "rows": [["Item", "Amount"], ["Tea", 40], ["Total", "=SUM(B2:B2)"]], "chart": {"type": "bar", "title": "Amounts", "labels": "A2:A4", "values": "B2:B4"}}]} (chart type bar, line or pie; formulas calculate when the file is opened). docx spec: {"blocks": [{"type": "heading", "text": "...", "level": 1}, {"type": "paragraph", "text": "..."}, {"type": "bullets", "items": ["..."]}, {"type": "table", "rows": [["..."]]}]}."""
         from app.agent.office_files import create
 
         ctx.used_tools.append("create_office_file")
         return _dumps(await create(ctx, kind, filename, spec))
 
+    async def create_report(title: str, pages: list[dict[str, Any]], format: str = "deck", subtitle: str = "", period: str = "",  # noqa: A002
+                            audience: str = "", purpose: str = "decision", accent: str = "") -> str:  # fmt: skip
+        from app.reports.service import create
+
+        ctx.used_tools.append("create_report")
+        return _dumps(await create(ctx, title, pages, format, subtitle, period, audience, purpose, accent))
+
     async def create_presentation(filename: str, script: str) -> str:
-        """Build a designed PowerPoint deck and attach it. Use this for every slide deck, on the website and in the desktop app. PowerPoint and Node are not required on the user's machine. Do not use create_office_file for pptx.
+        """Build a PowerPoint deck with a custom look from a drawing script and attach it. Only for a deck whose look is the point (an invitation, a poster, a playful or picture-led deck). For business, analysis, plan, pitch and training decks use create_report, which makes better slides. PowerPoint and Node are not required on the user's machine. Do not use create_office_file for pptx.
 
         script is JavaScript. pptxgen and OUT are already defined. Do not require() anything.
 
@@ -997,6 +1005,7 @@ def extra_harness_tools(ctx) -> list[StructuredTool]:
         StructuredTool.from_function(coroutine=computer_notify, name="computer_notify", description=computer_notify.__doc__),
         StructuredTool.from_function(coroutine=office_app, name="office_app", description=office_app.__doc__),
         StructuredTool.from_function(coroutine=create_office_file, name="create_office_file", description=create_office_file.__doc__),
+        StructuredTool.from_function(coroutine=create_report, name="create_report", description=REPORT_GUIDE),
         StructuredTool.from_function(coroutine=create_presentation, name="create_presentation", description=create_presentation.__doc__),
         StructuredTool.from_function(coroutine=clipboard_read, name="clipboard_read", description=clipboard_read.__doc__),
         StructuredTool.from_function(coroutine=clipboard_write, name="clipboard_write", description=clipboard_write.__doc__),

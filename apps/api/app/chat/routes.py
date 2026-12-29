@@ -53,7 +53,7 @@ class ChatIn(BaseModel):
     resume_request_id: str | None = None
     # Said in a voice conversation: the answer is read aloud (docs/VOICE.md).
     spoken: bool = False
-    # Picked in the message box for this message only (app/chat/picks.py): search | research | image, a connector's
+    # Picked in the message box for this message only (app/chat/picks.py): search | research | image | report | slides, a connector's
     # slug, and more thinking.
     tool: str = ""
     app: str = ""
@@ -637,9 +637,6 @@ async def chat(
             turn_usage.end(usage_token)
             METER.reset(meter_token)
         if isinstance(result, dict):
-            from app.agent.followups import ensure_table_report
-
-            ensure_table_report(result)
             result["usage"] = snapshot()
             result["timing"] = {**(result.get("timing") or {}), **pool_stats}
             try:

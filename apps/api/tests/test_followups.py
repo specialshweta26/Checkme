@@ -78,30 +78,19 @@ async def test_missing_suggestions_do_not_fail_chat(monkeypatch):
     assert await recover("How?", "Example " * 20) == {}
 
 
-def test_table_report_without_generated_metadata():
-    from app.agent.followups import ensure_table_report
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply, offered", [('{"purpose":"why sales fell","offer":true}', True), ('{"purpose":"a lookup","offer":false}', False),
+                                            ('{"offer":"yes"}', False), ("not json", False)])  # fmt: skip
+async def test_a_report_is_offered_only_when_judged_useful(monkeypatch, reply, offered):
+    from app import llm
+    from app.agent.followups import worth_a_report
 
-    table = "| Month | Sales | Units |\n|---|---:|---:|\n|April|$10,000|200|\n|May|$10,000|250|"
-    result = {"route": "deep", "text": table}
-    ensure_table_report(result)
-    assert result["followups"] == {"report": "Sales, Units by Month", "drafts": []}
-    other = {
-        "route": "deep",
-        "text": table.replace("Month", "Site").replace("Sales", "Energy").replace("$10,000", "125 kWh"),
-        "followups": {"drafts": ["Compare consumption by building"]},
-    }
-    ensure_table_report(other)
-    assert other["followups"] == {"report": "Energy, Units by Site", "drafts": ["Compare consumption by building"]}
-    for extra in [
-        {"question": {"options": ["a"]}},
-        {"pending_confirms": [1]},
-        {"fact_check": {"unverified": ["123"]}},
-        {"text": table.replace("$10,000", "N/A").replace("200", "None")},
-        {"text": "```\n" + table + "\n```"},
-    ]:
-        skipped = {"route": "deep", "text": table, **extra}
-        ensure_table_report(skipped)
-        assert "followups" not in skipped
+    async def complete(messages, **kwargs):
+        assert kwargs["purpose"] == "small"
+        return llm._as_chat_completion(reply)
+
+    monkeypatch.setattr(llm, "chat_complete", complete)
+    assert await worth_a_report("Why did visits fall?", "| Month | Visits |\n|---|---|\n|May|10|") is offered
 
 
 def test_the_tag_in_square_brackets_is_never_shown():
