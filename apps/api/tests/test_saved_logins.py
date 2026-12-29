@@ -73,6 +73,52 @@ async def test_browser_task_types_a_saved_login_the_planner_never_sees(monkeypat
     assert [s.get("param") for s in Store.saved[0]["steps"][:2]] == ["login_username", "login_password"]
 
 
+def test_the_site_is_the_registrable_domain():
+    assert logins.site_of("login.example.co.in") == logins.site_of("www.example.co.in") == "example.co.in"
+    assert logins.site_of("one.github.io") != logins.site_of("two.github.io")  # shared host, different owners
+    assert logins.site_of("10.0.0.5") == "10.0.0.5" and logins.site_of("intranet") == "intranet"
+
+
+def test_a_saved_value_names_its_site_and_never_goes_into_an_address():
+    vals = fb.as_values({"p": logins.SiteValue("pw", "example.com"), "n": 3, "none": None})
+    assert vals == {"p": "pw", "n": "3"}
+    rows, _ = fb.fill_values([{"kind": "fill", "text": "{{p}}"}, {"kind": "fill", "text": "{{n}}"}, {"kind": "navigate", "url": "https://x.test/?q={{p}}"}], vals)
+    assert rows[0] == {"kind": "fill", "text": "pw", "only_on": "example.com"}
+    assert "only_on" not in rows[1] and "pw" not in rows[2]["url"]
+
+
+async def test_the_desktop_page_is_checked_right_before_a_saved_value(monkeypatch):
+    from app.agent import computer_harness
+
+    pages = ["https://login.example.com/a", "https://evil.test/login"]
+    sent = []
+
+    async def snapshot(ctx):
+        return {"url": pages.pop(0)}
+
+    async def run(ctx, name, args):
+        sent.append(args["actions"])
+        return {"ok": True, "completed": len(args["actions"]), "trace": [{"i": i} for i in range(len(args["actions"]))]}
+
+    monkeypatch.setattr(fb, "_snapshot", snapshot)
+    monkeypatch.setattr(computer_harness, "run_computer", run)
+    rows = [{"kind": "fill", "text": "u", "only_on": "example.com"}, {"kind": "click", "ref": "e1"}, {"kind": "fill", "text": "pw", "only_on": "example.com"}]
+    out = await fb._act(SimpleNamespace(_browser_on_desktop=True), rows)
+    assert [len(s) for s in sent] == [1, 1] and "pw" not in json.dumps(sent)
+    assert out["ok"] is False and out["wrong_site"] == "evil.test" and out["completed"] == 2 and [t["i"] for t in out["trace"]] == [0, 1]
+
+
+async def test_a_sign_in_for_another_site_replaces_the_first(monkeypatch):
+    async def saved(user_id, host, agent_id=None):
+        return {logins.USERNAME: host, logins.PASSWORD: "pw-" + host}
+
+    monkeypatch.setattr(logins, "values_for", saved)
+    vals: dict = {}
+    await fb.add_saved_login(USER.id, "a.example", vals)
+    await fb.add_saved_login(USER.id, "b.example", vals)
+    assert vals[logins.PASSWORD] == "pw-b.example" and vals[logins.PASSWORD].site == "b.example"
+
+
 async def test_caller_values_win_over_a_saved_login(monkeypatch):
     async def saved(user_id, host, agent_id=None):
         return {logins.USERNAME: "saved", logins.PASSWORD: "saved-pass"}

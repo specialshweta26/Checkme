@@ -215,6 +215,24 @@ from the page comes back to it (`gate` in `app/browser_runs/logins.py`, called f
 whose own skills mention the site; others get nothing until the user allows them. Saved runs started from the Saved
 runs page run as the agent whose skill they came from. Tests: `tests/test_vault_access.py`.
 
+**Only on its own site.** A saved value carries the site it was saved for (`logins.SiteValue`; the registrable domain,
+so `login.example.com` and `www.example.com` are one site, while two names under a shared host such as `github.io` are
+not). Each step that types one says `only_on: <site>`, and the browser compares that with the page and with the frame
+that holds the field at the moment of typing, by field or by sight. Anywhere else nothing is typed: if the page's real
+site has a saved sign-in this agent may use, the run switches to it, otherwise the user is told. A saved value is never
+put into an address. The desktop app doesn't know `only_on`, so there the API looks at the page right before the step;
+that covers the page's own address, not a foreign frame inside it.
+
+**Two users on the cloud computer.** Agents' commands and scripts run as the desktop user. The browser runs as
+`lumio-browser`, whose folder (`/var/lib/lumio-browser`: profile, cookies, screenshots, control key) nobody else can
+open, and its control port refuses requests without the key. The desktop user has no admin rights, because those would
+open that folder: `sudo`, `apt` and `apt-get` are stand-ins that pass `update` and `install <package names>` to a small
+root installer and run anything else without admin rights. `app/connectors/box_users.py` sets this up each time a
+computer is opened, moves an older browser folder over, and checks as the desktop user that it holds. On a computer
+where it doesn't (Daytona, the server runner, a failed setup) commands and scripts are refused while the user has saved
+sign-ins; scheduled jobs on the server move to the cloud computer instead. Commands can still see and click the live
+screen, as the agent itself can. The user's own computer (desktop app) isn't split this way.
+
 ## Long tasks
 
 Why: a skill with many phases (sign in, open a menu, open a report, set dates, apply, export, check) ran inside one

@@ -36,6 +36,7 @@ dependencies = [
     "python-pptx>=1.0",
     "daytona>=0.226",
     "e2b-desktop>=2.7",
+    "tldextract>=5.3",
 ]
 
 [dependency-groups]

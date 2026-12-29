@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -158,3 +159,77 @@ def test_each_agent_browser_has_its_own_sign_ins(tmp_path):
         srv.shutdown()
         log.close()
     assert not fails, "\n".join(fails) + "\n" + (run / "daemon.log").read_text()[-2000:]
+
+
+class _Form(http.server.BaseHTTPRequestHandler):
+    typed: list = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        if self.path.startswith("/typed"):
+            self.typed.append((self.headers["Host"], self.path))
+        port = self.server.server_address[1]
+        report = "<script>addEventListener('input', e => fetch('/typed?' + e.target.value))</script>"
+        body = f"<title>Sign in</title>{report}<input aria-label=User><input type=password aria-label=Password><button>Sign in</button>"
+        if self.path.startswith("/framed"):
+            body = f"<title>Framed</title><p>Welcome</p><iframe width=600 height=200 src='http://{self.path.split('=')[1]}:{port}/login'></iframe>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+
+def test_a_saved_sign_in_is_typed_only_on_its_site_and_the_port_needs_the_key(tmp_path):
+    if not _free(18765):
+        pytest.skip("port 18765 is in use")
+    run = tmp_path / "run"
+    home = run / "home"
+    home.mkdir(parents=True)
+    (home / "key").write_text("X-Lumio-Key: k3y\n")
+    shutil.copy(SRC / "computer_daemon.py", run / "computer_daemon.py")
+    shutil.copy(SRC / "block_detect.py", run / "checkme_block_detect.py")
+    shutil.copy(SRC / "listing_collect.py", run / "checkme_listing_collect.py")
+    _Form.typed = []
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Form)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    env = {**os.environ, "CHECKME_BROWSER_HOME": str(home), "CHECKME_DOWNLOADS": str(run / "dl")}
+    proc = subprocess.Popen([sys.executable, "computer_daemon.py"], cwd=run, env=env, stdout=open(run / "daemon.log", "w"), stderr=subprocess.STDOUT)
+
+    def rpc(key="k3y", **cmd):
+        req = urllib.request.Request("http://127.0.0.1:18765/", data=json.dumps(cmd).encode(), headers={"X-Lumio-Key": key})
+        return json.loads(urllib.request.urlopen(req, timeout=120).read())
+
+    def sign_in(path):
+        page = rpc(command="navigate", url=path)
+        ref = next(e["ref"] for e in page["elements"] if e.get("name") == "Password")
+        return rpc(command="act", actions=[{"kind": "fill", "ref": ref, "text": "hunter2", "only_on": "good.localhost"}])
+
+    try:
+        for _ in range(60):
+            try:
+                rpc(command="tabs")
+                break
+            except urllib.error.HTTPError:
+                raise
+            except Exception:
+                time.sleep(0.5)
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            rpc(key="", command="tabs")
+        assert refused.value.code == 403
+        assert "url" not in json.loads(urllib.request.urlopen("http://127.0.0.1:18765/health", timeout=10).read())
+        for bad in (f"http://evil.localhost:{port}/login", f"http://good.localhost:{port}/framed?h=evil.localhost"):
+            out = sign_in(bad)
+            assert out["ok"] is False and out["wrong_site"] == "evil.localhost", out
+        assert _Form.typed == []
+        for good in (f"http://login.good.localhost:{port}/login", f"http://good.localhost:{port}/framed?h=good.localhost"):
+            out = sign_in(good)
+            assert out.get("ok") is not False, out
+        time.sleep(0.5)
+        assert len({h for h, p in _Form.typed if p.endswith("hunter2")}) == 2, _Form.typed
+    finally:
+        proc.terminate()
+        proc.wait(15)
+        srv.shutdown()

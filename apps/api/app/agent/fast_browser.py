@@ -124,6 +124,26 @@ def page_brief(state: dict | None, text_chars: int = 3000, tree_chars: int = 700
 
 
 # --- values and secrets ------------------------------------------------------------------------------------------
+def as_values(values: dict | None) -> dict[str, str]:
+    """The caller's values as text. A saved sign-in keeps the site it belongs to (logins.SiteValue)."""
+    return {str(k): v if isinstance(v, str) else str(v) for k, v in (values or {}).items() if v is not None}
+
+
+def site_bound(value: Any) -> str:
+    return str(getattr(value, "site", "") or "")
+
+
+def bind_site(row: dict, value: Any) -> None:
+    """A step that types a saved sign-in names the only site it may be typed on; the browser checks the page."""
+    if site_bound(value):
+        row["only_on"] = site_bound(value)
+
+
+def wrong_site_note(site: str, here: str) -> str:
+    return (f"The saved sign-in is for {site}, but this page is on {here or 'another site'}, so nothing was typed. If this is the "
+            f"right sign-in page, add a sign-in for {here or 'it'} in Profile > Vault, or sign in there yourself.")
+
+
 def fill_values(actions: list[dict], values: dict[str, str]) -> tuple[list[dict], list[str]]:
     """Replace ``{{name}}`` placeholders in step text with the caller's values. Returns (steps, missing names)."""
     missing: list[str] = []
@@ -137,7 +157,8 @@ def fill_values(actions: list[dict], values: dict[str, str]) -> tuple[list[dict]
 
             def sub(m: re.Match) -> str:
                 name = m.group(1)
-                if name in values:
+                if name in values and not (key == "url" and site_bound(values[name])):  # never part of an address
+                    bind_site(row, values[name])
                     return str(values[name])
                 missing.append(name)
                 return m.group(0)
@@ -347,6 +368,7 @@ def replay_steps(steps: list[dict], values: dict[str, str]) -> tuple[list[dict],
         if name:
             if name in values and values[name] is not None:
                 row["text"] = str(values[name])
+                bind_site(row, values[name])
             elif step.get("example") and not step.get("secret"):
                 row["text"] = str(step["example"])  # not given this time: the value it was recorded with
             else:
@@ -688,8 +710,41 @@ async def _internal(ctx, name: str, args: dict) -> Any:
 async def _act(ctx, actions: list[dict]) -> dict:
     from app.agent import computer_harness as computer
 
-    out = await computer.run_computer(ctx, "browser_act", {"actions": actions})
-    return out if isinstance(out, dict) else {"ok": False, "error": str(out)[:300]}
+    async def send(rows: list[dict]) -> dict:
+        out = await computer.run_computer(ctx, "browser_act", {"actions": rows})
+        return out if isinstance(out, dict) else {"ok": False, "error": str(out)[:300]}
+
+    return await on_its_site(ctx, actions, send)
+
+
+async def on_its_site(ctx, rows: list[dict], send) -> dict:
+    """Send steps to the browser. The cloud browser checks a saved sign-in's site itself, as it types. The desktop app
+    doesn't, so there the page is looked at right before those steps, and nothing else runs in between."""
+    if not _on_desktop(ctx) or not any(r.get("only_on") for r in rows):
+        return await send(rows)
+    from app.browser_runs.logins import site_of
+
+    state: dict = {}
+    done, trace, downloads = 0, [], []
+    while done < len(rows) or not state:
+        bound = bool(rows[done].get("only_on"))
+        end = done + 1
+        while end < len(rows) and bool(rows[end].get("only_on")) == bound:
+            end += 1
+        if bound:
+            here = host_of(str((await _snapshot(ctx)).get("url") or ""))
+            site = str(rows[done]["only_on"])
+            if site_of(here) != site:
+                state = {**state, "ok": False, "wrong_site": here or "another site", "error": wrong_site_note(site, here)}
+                break
+        state = await send(rows[done:end])
+        ran = int(state.get("completed") or 0)
+        trace += [{**t, "i": int(t.get("i") or 0) + done} for t in state.get("trace") or [] if isinstance(t, dict)]
+        downloads += state.get("downloads") or []
+        done += ran if state.get("ok") is False else end - done
+        if state.get("ok") is False:
+            break
+    return {**state, "completed": done, "trace": trace, **({"downloads": downloads} if downloads else {})}
 
 
 async def _navigate(ctx, url: str) -> dict:
@@ -978,8 +1033,11 @@ async def replay(ctx, trace: dict, values: dict[str, str], heal: bool = False, a
         j = i
         while j < len(steps) and steps[j].get("kind") not in {"navigate", "goal", "approve", "check"}:
             j += 1
-        res = await _internal(ctx, "browser_replay", {"steps": steps[i:j]})
-        res = res if isinstance(res, dict) else {"ok": False, "error": str(res)[:300]}
+        async def send(rows: list[dict]) -> dict:
+            out = await _internal(ctx, "browser_replay", {"steps": rows})
+            return out if isinstance(out, dict) else {"ok": False, "error": str(out)[:300]}
+
+        res = await on_its_site(ctx, steps[i:j], send)
         if res.get("downloads"):
             from app.agent import computer_harness as computer
 
@@ -994,6 +1052,8 @@ async def replay(ctx, trace: dict, values: dict[str, str], heal: bool = False, a
         bad = i + completed
         failed = {"ok": False, "state": res, "completed": done, "mismatch": bool(res.get("mismatch")), "error": res.get("error"),
                   **({"healed": healed} if healed else {})}  # fmt: skip
+        if res.get("wrong_site"):
+            return {**failed, "wrong_site": res["wrong_site"]}
         if not heal or bad >= j or len(healed) >= MAX_HEALS or _blocked(res):
             return failed
         fix = await heal_step(ctx, trace, raw[bad], values, allow_final)
@@ -1280,8 +1340,10 @@ async def add_saved_login(user_id, host: str, vals: dict[str, str], agent_id=Non
     from app.browser_runs import logins
 
     saved = await logins.values_for(user_id, host, agent_id)
+    site = logins.site_of(host)
     for key, value in saved.items():
-        vals.setdefault(key, value)
+        if key not in vals or (site_bound(vals[key]) and site_bound(vals[key]) != site):
+            vals[key] = logins.SiteValue(value, site)
     return bool(saved)
 
 
@@ -1477,7 +1539,7 @@ async def _run_task(ctx, goal: str, url: str, values: dict | None, max_steps: in
                     save: bool, memory: dict) -> dict:  # fmt: skip
     """See the module docstring. Never raises: problems come back as ``fallback: true`` with the page.
     ``save=False`` (healing a saved run) keeps the run unsaved and returns its steps as ``_recorded``."""
-    vals = {str(k): str(v) for k, v in (values or {}).items() if v is not None}
+    vals = as_values(values)
     goal = str(goal or "").strip()
     if url:
         from app.browser_runs import logins
@@ -1676,6 +1738,11 @@ async def _run_task(ctx, goal: str, url: str, values: dict | None, max_steps: in
                     return _result(state, vals, ok=False, done=False, need_user=BOT_WALL_NEED, log=log_steps)
                 if state.get("use_gather"):
                     return _result(state, vals, ok=False, done=False, note=str(state.get("error") or ""), log=log_steps)
+                if state.get("wrong_site"):
+                    # The sign-in moved to another site. If the user saved one for it too, use that; else only they can say.
+                    if not await add_saved_login(user_id, str(state["wrong_site"]), vals, getattr(getattr(ctx, "agent", None), "id", None)):
+                        return _result(state, vals, ok=False, done=False, need_user=str(err or "")[:500], log=log_steps)
+                    err = "this page has its own saved sign-in, now in {{login_username}} and {{login_password}}. Fill them again"
                 if isinstance(err, list):
                     return _result(state, vals, ok=False, done=False, need_user="Missing values: " + ", ".join(err), log=log_steps)
                 warned = [str(w) for w in (state.get("warnings") or [])][:3] if ok else []
@@ -1875,7 +1942,7 @@ async def replay_named(ctx, name: str = "", url: str = "", skill_id: str = "", v
                        allow_final_action: bool = False, run_id: str = "", start_step: int = 1) -> dict:  # fmt: skip
     """browser_replay: run a saved flow (a finished browser_task, or a taught skill's DOM recording) by name, site
     or skill id, without model calls. On a mismatch it stops and returns the page so the caller continues."""
-    vals = {str(k): str(v) for k, v in (values or {}).items() if v is not None}
+    vals = as_values(values)
     user_id = getattr(getattr(ctx, "user", None), "id", None)
     if user_id is None:
         return {"ok": False, "error": "no user for saved runs"}
@@ -1922,6 +1989,8 @@ async def replay_named(ctx, name: str = "", url: str = "", skill_id: str = "", v
                       hint=(f"The saved run pauses at step {ask['step']} for the user's OK: \"{ask['text']}\". Ask the user that "
                             f"(ask_user), and only on a clear yes call browser_replay(run_id=\"{trace.get('id')}\", "
                             f"start_step={ask['step']}, same values) to continue; on no, stop and say so."))  # fmt: skip
+    elif rep.get("wrong_site"):
+        fields.update(need_user=str(rep.get("error") or "")[:500])
     elif not rep.get("ok"):
         fields.update(mismatch=bool(rep.get("mismatch")), error=scrub(str(rep.get("error") or ""), vals),
                       hint="The site changed. Continue from this page with browser_task (same goal) or browser_act.")  # fmt: skip

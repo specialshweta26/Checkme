@@ -20,6 +20,8 @@ import re
 import time
 from typing import Any
 
+from app.agent.fast_browser import as_values, bind_site
+
 log = logging.getLogger(__name__)
 
 MAX_STEPS = 25
@@ -73,7 +75,11 @@ def to_actions(model_actions: list, values: dict[str, str]) -> tuple[list[dict],
         elif kind == "scroll":
             out.append({"kind": "scroll", "dx": int(a.get("scroll_x") or 0), "dy": int(a.get("scroll_y") or 0)})
         elif kind == "type":
-            out.append({"kind": "type", "text": _sub(str(a.get("text") or ""), values)})
+            text = str(a.get("text") or "")
+            step = {"kind": "type", "text": _sub(text, values)}
+            for name in re.findall(r"\{\{(\w+)\}\}", text):
+                bind_site(step, values.get(name))
+            out.append(step)
         elif kind in ("keypress", "key"):
             keys = a.get("keys") or [a.get("key")]
             combo = _key(keys) if isinstance(keys, list) and len(keys) > 1 else _key(keys[0] if keys else "Enter")
@@ -160,10 +166,10 @@ async def computer_task(ctx, goal: str, values: dict | None = None, allow_final_
                         max_steps: int = MAX_STEPS) -> dict:
     """Do ``goal`` on the computer's browser by sight. Never raises."""
     from app.agent import usage
-    from app.agent.fast_browser import _log, _result, scrub
+    from app.agent.fast_browser import _act, _log, _result, scrub
     from app import llm_gateway
 
-    vals = {k: str(v) for k, v in (values or {}).items()}
+    vals = as_values(values)
     started = time.monotonic()
     state: dict = {}
     try:
@@ -219,9 +225,12 @@ async def computer_task(ctx, goal: str, values: dict | None = None, allow_final_
                     from app.agent.computer_harness import run_computer
 
                     if on_desktop:
-                        await run_computer(ctx, "browser_act", {"actions": _page_steps(actions)})
+                        did = await _act(ctx, _page_steps(actions))
                     else:
-                        await run_computer(ctx, "computer_act", {"actions": actions})
+                        did = await run_computer(ctx, "computer_act", {"actions": actions})
+                    if isinstance(did, dict) and did.get("wrong_site"):
+                        await _log("Stopped: another site", str(did.get("error") or ""), False, state)
+                        return _result(state, vals, ok=False, done=False, via="vision", need_user=str(did.get("error") or "")[:500])
                 state, image = await _screen(ctx)
                 await _log(_describe(actions, vals), f"step {step + 1} by sight" + (f"; skipped {', '.join(skipped)}" if skipped else ""),
                            True, state)  # fmt: skip

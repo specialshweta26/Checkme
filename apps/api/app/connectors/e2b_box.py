@@ -30,12 +30,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.config import get_settings
+from app.connectors import box_users
 from app.security import decrypt_json, encrypt
 from connector_core import ToolError
 
 log = logging.getLogger(__name__)
 
 DISPLAY = ":0"
+DESKTOP_USER = "user"  # E2B's own default: the desktop, agents' commands and files
 RESOLUTION = (1280, 900)
 WORKDIR = "/home/daytona"  # tools and prompts address the computer's home as /home/daytona on both backends
 STREAM_PORT = 6080
@@ -53,6 +55,7 @@ class _Live:
     sandbox_id: str
     stream_key: str = ""
     kept_alive: float = 0.0
+    separated: bool = False  # the browser has its own system user (box_users)
 
 
 _LIVE: dict[str, _Live] = {}
@@ -130,8 +133,13 @@ class E2BProcess:
     # Playwright on the desktop template needs its system libraries (installed via passwordless sudo).
     browser_deps = True
 
-    def __init__(self, sbx: Any):
+    def __init__(self, sbx: Any, user: str = "", browser_home: str = ""):
         self._sbx = sbx
+        self._user = user
+        self.root: E2BProcess | None = None  # for system packages, when this process has no admin rights itself
+        if browser_home:
+            self.browser_home = browser_home
+            self.root = E2BProcess(sbx, "root")
 
     async def exec(self, command: str, cwd: str | None = None, env: dict | None = None, timeout: int | None = 60):
         return await asyncio.to_thread(self._run, command, cwd, env, timeout)
@@ -140,9 +148,11 @@ class E2BProcess:
         sdk = _sdk()
         secs = int(timeout or 60)
         envs = {"DISPLAY": DISPLAY, **{str(k): str(v) for k, v in (env or {}).items()}}
+        who = {"user": self._user} if self._user else {}
         try:
             res = self._sbx.commands.run(
                 detach_background(command),
+                **who,
                 cwd=cwd or WORKDIR,
                 envs=envs,
                 timeout=secs,
@@ -164,12 +174,13 @@ class _Entry:
 class E2BFiles:
     """``sandbox.fs`` with Daytona's method names."""
 
-    def __init__(self, sbx: Any):
+    def __init__(self, sbx: Any, user: str = ""):
         self._sbx = sbx
+        self._who = {"user": user} if user else {}
 
     async def download_file(self, path: str) -> bytes:
         data = await asyncio.wait_for(
-            asyncio.to_thread(self._sbx.files.read, path, format="bytes", request_timeout=FILE_TIMEOUT),
+            asyncio.to_thread(self._sbx.files.read, path, format="bytes", request_timeout=FILE_TIMEOUT, **self._who),
             timeout=FILE_TIMEOUT + 5,
         )
         return bytes(data)
@@ -182,13 +193,13 @@ class E2BFiles:
 
             data = await asyncio.to_thread(Path(str(src)).read_bytes)
         await asyncio.wait_for(
-            asyncio.to_thread(self._sbx.files.write, dest, data, request_timeout=FILE_TIMEOUT),
+            asyncio.to_thread(self._sbx.files.write, dest, data, request_timeout=FILE_TIMEOUT, **self._who),
             timeout=FILE_TIMEOUT + 5,
         )
 
     async def list_files(self, path: str) -> list[_Entry]:
         items = await asyncio.wait_for(
-            asyncio.to_thread(self._sbx.files.list, path, request_timeout=FILE_TIMEOUT), timeout=FILE_TIMEOUT + 5
+            asyncio.to_thread(self._sbx.files.list, path, request_timeout=FILE_TIMEOUT, **self._who), timeout=FILE_TIMEOUT + 5
         )
         return [_Entry(name=getattr(i, "name", str(i)), is_dir=str(getattr(i, "type", "")).endswith("dir")) for i in items or []]
 
@@ -203,6 +214,10 @@ class E2BComputer:
         self._live = live
         self.process = E2BProcess(live.sbx)
         self.fs = E2BFiles(live.sbx)
+        self.separated = live.separated
+        if live.separated:
+            self.browser_process = E2BProcess(live.sbx, box_users.BROWSER_USER, box_users.BROWSER_HOME)
+            self.browser_fs = E2BFiles(live.sbx, box_users.BROWSER_USER)
 
     @property
     def id(self) -> str:
@@ -271,7 +286,28 @@ def _ensure_desktop(sbx: Any) -> None:
             sbx._start_xfce4()
         except Exception as exc:  # noqa: BLE001 - a bare X display still works for the browser
             log.warning("e2b xfce start failed: %s", type(exc).__name__)
-    _ok(sbx, f"sudo -n mkdir -p {WORKDIR} && sudo -n chown -R $(id -u):$(id -g) {WORKDIR} || mkdir -p {WORKDIR}")
+    try:
+        sbx.commands.run(f"mkdir -p {WORKDIR} && chown -h {DESKTOP_USER}: {WORKDIR}", user="root", cwd="/", timeout=20)
+    except (_sdk().CommandExitException, _sdk().TimeoutException) as exc:
+        log.warning("e2b: home folder not prepared: %s", type(exc).__name__)
+
+
+def _separate(sbx: Any) -> bool:
+    """Give the browser its own system user (box_users). False when this computer can't: then agents' commands are
+    refused while the user has saved sign-ins (daytona_box)."""
+    sdk = _sdk()
+    command = box_users.setup_command(DESKTOP_USER, WORKDIR)
+    try:
+        res = sbx.commands.run(command, user="root", cwd="/", timeout=120)
+        out, code = str(getattr(res, "stdout", "") or ""), int(getattr(res, "exit_code", 0) or 0)
+    except sdk.CommandExitException as exc:
+        out, code = _merge(getattr(exc, "stdout", ""), getattr(exc, "stderr", "")), 1
+    except Exception as exc:  # noqa: BLE001 - the computer still works; its commands are held back instead
+        out, code = type(exc).__name__, 1
+    if code == 0 and "separated" in out:
+        return True
+    log.warning("e2b: the browser could not be separated from agents' commands: %s", _scrub(out)[-300:])
+    return False
 
 
 def _ensure_stream(sbx: Any, key: str) -> str:
@@ -424,13 +460,14 @@ def _open(user_key: str, creds: dict) -> tuple[_Live, bool]:
         log.info("e2b: reconnected to sandbox %s in %.1fs", sandbox_id, time.monotonic() - started)
     _ensure_desktop(sbx)
     log.info("e2b: desktop ready on %s", DISPLAY)
+    separated = _separate(sbx)
     key = _ensure_stream(sbx, str(creds.get(CREDS_STREAM) or ""))
     new_id = str(getattr(sbx, "sandbox_id", "") or "")
     log.info("e2b: stream ready for sandbox %s after %.1fs", new_id, time.monotonic() - started)
     changed = creds.get(CREDS_ID) != new_id or creds.get(CREDS_STREAM) != key
     creds[CREDS_ID] = new_id
     creds[CREDS_STREAM] = key
-    live = _Live(sbx=sbx, sandbox_id=new_id, stream_key=key, kept_alive=time.monotonic())
+    live = _Live(sbx=sbx, sandbox_id=new_id, stream_key=key, kept_alive=time.monotonic(), separated=separated)
     _LIVE[user_key] = live
     _STATUS.pop(user_key, None)
     return live, changed

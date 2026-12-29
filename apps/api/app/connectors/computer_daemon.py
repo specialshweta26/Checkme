@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import queue
@@ -13,21 +14,24 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlparse
 
 HOST = "127.0.0.1"
 PORT = 18765
-VERSION = "46"
+VERSION = "47"
 _HOME = Path(os.environ.get("CHECKME_BROWSER_HOME") or "/tmp")
-SHOT = "/tmp/checkme-browser.png"
+SHOT = str(_HOME / "checkme-browser.png")
 PROFILE = str(_HOME / "profile")
 LAST = str(_HOME / "last.json")
 DOWNLOAD_DIR = Path(os.environ.get("CHECKME_DOWNLOADS") or "/tmp/checkme-downloads")
-_UPLOAD_ROOTS = ("/tmp", "/home", "/var/data", str(_HOME))
+_UPLOAD_ROOTS = ("/tmp", "/home", "/var/data")
 _UPLOAD_MAX_B = 25 * 1024 * 1024
 _downloads: list[dict] = []
 # Written by the API before it starts the daemon (locale, timezone, proxy, channel...). Read once, then deleted so
 # proxy credentials do not sit on disk. See docs/BROWSING.md.
-CONFIG_PATH = "/tmp/checkme_browser_config.json"
+CONFIG_PATH = str(_HOME / "checkme_browser_config.json")
+# "X-Lumio-Key: <key>", written by the API: other programs on this computer can't drive the browser without it.
+KEY_PATH = _HOME / "key"
 FRESH_MARK = str(_HOME / "profile" / ".checkme-created")
 VIEW_W = 1280
 VIEW_H = 800
@@ -902,9 +906,10 @@ def _locator(page, step, node):
     so a ref for a search box can never resolve to an unrelated link that merely contains the same word."""
     ref = str(step.get("ref") or step.get("selector") or "").strip()
     if ref and _REF.match(ref):
-        loc = page.locator(f'[data-checkme-ref="{ref}"]').first
-        if _has(loc):
-            return loc
+        for frame in _frames_of(page):  # the page itself, then its frames: a sign-in form often sits in one
+            loc = frame.locator(f'[data-checkme-ref="{ref}"]').first
+            if _has(loc):
+                return loc
         if node and node.get("name"):
             role = str(node.get("role") or "generic")
             try:
@@ -1523,6 +1528,8 @@ def _act_page(page, actions: list, verify: bool = False):
         data["completed"] = completed
         message = str(exc)[:400]
         data["error"] = f"step {completed + 1} failed: {message}"
+        if isinstance(exc, WrongSite):
+            data["wrong_site"], data["error"] = exc.here, message
         if message.startswith("mismatch"):
             data["mismatch"] = True
         data["hint"] = (
@@ -2198,6 +2205,8 @@ def safe_upload_path(raw: str) -> Path:
         raise RuntimeError(f"upload path is not usable: {text}") from None
     if not path.is_file():
         raise RuntimeError(f"upload file not found: {text}")
+    if os.environ.get("CHECKME_BROWSER_HOME") and _HOME.resolve() in path.parents:
+        raise RuntimeError("the browser's own files (cookies, sign-ins) can't be uploaded")
     allowed = False
     for root in _UPLOAD_ROOTS:
         try:
@@ -2290,6 +2299,51 @@ def _click_download(page, loc, node, step: dict) -> dict:
     raise RuntimeError("download did not start")
 
 
+class WrongSite(RuntimeError):
+    def __init__(self, site: str, here: str):
+        self.here = here or "another site"
+        super().__init__(
+            f"wrong site: the saved sign-in is for {site}, but this page is on {self.here}, so nothing was typed. If this is the "
+            f"right sign-in page, add a sign-in for {self.here} in Profile > Vault, or sign in there yourself."
+        )
+
+
+def _frame_host(frame) -> str:
+    """The host a frame's content comes from. A blank or inline frame belongs to the page around it."""
+    while frame is not None:
+        parts = urlparse(str(getattr(frame, "url", "") or ""))
+        if parts.scheme in {"http", "https"}:
+            return (parts.hostname or "").rstrip(".")
+        if parts.scheme not in {"", "about"}:
+            return ""
+        frame = getattr(frame, "parent_frame", None)
+    return ""
+
+
+def _typing_frame(page, loc=None):
+    """The frame the typed text would go to: the field's own, or the one that holds the cursor."""
+    if loc is not None:
+        handle = loc.element_handle(timeout=8000)
+        return handle.owner_frame() if handle else None
+    frame = page.main_frame
+    while True:
+        held = frame.evaluate_handle("() => document.activeElement").as_element()
+        inner = held.content_frame() if held else None
+        if inner is None:
+            return frame
+        frame = inner
+
+
+def check_site(page, step: dict, loc=None) -> None:
+    """A saved sign-in is typed only on the site it was saved for, in the page and in the frame that gets the text."""
+    site = str(step.get("only_on") or "").lower()
+    if not site:
+        return
+    for host in (_frame_host(page.main_frame), _frame_host(_typing_frame(page, loc))):
+        if host != site and not host.endswith("." + site):
+            raise WrongSite(site, host)
+
+
 def _act_step(page, step: dict) -> dict | None:
     kind = str(step.get("kind") or "").lower()
     ref = str(step.get("ref") or step.get("selector") or "").strip()
@@ -2304,6 +2358,9 @@ def _act_step(page, step: dict) -> dict | None:
         node = None
         if step.get("x") is None and kind not in {"press", "key", "scroll", "wait", "reload", "back", "forward"}:
             raise RuntimeError(f"ref {ref} is from an older page; take a new browser_snapshot")
+    if step.get("only_on") and loc is None and node is not None and node.get("x") is not None:
+        page.mouse.click(int(node["x"]), int(node["y"]))  # put the cursor in the field, so its frame can be checked
+    check_site(page, step, loc)
     if kind == "click":
         _click_target(page, loc, node, step.get("x"), step.get("y"))
     elif kind in {"dblclick", "double_click", "doubleclick"}:
@@ -2413,6 +2470,7 @@ def _desktop(page, actions: list):
         elif kind in {"rightclick", "contextclick", "context_click"}:
             page.mouse.click(int(step.get("x") or 0), int(step.get("y") or 0), button="right")
         elif kind in {"type", "fill"}:
+            check_site(page, step)
             page.keyboard.type(str(step.get("text") or ""))
         elif kind in {"key", "press"}:
             page.keyboard.press(str(step.get("key") or step.get("text") or "Enter"))
@@ -3327,6 +3385,16 @@ def _screen_shot():
         drain_browser_events()
 
 
+def _read_key() -> str:
+    try:
+        return KEY_PATH.read_text().partition(":")[2].strip()
+    except OSError:
+        return ""
+
+
+_KEY = _read_key()
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         return
@@ -3347,15 +3415,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _trusted(self) -> bool:
+        if not _KEY:
+            return True
+        return hmac.compare_digest((self.headers.get("X-Lumio-Key") or "").encode(), _KEY.encode())
+
     def do_GET(self):
         if self.path.startswith("/health"):
             last = {}
-            if Path(LAST).exists():
+            if self._trusted() and Path(LAST).exists():
                 try:
                     last = json.loads(Path(LAST).read_text() or "{}")
                 except Exception:
                     last = {}
             self._send(200, {"ok": True, "version": VERSION, "config": str(CONFIG.get("hash") or ""), **last})
+            return
+        if not self._trusted():
+            self._send(403, {"ok": False, "error": "not allowed"})
             return
         if self.path.startswith("/screen"):
             try:
@@ -3370,6 +3446,9 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"ok": False, "error": "not found"})
 
     def do_POST(self):
+        if not self._trusted():
+            self._send(403, {"ok": False, "error": "not allowed"})
+            return
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else b"{}"
         try:
@@ -3385,6 +3464,7 @@ class Handler(BaseHTTPRequestHandler):
                 200,
                 {
                     "ok": False,
+                    **({"wrong_site": exc.here} if isinstance(exc, WrongSite) else {}),
                     "error": str(exc)[:500],
                     "fallback": "computer_act",
                     "screenshot_path": SHOT if Path(SHOT).exists() else "",

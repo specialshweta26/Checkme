@@ -534,7 +534,7 @@ async def _file_bytes(fs, proc, path: str) -> bytes:
 
 async def _cache_shot(proc, fs) -> None:
     try:
-        remember_screen(await asyncio.wait_for(_file_bytes(fs, proc, "/tmp/checkme-browser.png"), timeout=20))
+        remember_screen(await asyncio.wait_for(_file_bytes(fs, proc, browser_shot(proc)), timeout=20))
     except Exception:  # noqa: BLE001
         pass
 
@@ -576,31 +576,52 @@ def _out(response) -> str:
 
 
 BROWSER_HOME = "/home/daytona/.checkme/browser"
-DAEMON_PY = f"{BROWSER_HOME}/checkme_browser_daemon.py"
-DETECT_PY = f"{BROWSER_HOME}/checkme_block_detect.py"
-LISTING_PY = f"{BROWSER_HOME}/checkme_listing_collect.py"
-PW_READY = f"{BROWSER_HOME}/pw-ready"
-DAEMON_LOG = f"{BROWSER_HOME}/daemon.log"
+DAEMON_FILE = "checkme_browser_daemon.py"
+
+
+def browser_home(proc) -> str:
+    """The browser's folder: its own system user's where the computer has one (box_users)."""
+    return str(getattr(proc, "browser_home", "") or BROWSER_HOME)
+
+
+def browser_shot(proc) -> str:
+    return f"{browser_home(proc)}/checkme-browser.png"
+
+
+def browser_side(sandbox) -> tuple[Any, Any]:
+    """(process, files) that belong to the browser: its own system user's, else the computer's only ones."""
+    return getattr(sandbox, "browser_process", None) or sandbox.process, getattr(sandbox, "browser_fs", None) or getattr(sandbox, "fs", None)
+
+
+def _curl_key(proc) -> str:
+    """The header that lets a command reach the browser daemon, read from a file so it is on no command line."""
+    return f"-H @{browser_home(proc)}/key"
+
+
 _MODULE_FAIL = re.compile(r"ModuleNotFoundError|No module named|ImportError", re.I)
 
 PLAYWRIGHT_INSTALL = (
     "python3 -m pip install -q playwright && python3 -m playwright install chromium"
-    f" && python3 -c 'from playwright.sync_api import sync_playwright' && mkdir -p {BROWSER_HOME} && touch {PW_READY}"
+    " && python3 -c 'from playwright.sync_api import sync_playwright'"
 )
-# E2B Desktop runs as a non-root user with passwordless sudo and lacks Chromium's system libraries.
+# E2B Desktop lacks Chromium's system libraries; they are installed as root (PLAYWRIGHT_LIBS), the rest as the browser's user.
 PLAYWRIGHT_INSTALL_DESKTOP = (
     "(python3 -m pip install -q --user playwright || python3 -m pip install -q --user --break-system-packages playwright)"
-    " && (python3 -m playwright install --with-deps chromium || python3 -m playwright install chromium)"
-    f" && python3 -c 'from playwright.sync_api import sync_playwright' && mkdir -p {BROWSER_HOME} && touch {PW_READY}"
+    " && python3 -m playwright install chromium"
+    " && python3 -c 'from playwright.sync_api import sync_playwright'"
 )
+
+
+# Run as root with the browser user's own Playwright, which knows the list for this system. $1 is that user's home.
+PLAYWRIGHT_LIBS = "PYTHONUSERBASE={base}/.local python3 -m playwright install-deps chromium"
 
 
 # Optional (BROWSER_CHANNEL=chrome): Google Chrome stable instead of the bundled Chromium, for a browser whose
 # brand and version match what most visitors use. Best effort: the daemon falls back to Chromium.
 CHROME_INSTALL = (
-    "test -x /usr/bin/google-chrome || ((command -v wget >/dev/null || sudo apt-get install -y -q wget)"
-    " && wget -q -O /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb"
-    " && sudo apt-get install -y -q /tmp/chrome.deb; rm -f /tmp/chrome.deb); test -x /usr/bin/google-chrome"
+    "test -x /usr/bin/google-chrome || (D=$(mktemp -d) && chmod 755 $D && (command -v wget >/dev/null || apt-get install -y -q wget)"
+    " && wget -q -O $D/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb"
+    " && apt-get install -y -q $D/chrome.deb; rm -rf $D); test -x /usr/bin/google-chrome"
 )
 
 
@@ -617,13 +638,24 @@ async def _ensure_playwright(proc, force: bool = False) -> None:
     if not force and await _playwright_import_ok(proc):
         return
     desktop = bool(getattr(proc, "browser_deps", False))
+    root = getattr(proc, "root", None)
     install = await _exec(proc, PLAYWRIGHT_INSTALL_DESKTOP if desktop else PLAYWRIGHT_INSTALL, 480 if desktop else 240)
+    if desktop:
+        if root is not None:
+            from pathlib import PurePosixPath
+
+            libs = await _exec(root, PLAYWRIGHT_LIBS.format(base=PurePosixPath(browser_home(proc)).parent), 480)
+        else:
+            libs = await _exec(proc, "python3 -m playwright install-deps chromium", 480)
+        if getattr(libs, "exit_code", 0) not in {0, None}:
+            log.warning("computer: browser libraries not installed: %s", _clip(_out(libs), 300))
     if getattr(install, "exit_code", 1) not in {0, None} or not await _playwright_import_ok(proc):
         raise ToolError("Could not install a browser in the computer sandbox. " + _clip(_out(install), 400))
-    if str(getattr(get_settings(), "browser_channel", "") or "").strip().lower() == "chrome" and getattr(proc, "browser_deps", False):
+    if str(getattr(get_settings(), "browser_channel", "") or "").strip().lower() == "chrome" and root is not None:
         ready = await _exec(proc, "test -f /tmp/checkme-chrome-tried && echo tried || echo no", 10)
         if "tried" not in _out(ready):
-            got = await _exec(proc, CHROME_INSTALL + "; touch /tmp/checkme-chrome-tried", 300)
+            got = await _exec(root, CHROME_INSTALL, 300)
+            await _exec(proc, "touch /tmp/checkme-chrome-tried", 10)
             if getattr(got, "exit_code", 1) not in {0, None}:
                 log.info("computer: Google Chrome install failed; using bundled Chromium")
 
@@ -669,13 +701,17 @@ async def _install_daemon(proc, fs=None, config: dict | None = None) -> None:
 
     from app.connectors import block_detect, computer_daemon, listing_collect
 
-    await _exec(proc, f"mkdir -p {BROWSER_HOME}", 8)
-    await _put_sandbox_file(proc, fs, DETECT_PY, FilePath(block_detect.__file__).read_bytes())
-    await _put_sandbox_file(proc, fs, LISTING_PY, FilePath(listing_collect.__file__).read_bytes())
-    await _put_sandbox_file(proc, fs, DAEMON_PY, FilePath(computer_daemon.__file__).read_bytes())
+    import secrets
+
+    home = browser_home(proc)
+    await _exec(proc, f"mkdir -p {home} && chmod 700 {home}", 8)
+    await _put_sandbox_file(proc, fs, f"{home}/checkme_block_detect.py", FilePath(block_detect.__file__).read_bytes())
+    await _put_sandbox_file(proc, fs, f"{home}/checkme_listing_collect.py", FilePath(listing_collect.__file__).read_bytes())
+    await _put_sandbox_file(proc, fs, f"{home}/{DAEMON_FILE}", FilePath(computer_daemon.__file__).read_bytes())
+    await _put_sandbox_file(proc, fs, f"{home}/key", f"X-Lumio-Key: {secrets.token_urlsafe(32)}\n".encode())
     if config is not None:
         # Read once by the daemon at start, then deleted (it may hold proxy credentials).
-        await _put_sandbox_file(proc, fs, "/tmp/checkme_browser_config.json", json.dumps(config).encode("utf-8"))
+        await _put_sandbox_file(proc, fs, f"{home}/checkme_browser_config.json", json.dumps(config).encode("utf-8"))
 
 
 _USER_TZ: dict[str, str] = {}
@@ -755,14 +791,15 @@ async def _ensure_daemon(proc, fs=None) -> None:
 
 def _daemon_boot_cmd(proc) -> str:
     env = str(getattr(proc, "daemon_env", "") or "")
+    home = browser_home(proc)
     inner = (
-        f"mkdir -p {BROWSER_HOME}; "
-        f"export CHECKME_BROWSER_HOME={BROWSER_HOME} PYTHONPATH={BROWSER_HOME}:${{PYTHONPATH:-}}; "
+        f"mkdir -p {home}; "
+        f"export CHECKME_BROWSER_HOME={home} PYTHONPATH={home}:${{PYTHONPATH:-}}; "
         f"{env}"
-        f"setsid nohup python3 {DAEMON_PY} >{DAEMON_LOG} 2>&1 & disown; "
+        f"setsid nohup python3 {home}/{DAEMON_FILE} >{home}/daemon.log 2>&1 & disown; "
         "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do "
         "curl -sf http://127.0.0.1:18765/health && exit 0; sleep 2; done; "
-        f"tail -n 80 {DAEMON_LOG}; exit 1"
+        f"tail -n 80 {home}/daemon.log; exit 1"
     )
     return "bash -c " + shlex.quote(inner)
 
@@ -770,7 +807,7 @@ def _daemon_boot_cmd(proc) -> str:
 async def _boot_daemon(proc, fs=None) -> Any:
     await _exec(proc, "pkill -f checkme_browser_daemon.py >/dev/null 2>&1 || true", 8)
     await _install_daemon(proc, fs, await _daemon_config())
-    present = await _exec(proc, f"test -s {DAEMON_PY} && echo HAS || echo MISSING", 8)
+    present = await _exec(proc, f"test -s {browser_home(proc)}/{DAEMON_FILE} && echo HAS || echo MISSING", 8)
     if "HAS" not in _out(present):
         raise ToolError("Computer browser did not start. Daemon file missing in sandbox.")
     return await _exec(proc, _daemon_boot_cmd(proc), 80)
@@ -995,7 +1032,7 @@ _CURL_NOT_SENT = {7, 26}
 INLINE_MAX_B64 = 96_000
 
 
-def inline_rpc_command(payload: dict, timeout: int) -> str | None:
+def inline_rpc_command(payload: dict, timeout: int, key: str = "") -> str | None:
     """One sandbox exec that pipes the JSON payload straight into curl (no upload round trip), or None if too big."""
     import base64
 
@@ -1003,7 +1040,7 @@ def inline_rpc_command(payload: dict, timeout: int) -> str | None:
     if len(blob) > INLINE_MAX_B64:
         return None
     return (
-        f"printf %s {blob} | base64 -d | curl -sS -m {max(15, timeout - 5)}"
+        f"printf %s {blob} | base64 -d | curl -sS -m {max(15, timeout - 5)} {key}"
         " -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:18765/"
     )
 
@@ -1011,9 +1048,9 @@ def inline_rpc_command(payload: dict, timeout: int) -> str | None:
 async def _browser_rpc_once(proc, payload: dict, timeout: int, fs=None) -> dict:
     import secrets as _secrets
 
-    command = inline_rpc_command(payload, timeout) if fast_rpc() else None
+    command = inline_rpc_command(payload, timeout, _curl_key(proc)) if fast_rpc() else None
     if command is None:
-        cmd_path = f"/tmp/checkme_cmd_{_secrets.token_hex(6)}.json"
+        cmd_path = f"{browser_home(proc)}/cmd_{_secrets.token_hex(6)}.json"
         try:
             await _put_sandbox_file(proc, fs, cmd_path, json.dumps(payload).encode())
         except Exception as exc:  # noqa: BLE001
@@ -1021,7 +1058,7 @@ async def _browser_rpc_once(proc, payload: dict, timeout: int, fs=None) -> dict:
         command = (
             "curl -sS -m "
             + str(max(15, timeout - 5))
-            + f" -H 'Content-Type: application/json' --data-binary @{cmd_path} http://127.0.0.1:18765/"
+            + f" {_curl_key(proc)} -H 'Content-Type: application/json' --data-binary @{cmd_path} http://127.0.0.1:18765/"
             + f"; rc=$?; rm -f {cmd_path}; exit $rc"
         )
     response = await proc.exec(command, timeout=timeout)
@@ -1081,7 +1118,7 @@ async def _pull_screen(proc, fs=None) -> bytes:
     try:
         response = await _exec(
             proc,
-            "bash -o pipefail -c 'curl -fsS --max-time 12 http://127.0.0.1:18765/screen | base64 -w0'",
+            f"bash -o pipefail -c 'curl -fsS {_curl_key(proc)} --max-time 12 http://127.0.0.1:18765/screen | base64 -w0'",
             20,
         )
         raw = decode_screen_b64(_out(response))
@@ -1093,7 +1130,7 @@ async def _pull_screen(proc, fs=None) -> bytes:
     # Keep the sandbox file as a fallback if the daemon's screenshot endpoint is
     # briefly unavailable, then fall back to this user's last good frame.
     try:
-        raw = await _file_bytes(fs, proc, "/tmp/checkme-browser.png")
+        raw = await _file_bytes(fs, proc, browser_shot(proc))
     except Exception as file_exc:  # noqa: BLE001
         cached = live_screen_png()
         if cached:
@@ -1133,7 +1170,7 @@ async def _boot_computer(proc, fs=None) -> dict:
 
 
 async def _computer_status(proc) -> dict:
-    ping = await _exec(proc, "curl -sf http://127.0.0.1:18765/health || echo DOWN", 8)
+    ping = await _exec(proc, f"curl -sf {_curl_key(proc)} http://127.0.0.1:18765/health || echo DOWN", 8)
     raw = _out(ping).strip()
     if "DOWN" in raw or '"version"' not in raw:
         return {"state": "suspended", "screenAvailable": False, "url": "", "title": "", "screen_agent": live_screen_agent()}
@@ -1443,7 +1480,7 @@ async def _e2b_screen_or_status(row, name: str) -> Any:
             sandbox = await e2b_box.existing_sandbox(row)
             if sandbox is not None:
                 try:
-                    page = await _computer_status(sandbox.process)
+                    page = await _computer_status(browser_side(sandbox)[0])
                     data["url"] = page.get("url") or ""
                     data["title"] = page.get("title") or ""
                 except Exception:  # noqa: BLE001
@@ -1498,6 +1535,9 @@ async def call_daytona(row, name: str, args: dict[str, Any]) -> Any:
         return result
     if server_box.needs_desktop(name):
         note = await _move_job_to_cloud(row, f"{name} needs a desktop")
+        return _with_note(await _call_computer(row, name, args), note)
+    if name in _COMMANDS and await _has_sign_ins(row):
+        note = await _move_job_to_cloud(row, "commands run apart from the user's saved sign-ins there")
         return _with_note(await _call_computer(row, name, args), note)
     try:
         result = await _call_computer(row, name, args)
@@ -1576,6 +1616,39 @@ async def _call_computer(row, name: str, args: dict[str, Any]) -> Any:
             _COMPUTER_BUSY.pop(busy_key, None)
 
 
+_COMMANDS = frozenset({"exec", "run_code"})
+_FILES = frozenset({"read_file", "read_bytes", "list_dir", "publish_file", "write_file"})
+
+
+async def _has_sign_ins(row) -> bool:
+    from app.browser_runs import logins
+
+    try:
+        return bool(await logins.list_logins(getattr(row, "user_id", None)))
+    except Exception as exc:  # noqa: BLE001 - can't tell: hold commands back rather than risk the sign-ins
+        log.warning("computer: saved sign-ins could not be checked: %s", type(exc).__name__)
+        return True
+
+
+async def _keep_from_sign_ins(row, sandbox, name: str, args: dict[str, Any]) -> None:
+    """A computer that can't give the browser its own system user: agents' commands could read the cookies there, so
+    they don't run while the user has saved sign-ins, and the browser's folder can't be read as files."""
+    if getattr(sandbox, "separated", False) or name not in _COMMANDS | _FILES:
+        return
+    if name in _FILES:
+        import posixpath
+
+        path = posixpath.normpath(posixpath.join("/home/daytona", str(args.get("path") or ".")))
+        if (path == BROWSER_HOME or path.startswith(BROWSER_HOME + "/")) and path != browser_shot(sandbox.process):
+            raise ToolError("That folder holds the browser's sign-ins, so it can't be opened.")
+        return
+    if await _has_sign_ins(row):
+        raise ToolError(
+            "This computer couldn't keep the user's saved sign-ins apart from commands, so commands and scripts don't run on it. "
+            "Restarting the computer may fix it. The browser and files still work."
+        )
+
+
 async def _invoke_daytona(row, name: str, args: dict[str, Any]) -> Any:
     if name == "write_analytics_report":
         from app.connectors.analytics_report import render_report
@@ -1603,10 +1676,10 @@ async def _invoke_daytona(row, name: str, args: dict[str, Any]) -> Any:
             raise ToolError("No live computer screen yet. Wake the computer first.")
         try:
             if name == "status":
-                data = await _computer_status(sandbox.process)
+                data = await _computer_status(browser_side(sandbox)[0])
                 data["screen_agent"] = live_screen_agent()
                 return data
-            return await _pull_screen(sandbox.process, getattr(sandbox, "fs", None))
+            return await _pull_screen(*browser_side(sandbox))
         except Exception as vis_exc:  # noqa: BLE001
             if name == "status":
                 return {"state": "suspended", "screenAvailable": False, "url": "", "title": "", "screen_agent": live_screen_agent()}
@@ -1632,24 +1705,25 @@ async def _invoke_daytona(row, name: str, args: dict[str, Any]) -> Any:
                 return {"ok": False, "skipped": "computer is not running"}
     client, sandbox = await _ensure_sandbox(row)
     try:
-        proc = sandbox.process
-        fs = getattr(sandbox, "fs", None)
+        proc, fs = sandbox.process, getattr(sandbox, "fs", None)
+        web, web_fs = browser_side(sandbox)  # the browser and its files, out of agents' reach
+        await _keep_from_sign_ins(row, sandbox, name, args)
         if name == "browser_warm":
             # Internal (not in DAYTONA_TOOLS): start or check the browser daemon (and restore saved cookies) so
             # the turn's first browser command does not pay for it.
-            await _ensure_daemon(proc, fs)
+            await _ensure_daemon(web, web_fs)
             return {"ok": True, "warm": True}
         if name == "boot" and getattr(sandbox, "provider", "") == "e2b":
             # The desktop and its stream are up: answer now so the UI can show the screen, and start the
             # browser (first run installs Playwright, which can take minutes) in the background.
-            _warm_browser_later(proc, fs)
+            _warm_browser_later(web, web_fs)
             data = {"ok": True, "state": "running", "screenAvailable": True, "url": "", "title": "Computer"}
             data["sandbox_id"] = getattr(sandbox, "id", None)
             data["provider"] = "e2b"
             data.update(sandbox.stream_urls())
             return data
         if name == "boot":
-            data = await _boot_computer(proc, fs)
+            data = await _boot_computer(web, web_fs)
             data["sandbox_id"] = getattr(sandbox, "id", None)
             data["provider"] = getattr(sandbox, "provider", "daytona")
             urls = getattr(sandbox, "stream_urls", None)
@@ -1678,19 +1752,19 @@ async def _invoke_daytona(row, name: str, args: dict[str, Any]) -> Any:
             }
         tab = str(args.get("tab") or "").strip()
         if name in {"browse_open", "browser_navigate"}:
-            return await _open_in_browser(proc, fs, safe_http_url(args.get("url") or ""), int(args.get("wait_ms") or 1200), tab)
+            return await _open_in_browser(web, web_fs, safe_http_url(args.get("url") or ""), int(args.get("wait_ms") or 1200), tab)
         if name == "browser_tabs":
-            return await _browser_rpc(proc, {"command": "tabs"}, 20, fs)
+            return await _browser_rpc(web, {"command": "tabs"}, 20, web_fs)
         if name == "browser_new_tab":
             url = str(args.get("url") or "").strip()
             payload = {"command": "new_tab", "url": safe_http_url(url) if url else "", "background": bool(args.get("background"))}
-            return await _browser_rpc(proc, payload, 180, fs)
+            return await _browser_rpc(web, payload, 180, web_fs)
         if name == "browser_switch_tab":
             if not tab:
                 raise ToolError("browser_switch_tab requires tab (see browser_tabs)")
-            return await _browser_rpc(proc, {"command": "switch_tab", "tab": tab}, 60, fs)
+            return await _browser_rpc(web, {"command": "switch_tab", "tab": tab}, 60, web_fs)
         if name == "browser_close_tab":
-            return await _browser_rpc(proc, {"command": "close_tab", "tab": tab}, 30, fs)
+            return await _browser_rpc(web, {"command": "close_tab", "tab": tab}, 30, web_fs)
         if name == "web_fetch":
             from app.connectors.browsing import cache_get
             from app.connectors.web_fetch import fetch_public_page, needs_real_browser
@@ -1705,7 +1779,7 @@ async def _invoke_daytona(row, name: str, args: dict[str, Any]) -> Any:
                 page = await fetch_public_page(url)
             except Exception as fetch_exc:  # noqa: BLE001 - e.g. httpx.ReadTimeout; never crash the turn
                 # The server could not reach it; the cloud browser often can (different network path).
-                shown = await _open_in_browser(proc, fs, url, tab=tab)
+                shown = await _open_in_browser(web, web_fs, url, tab=tab)
                 shown.setdefault("fetched_via", "browser")
                 if not shown.get("ok", True) and not shown.get("bot_wall"):
                     shown["error"] = (
@@ -1716,11 +1790,11 @@ async def _invoke_daytona(row, name: str, args: dict[str, Any]) -> Any:
             if needs_real_browser(page):
                 # JS apps (Google Maps, Search, listing sites) and blocked fetches: painting the server's static
                 # HTML shows an empty shell, so load the page for real and wait for it to render.
-                shown = await _open_in_browser(proc, fs, url, tab=tab)
+                shown = await _open_in_browser(web, web_fs, url, tab=tab)
                 shown.setdefault("fetched_via", "browser")
                 return shown
             shown = await _browser_rpc(
-                proc, {"command": "load_html", "html": page.get("html") or "", "url": page.get("url") or url}, 60, fs
+                web, {"command": "load_html", "html": page.get("html") or "", "url": page.get("url") or url}, 60, web_fs
             )
             shown["ok"] = page.get("ok", True)
             shown["url"] = page.get("url") or url
@@ -1729,17 +1803,17 @@ async def _invoke_daytona(row, name: str, args: dict[str, Any]) -> Any:
             shown["fetched_via"] = "network"
             return shown
         if name == "browser_search":
-            return await browser_search(proc, fs, str(args.get("query") or ""), int(args.get("count") or 8), args.get("engines"))
+            return await browser_search(web, web_fs, str(args.get("query") or ""), int(args.get("count") or 8), args.get("engines"))
         if name == "browser_snapshot":
-            return await _browser_rpc(proc, {"command": "snapshot", "tab": tab, "find": str(args.get("find") or "")[:120]}, 60, fs)
+            return await _browser_rpc(web, {"command": "snapshot", "tab": tab, "find": str(args.get("find") or "")[:120]}, 60, web_fs)
         if name == "browser_act":
             actions = args.get("actions")
             if isinstance(actions, str):
                 actions = json.loads(actions)
             if not isinstance(actions, list) or not actions:
                 raise ToolError("browser_act requires actions")
-            out = await _browser_rpc(proc, {"command": "act", "actions": actions, "tab": tab}, 90, fs)
-            _save_after_sign_in(proc, fs, out)
+            out = await _browser_rpc(web, {"command": "act", "actions": actions, "tab": tab}, 90, web_fs)
+            _save_after_sign_in(web, web_fs, out)
             return out
         if name == "browser_collect":
             try:
@@ -1755,40 +1829,40 @@ async def _invoke_daytona(row, name: str, args: dict[str, Any]) -> Any:
                 "with_reviews": bool(args.get("with_reviews")),
                 "offset": offset,
             }
-            return await _browser_rpc(proc, payload, 300, fs)
+            return await _browser_rpc(web, payload, 300, web_fs)
         if name == "browser_replay":
             # Internal: verified selector replay of a saved trace (app/agent/fast_browser.py).
             steps = args.get("steps")
             if not isinstance(steps, list) or not steps:
                 raise ToolError("browser_replay requires steps")
-            out = await _browser_rpc(proc, {"command": "replay", "steps": steps, "tab": tab}, 120, fs)
-            _save_after_sign_in(proc, fs, out)
+            out = await _browser_rpc(web, {"command": "replay", "steps": steps, "tab": tab}, 120, web_fs)
+            _save_after_sign_in(web, web_fs, out)
             return out
         if name == "browser_download":
             # Internal: fetch a file URL with the browser session's cookies (no click-through).
             url = safe_http_url(str(args.get("url") or ""))
             payload = {"command": "fetch_download", "url": url, "filename": str(args.get("filename") or "")[:180]}
-            return await _browser_rpc(proc, payload, 120, fs)
+            return await _browser_rpc(web, payload, 120, web_fs)
         if name == "browser_rec":
             # Internal: teach mode's DOM recorder (start / drain / stop).
             op = str(args.get("op") or "drain")
             if op not in {"start", "drain", "stop"}:
                 raise ToolError("browser_rec op must be start, drain or stop")
-            if args.get("only_if_running") and not await _daemon_up(proc):
+            if args.get("only_if_running") and not await _daemon_up(web):
                 # Teach mode never starts a browser the user did not open.
                 return {"ok": False, "skipped": "browser is not running"}
-            return await _browser_rpc(proc, {"command": f"rec_{op}"}, 30, fs)
+            return await _browser_rpc(web, {"command": f"rec_{op}"}, 30, web_fs)
         if name == "computer_observe":
-            return await _browser_rpc(proc, {"command": "observe", "tab": tab}, 60, fs)
+            return await _browser_rpc(web, {"command": "observe", "tab": tab}, 60, web_fs)
         if name in {"computer_act", "computer_control"}:
             actions = args.get("actions")
             if isinstance(actions, str):
                 actions = json.loads(actions)
             if not isinstance(actions, list) or not actions:
                 raise ToolError("computer_act requires actions")
-            return await _browser_rpc(proc, {"command": "desktop_act", "actions": actions}, 90, fs)
+            return await _browser_rpc(web, {"command": "desktop_act", "actions": actions}, 90, web_fs)
         if name == "browser_status":
-            return await _browser_rpc(proc, {"command": "status"}, 20, fs)
+            return await _browser_rpc(web, {"command": "status"}, 20, web_fs)
         if name in {"browser_handoff", "computer_handoff"}:
             return {
                 "ok": True,
@@ -1829,11 +1903,11 @@ async def _invoke_daytona(row, name: str, args: dict[str, Any]) -> Any:
                 "dy": int(args.get("dy") or 800),
                 "wait_ms": int(args.get("wait_ms") or 1500),
             }
-            return await _browser_cmd(proc, payload, 90, fs)
+            return await _browser_cmd(web, payload, 90, web_fs)
         if name == "browser_page_log":
-            return await _browser_rpc(proc, {"command": "page_log", "tab": str(args.get("tab") or "")}, 30, fs)
+            return await _browser_rpc(web, {"command": "page_log", "tab": str(args.get("tab") or "")}, 30, web_fs)
         if name == "browse_screenshot":
-            return await _browser_cmd(proc, {"action": "screenshot", "tab": str(args.get("tab") or "")}, 60, fs)
+            return await _browser_cmd(web, {"action": "screenshot", "tab": str(args.get("tab") or "")}, 60, web_fs)
         if name == "run_code":
             code = args["code"]
             runner = getattr(proc, "code_run", None)
@@ -1912,7 +1986,8 @@ async def _invoke_daytona(row, name: str, args: dict[str, Any]) -> Any:
 
             if not path or path in {".", "/"}:
                 raise ToolError("path is required")
-            data = await _file_bytes(fs, proc, path)
+            shot = path == browser_shot(web)
+            data = await _file_bytes(web_fs, web, path) if shot else await _file_bytes(fs, proc, path)
             if not data:
                 raise ToolError(f"sandbox file is empty: {path}")
             filename = str(args.get("filename") or FilePath(path).name or "file")
