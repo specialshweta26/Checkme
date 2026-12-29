@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { apiError, getMe, type Me } from "../lib";
 import { Brain } from "./Brain";
+import { MemorySetup } from "./MemorySetup";
 import { SharedMemory } from "./SharedMemory";
 import { PageHead } from "../components/PageHead";
 import { SelectBox } from "../components/SelectBox";
@@ -72,15 +73,16 @@ export default function KnowledgePage() {
         <div className="tasks-page wf-page">
           <PageHead
             page="knowledge"
-            lead={<>Choose where your agents&apos; memory is kept, and link a{" "} <a href="https://github.com/specialshweta26/Wiki_memory" target="_blank" rel="noreferrer">Memoryx</a> project so they can search your company&apos;s documents, wiki and knowledge graph with the <code>org_knowledge</code> tool, citing the file and page. A team&apos;s knowledge base is searched by every member&apos;s agents. Memoryx must be on a public https address that Lumio&apos;s server can reach (not localhost).</>}
+            lead={<>Choose where your agents&apos; memory is kept, and which company documents they can search. Both can use{" "}<a href="https://github.com/specialshweta26/Wiki_memory" target="_blank" rel="noreferrer">Memoryx</a>.</>}
           >
             <button className="btn" type="button" onClick={() => setEditing("new")} disabled={editing === "new"}>
-                Link a knowledge base
+                Link documents
               </button>
           </PageHead>
           {error ? <p className="err">{error}</p> : null}
-          {rows !== null ? <MemoryProviders knowledge={rows} /> : null}
-          <h2 className="kb-h2">Knowledge bases</h2>
+          {rows !== null ? <MemorySetup knowledge={rows} onChange={refresh} /> : null}
+          <h2 className="kb-h2">Company documents</h2>
+          <p className="faint kb-lead">Memoryx projects your agents can search. The one you connect for memory is listed here too.</p>
           {editing === "new" ? (
             <KBForm
               initial={EMPTY}
@@ -100,8 +102,8 @@ export default function KnowledgePage() {
           ) : rows.length === 0 && editing !== "new" ? (
             <div className="wf-section">
               <p className="muted">
-                Nothing linked yet. In Memoryx, open <strong>Projects</strong> and copy the project id (<code>ws_…</code>), then create a{" "}
-                <strong>service key</strong> with Read knowledge, Read memory and Write memory under Settings → API + MCP.
+                No documents linked yet. <strong>Link documents</strong> is for a team, or for a project you only want to search. For memory, use the
+                setup above.
               </p>
             </div>
           ) : (
@@ -328,108 +330,6 @@ function KBForm({ initial, teams, creating, onSave, onCancel }: { initial: Body;
           Cancel
         </button>
       </div>
-    </section>
-  );
-}
-
-type Providers = { default: string; agents: Record<string, string>; agent_list: { id: string; name: string }[]; options: { id: string; name: string; enabled: boolean }[] };
-
-async function providersCall(method = "GET", body?: unknown): Promise<Providers> {
-  const res = await fetch("/api/memory-providers", {
-    method,
-    credentials: "include",
-    cache: "no-store",
-    headers: body ? { "Content-Type": "application/json" } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(apiError(data, "Couldn't save the memory provider"));
-  return data as Providers;
-}
-
-// Where each agent's memory is kept (docs/ORG_KNOWLEDGE.md "Memory provider"). Lumio's own memory is always kept too.
-function MemoryProviders({ knowledge }: { knowledge: KB[] }) {
-  const [p, setP] = useState<Providers | null>(null);
-  const [error, setError] = useState("");
-  const [saved, setSaved] = useState("");
-  const load = useCallback(() => {
-    providersCall()
-      .then(setP)
-      .catch((e) => setError(e.message));
-  }, []);
-  useEffect(load, [load, knowledge.length]);
-  async function save(body: unknown, what: string) {
-    setError("");
-    setSaved("");
-    try {
-      const out = await providersCall("PUT", body);
-      setP((x) => (x ? { ...x, ...out } : x));
-      setSaved(what);
-    } catch (e: any) {
-      setError(e.message);
-    }
-  }
-  if (!p) return error ? <p className="err">{error}</p> : null;
-  const name = (v: string) => (v === "lumio" || !v ? "Lumio (built-in)" : p.options.find((o) => o.id === v)?.name || "Lumio (built-in)");
-  const usable = p.options.filter((o) => o.enabled);
-  return (
-    <section className="wf-section" aria-label="Memory provider">
-      <div className="wf-card-head">
-        <span>
-          <strong>Memory provider</strong>
-          <span className="faint">Where your agents save and recall what they learn about you</span>
-        </span>
-      </div>
-      <div className="kb-providers">
-        <div className={`kb-provider ${p.default === "lumio" ? "on" : ""}`}>
-          <strong>Lumio (built-in)</strong>
-          <span className="faint">Always on. People, facts and past chats, kept in Lumio. It is the fallback whenever another provider is slow or off.</span>
-        </div>
-        <div className={`kb-provider ${p.default !== "lumio" ? "on" : ""}`}>
-          <strong>Memoryx</strong>
-          <span className="faint">
-            Also keeps your saved memories, meeting notes, summaries of past work and finished conversations in a Memoryx project, and recalls them
-            before every reply. What you say is just for one agent is left out of the conversations. Admins of that Memoryx organisation can see them
-            under Agent activity.
-          </span>
-          {usable.length ? null : <span className="faint">Link a knowledge base below first.</span>}
-        </div>
-      </div>
-      <label className="wf-field">
-        <span>Default for all agents</span>
-        <SelectBox aria-label="Default for all agents" value={p.default} onChange={(e) => save({ default: e.target.value }, "Default saved.")}>
-          <option value="lumio">Lumio only</option>
-          {usable.map((o) => (
-            <option key={o.id} value={o.id}>
-              Lumio + Memoryx: {o.name}
-            </option>
-          ))}
-        </SelectBox>
-      </label>
-      {p.agent_list.length ? (
-        <div className="kb-agent-table" role="table" aria-label="Memory provider per agent">
-          {p.agent_list.map((a) => (
-            <label key={a.id} className="kb-agent-row" role="row">
-              <span role="cell">{a.name}</span>
-              <SelectBox aria-label={`Memory for ${a.name}`} value={p.agents[a.id] || ""} onChange={(e) => save({ agents: { [a.id]: e.target.value } }, `${a.name} saved.`)}>
-                <option value="">Use the default ({name(p.default)})</option>
-                <option value="lumio">Lumio only</option>
-                {usable.map((o) => (
-                  <option key={o.id} value={o.id}>
-                    Lumio + Memoryx: {o.name}
-                  </option>
-                ))}
-              </SelectBox>
-            </label>
-          ))}
-        </div>
-      ) : null}
-      {error ? <p className="err">{error}</p> : null}
-      {saved ? <p className="muted">{saved}</p> : null}
-      <p className="faint">
-        Memoryx keeps each person&apos;s memories apart by their Lumio account, so use a Memoryx <strong>service key</strong> with Write memory access.
-        An agent&apos;s own notes are kept apart from your other agents there too; with a personal key they stay in Lumio. Deleting your Lumio account also erases your memories there.
-      </p>
     </section>
   );
 }

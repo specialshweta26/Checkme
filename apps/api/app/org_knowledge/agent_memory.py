@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import KnowledgeBase, MemoryProvider, User, WorkspaceAgent
 from app.org_knowledge import service
+from app.security import encrypt
 
 log = logging.getLogger(__name__)
 
@@ -111,6 +112,54 @@ async def set_choice(db: AsyncSession, user: User, agent_id: Any, value: str) ->
         row.provider = MEMORYX if kb_id else LUMIO
         row.knowledge_base_id = kb_id
     await db.commit()
+
+
+NEEDED = {"memory:read": "Read memory", "memory:write": "Write memory"}
+
+
+async def connect(db: AsyncSession, user: User, body: dict, *, transport=None) -> dict:
+    """Set Memoryx up as the user's memory in one step: check the address and key, link the project and make it the
+    default for all of their agents. Nothing is stored unless every check passes.
+
+    Memoryx says what a key is, what it may do and which projects it opens, so the project is only asked for when there
+    is more than one: then the answer is {"projects": [...]} and the caller sends ``project_id`` with the same key."""
+    base_url = service.clean_base_url(body.get("base_url", ""))
+    key = str(body.get("api_key") or "").strip()
+    if not key:
+        raise service.KnowledgeError("Paste a Memoryx service key.")
+    if len(key) > 500 or any(c.isspace() for c in key):
+        raise service.KnowledgeError("That doesn't look like a Memoryx key (they start with lwk_).")
+    trial = KnowledgeBase(user_id=user.id, base_url=base_url, project_id="", key_enc=encrypt(key))  # never added to the session
+    me = await service.call(trial, "GET", service.ME_PATH, transport=transport, prefix="")
+    grant = me.get("key") if isinstance(me.get("key"), dict) else {}
+    kind = grant.get("kind")
+    if kind not in (service.SERVICE, service.PERSONAL):
+        raise service.KnowledgeError("Memoryx didn't say what kind of key this is. Update Memoryx, or make a service key.")
+    scopes = grant.get("scopes")  # None: the key may do everything
+    missing = [label for scope, label in NEEDED.items() if isinstance(scopes, list) and scope not in scopes]
+    if missing:
+        raise service.KnowledgeError(f"This key can't be used for memory: it doesn't have {' or '.join(missing)}. Make one with Read memory and Write memory in Memoryx.")
+
+    data = await service.call(trial, "GET", "/projects", transport=transport)
+    projects = [{"id": str(p["id"]), "name": str(p.get("name") or p["id"])[:80]} for p in data.get("projects") or [] if isinstance(p, dict) and p.get("id")]
+    if not projects:
+        raise service.KnowledgeError("The key works, but it can't open any project. Create one in Memoryx, or check the key's project limits.")
+    wanted = str(body.get("project_id") or "").strip()
+    if not wanted and len(projects) > 1:
+        return {"projects": projects}
+    project = next((p for p in projects if p["id"] == wanted), None) if wanted else projects[0]
+    if project is None:
+        raise service.KnowledgeError("The key works, but it can't open that project. Pick another one.")
+
+    # Connecting the same project again (a new key, say) updates the link instead of adding a second one.
+    rows = [r for r, _ in await service.visible(db, user)]
+    row = next((r for r in rows if r.team_id is None and r.base_url == base_url and r.project_id == project["id"]), None)
+    link = {"base_url": base_url, "project_id": project["id"], "api_key": key, "enabled": True}
+    row = await service.save(db, user, link if row is not None else {**link, "name": project["name"]}, row)
+    await service.test(db, row, transport=transport)  # records on the link that it worked, and clears an old problem
+    await set_choice(db, user, None, str(row.id))
+    return {"connected": str(row.id), "personal_key": kind == service.PERSONAL,
+            "documents": not isinstance(scopes, list) or "knowledge:read" in scopes, **await choices(db, user)}  # fmt: skip
 
 
 async def provider_for(db: AsyncSession, user: User, agent_id: Any = None) -> KnowledgeBase | None:

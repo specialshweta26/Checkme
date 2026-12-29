@@ -143,7 +143,7 @@ export function PluginEditor({ step, agentId, lead, focus, onChange }: { step: W
           onChange={(v) => set({ knowledge: v })}
           empty="No knowledge base is linked yet. Link one to search your documents, wiki and knowledge graph."
         />
-        <a href="/knowledge">Link a knowledge base</a>
+        <a href="/knowledge">Link documents</a>
       </Section>
 
       <Section id={focus === "database" ? "database" : "tools"} title="Tools, databases and APIs" icon="tools" focus={focus}>
