@@ -31,6 +31,7 @@ class FakeMemoryx:
         self.me_status = 200
         self.kind, self.down, self.lose_reply, self.memories, self.messages, self.seen, self.next = kind, False, False, {}, {}, [], 100
         self.facts: list[str] = []
+        self.profile = ""
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         path, body = request.url.path, json.loads(request.content or b"{}")
@@ -73,9 +74,9 @@ class FakeMemoryx:
         if tail in ("/memories", "/memories/search"):
             return httpx.Response(200, json={"ok": True, "memories": listed})
         if tail == "/context":
-            # As the real one packs it: facts, then memories, then messages, until the budget (4 characters a token) is full.
+            # As the real one packs it: profile, facts, memories, then messages, until the budget (4 characters a token) is full.
             said = [{"content": m["content"]} for m in self.messages.values() if m["who"] == who]
-            layers = {"facts": [{"content": f} for f in self.facts], "memories": listed, "messages": said}
+            layers = {"profile": [{"content": self.profile}] if self.profile else [], "facts": [{"content": f} for f in self.facts], "memories": listed, "messages": said}
             left, lines, result = body["maxTokens"] * 4, [], {}
             for layer, items in layers.items():
                 result[layer] = []
@@ -242,11 +243,13 @@ async def test_graph_facts_never_crowd_out_the_memory_that_answers(setup):
     ana, (_c, home) = await _user_with_agents(s.factory, "Home")
     await s.link(ana)
     s.remote.memories[900] = {"who": ("ws_1", str(ana.id)), "content": "Nadia is a colleague"}
+    s.remote.profile = "Ana runs the catalogue team. " * 48  # about 350 tokens, as a real one
     s.remote.facts = [f"The app module {i} " + "synchronises product data with the catalogue " * 8 for i in range(10)]
     async with s.factory() as db:
         before = await memoryx.recall(db, ana, home.id, "who is Nadia", transport=s.transport)
         found = await memoryx.search(db, ana, home.id, "who is Nadia", transport=s.transport)
-    assert "Nadia is a colleague" in before and "app module 0" in before  # the facts still come, after it and capped
+    # The facts still come, after it, with room beside a long profile, and capped.
+    assert "Nadia is a colleague" in before and all(f"app module {i}" in before for i in range(3))
     assert before.index("Nadia") < before.index("app module 0") and "app module 9" not in before
     assert [m["text"] for m in found["memories"]] == ["Nadia is a colleague"]
 
