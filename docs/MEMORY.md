@@ -97,7 +97,8 @@ than that column follow the user's default. Turning MemoryX off leaves what is t
    first, and a few long ones left no room for the memory that answers the question.
 2. Results are merged by id, then by near-identical text. The Postgres version wins, and anything deleted or replaced
    there is dropped.
-3. Quick turns that skip memory search today still skip it.
+3. Quick turns that skip memory search today still skip it. Other turns are told where the computer's browser was, if that
+   was in the same chat within six hours: the site and path only, not the rest of the address or the page's title.
 4. While it works, an agent can look again with `recall_memory`. A query (not a label) also asks MemoryX, for its memories
    and earlier messages, under the same two levels, time limit and rules about forgotten things. If MemoryX doesn't
    answer, the result says so, so the agent doesn't claim something was never mentioned.
