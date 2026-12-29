@@ -359,14 +359,12 @@ async def _migrate_chat_channel(conn) -> None:
 async def _migrate_agent_scope(conn) -> None:
     """Add per-agent columns and assign existing rows to each user's Chief."""
     from app.agents.scope import (
-        COPY_CHIEF_LETTA_SQL,
         INSERT_MISSING_CHIEF_SQL,
         PROMOTE_NAMED_CHIEF_SQL,
         backfill_statements,
         owner_by_user,
     )
 
-    await conn.execute(text("ALTER TABLE workspace_agents ADD COLUMN IF NOT EXISTS letta_agent_id VARCHAR(100)"))
     await conn.execute(text("ALTER TABLE memory_blocks ADD COLUMN IF NOT EXISTS agent_id UUID"))
     await conn.execute(text("ALTER TABLE memory_passages ADD COLUMN IF NOT EXISTS agent_id UUID"))
     await conn.execute(text("ALTER TABLE scheduled_tasks ADD COLUMN IF NOT EXISTS agent_id UUID"))
@@ -379,7 +377,6 @@ async def _migrate_agent_scope(conn) -> None:
     owners = owner_by_user([dict(row) for row in agent_rows])
     for statement, params in backfill_statements(owners):
         await conn.execute(text(statement), params)
-    await conn.execute(text(COPY_CHIEF_LETTA_SQL))
 
     for table in ("memory_passages", "memory_blocks"):
         leftover = (

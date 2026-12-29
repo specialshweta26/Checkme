@@ -78,7 +78,7 @@ docker compose up --build
 
 To sign in without Google or Microsoft while you work on the app, set `DEV_LOGIN=true` in `.env`: the sign-in page then shows **Continue with local demo account** (`demo@lumio.local`, no password). The API refuses it unless `PUBLIC_WEB_URL` is a local address, so it never exists on Render.
 
-Open [http://localhost:3000](http://localhost:3000). API is `localhost:8001` inside Compose (`8000` in the container). Optional Letta memory: `docker compose --profile letta up`.
+Open [http://localhost:3000](http://localhost:3000). API is `localhost:8001` inside Compose (`8000` in the container).
 
 API tests (from `apps/api`):
 

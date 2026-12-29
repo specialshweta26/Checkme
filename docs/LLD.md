@@ -105,13 +105,13 @@ erDiagram
 
 | Table | Keys / notes |
 | --- | --- |
-| `users` | `id`, email, timezone default `Asia/Kolkata`, optional `letta_agent_id` (mirror of Chief’s Letta id) |
+| `users` | `id`, email, timezone default `Asia/Kolkata` |
 | `accounts` | Unique `(provider, subject)`. `refresh_token_enc` |
 | `auth_sessions` | `expires_at`, `revoked` |
 | `connectors` | Unique `(user_id, slug)`. `kind` builtin\|mcp, `provider` gmail\|outlook\|mcp, `health` |
 | `server_cards` | PK `server_key` (`builtin:gmail`, `mcp:<hash>`). `core_tools`, `groups` JSON |
 | `tool_index` | Unique `(server_key, tool_name)`. `search_tsv` generated, HNSW on `embedding` |
-| `workspace_agents` | Named bot. `kind` `default` (Chief) or `custom`. Optional `letta_agent_id` — one Letta agent per workspace agent |
+| `workspace_agents` | Named bot. `kind` `default` (Chief) or `custom`. |
 | `chat_sessions` | `state` JSON. `agent_id` / `group_id` file the thread under one agent or one group |
 | `chat_messages` | `meta`: attachments, used_tools, pending_confirms, mail_threads, source |
 | `inbox_items` | Unique `(user_id, message_id)`. `to_header`, `cc_header`, `recipient_role` (`to`\|`cc`\|`bcc`). `classification` reply\|respond\|discard, `status` pending\|sent\|discarded |
@@ -128,7 +128,7 @@ erDiagram
 
 `init_db` uses `create_all` plus `ALTER TABLE … ADD COLUMN IF NOT EXISTS` patches (inbox headers, chat `agent_id` / `group_id`, and per-agent memory/routine columns). No separate migration tool.
 
-Startup backfill (`app/agents/scope.py`, applied from `db.py`): promote an existing agent named Chief to `kind=default` when the user has no default; insert Chief for users who still have unscoped memory, tasks, automations, or a legacy `users.letta_agent_id`; set `agent_id` on those rows to that user’s Chief and copy `users.letta_agent_id` onto Chief. Rows that already have an `agent_id` are left alone. Memory rows that still cannot be assigned are dropped. `memory_blocks` primary key becomes `(user_id, agent_id, label)`.
+Startup backfill (`app/agents/scope.py`, applied from `db.py`): promote an existing agent named Chief to `kind=default` when the user has no default; insert Chief for users who still have unscoped memory, tasks or automations; set `agent_id` on those rows to that user’s Chief. Rows that already have an `agent_id` are left alone. Memory rows that still cannot be assigned are dropped. `memory_blocks` primary key becomes `(user_id, agent_id, label)`.
 
 ## 5. HTTP API (FastAPI, prefix `/api`)
 
@@ -732,12 +732,9 @@ any agent when the question looks back (`_search_history`), people, episodes and
 
 **Meetings** read the user-level facts too (`standing.user_facts`), which include earlier meetings' notes.
 
-**Letta** (optional, `LETTA_BASE_URL`): each workspace agent has its own Letta agent, and Chief reuses the legacy
-`users.letta_agent_id`. Postgres is the master copy; Letta gets a copy of what is written.
-
 **Deleting an agent.** Custom agents can be deleted; Chief cannot. Delete removes that agent's own notes, blocks,
-scheduled tasks and automations. User-level memory stays. The remote Letta agent is deleted when its id is not Chief's
-shared id; a Letta outage does not block the local delete. Chat sessions stay with the old `agent_id`.
+scheduled tasks and automations. User-level memory stays.
+Chat sessions stay with the old `agent_id`.
 
 ## 12. Frontend behavior that matches the API
 

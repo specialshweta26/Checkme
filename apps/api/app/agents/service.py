@@ -460,17 +460,13 @@ async def update_agent(db: AsyncSession, user: User, agent_id: uuid.UUID, body: 
 async def delete_agent(db: AsyncSession, user: User, agent_id: uuid.UUID) -> None:
     """Remove a custom agent and the memory and routines that belong to it.
 
-    The default agent cannot be deleted. The remote Letta agent is deleted when
-    it is not Chief's shared id; a Letta outage does not block the local delete.
+    The default agent cannot be deleted.
     Chat sessions, jobs, and skills for this bot are removed too, so a deleted
     bot does not stay in the Daily Digest or in Recent.
     """
     row = await get_agent(db, user, agent_id)
     if row.kind == "default":
         raise AgentError("The default agent cannot be deleted.")
-    from app.agent.memory import forget_letta_agent
-
-    await forget_letta_agent(row, user)
     from app.memory_engine.memoryx import queue_erase_agent
 
     await queue_erase_agent(db, user, row.id)

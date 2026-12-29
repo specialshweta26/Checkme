@@ -1,4 +1,4 @@
-"""Working, episodic, semantic, and procedural memory without Neo4j or a live model."""
+"""Working, episodic, semantic, and procedural memory without a live model."""
 
 from types import SimpleNamespace
 from uuid import uuid4
@@ -8,7 +8,7 @@ import pytest
 from app.agent.memory import _assemble_memory
 from app.memory_engine.episodes import Episode, normalize_episodes
 from app.memory_engine.procedures import add_version
-from app.memory_engine.semantic import chunk_text, graph_configured
+from app.memory_engine.semantic import chunk_text
 from app.memory_engine.working import _merge, load_working, save_working
 
 
@@ -65,26 +65,6 @@ def test_episode_normalizer_drops_secrets_and_keeps_failures():
     assert len(rows) == 1
     assert rows[0]["outcome"] == "failed"
     assert rows[0]["observation"] == "login failed"
-
-
-def test_aura_database_name_replaces_the_default(monkeypatch):
-    from app.config import get_settings
-    from app.memory_engine.semantic import graph_database_name
-
-    settings = get_settings()
-    monkeypatch.setattr(settings, "neo4j_database", "", raising=False)
-    assert graph_database_name() == "neo4j"
-    monkeypatch.setattr(settings, "neo4j_database", "52cb8113", raising=False)
-    assert graph_database_name() == "52cb8113"
-
-
-def test_graph_stays_off_without_a_database(monkeypatch):
-    from app.config import get_settings
-
-    settings = get_settings()
-    monkeypatch.setattr(settings, "neo4j_uri", "", raising=False)
-    monkeypatch.setattr(settings, "neo4j_password", "", raising=False)
-    assert graph_configured() is False
 
 
 def test_documents_are_indexed_in_pages_and_kept_whole():

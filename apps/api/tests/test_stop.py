@@ -137,7 +137,7 @@ def env(monkeypatch):
         return {"text": "should not finish", "used_tools": []}
 
     monkeypatch.setattr(chat_routes, "run_deep_agent", slow_agent)
-    user = SimpleNamespace(id=uuid.uuid4(), letta_agent_id="x", timezone="Asia/Kolkata")
+    user = SimpleNamespace(id=uuid.uuid4(), timezone="Asia/Kolkata")
     yield SimpleNamespace(db=FakeDB(), user=user, agent=agent, calls=calls, redis=redis)
     run_cancel._RUNS.clear()
 

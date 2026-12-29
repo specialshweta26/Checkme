@@ -1,35 +1,12 @@
-"""Semantic memory: full documents in Postgres, searched with pgvector.
-
-Graphiti is called only when NEO4J_URI and NEO4J_PASSWORD are set. A missing graph
-database leaves the document store in place and does not fail the turn.
-"""
+"""Semantic memory: full documents in Postgres, searched with pgvector."""
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import os
 
 log = logging.getLogger(__name__)
 
 _CHUNK = 2000
-_TASKS: set[asyncio.Task] = set()
-_graph = None
-_graph_failed = False
-
-
-def graph_database_name() -> str:
-    """Aura's database is the instance id. A local server uses the default name neo4j."""
-    from app.config import get_settings
-
-    return (get_settings().neo4j_database or "").strip() or "neo4j"
-
-
-def graph_configured() -> bool:
-    from app.config import get_settings
-
-    settings = get_settings()
-    return bool((settings.neo4j_uri or "").strip() and (settings.neo4j_password or "").strip())
 
 
 def chunk_text(body: str, size: int = _CHUNK) -> list[str]:
@@ -94,70 +71,7 @@ async def store_document(
             )
         )
     await db.commit()
-    schedule_graph(text, title or source, str(user_id))
     return doc.id
-
-
-def schedule_graph(text: str, name: str, group: str) -> None:
-    if not graph_configured() or not (text or "").strip():
-        return
-    task = asyncio.create_task(_push_graph(text, name, group))
-    _TASKS.add(task)
-    task.add_done_callback(_TASKS.discard)
-
-
-async def _client():
-    global _graph, _graph_failed
-    if _graph is not None or _graph_failed or not graph_configured():
-        return _graph
-    from app.config import get_settings
-
-    settings = get_settings()
-    os.environ["GRAPHITI_TELEMETRY_ENABLED"] = "true" if settings.graphiti_telemetry_enabled else "false"
-    try:
-        from graphiti_core import Graphiti
-    except Exception as exc:  # noqa: BLE001
-        _graph_failed = True
-        log.info("graphiti is not available: %s", type(exc).__name__)
-        return None
-    try:
-        from graphiti_core.driver.neo4j_driver import Neo4jDriver
-
-        user = settings.neo4j_user or "neo4j"
-        database = graph_database_name()
-        driver = Neo4jDriver(settings.neo4j_uri, user, settings.neo4j_password, database=database)
-        client = Graphiti(settings.neo4j_uri, user, settings.neo4j_password, graph_driver=driver)
-        await client.build_indices_and_constraints()
-    except Exception as exc:  # noqa: BLE001
-        _graph_failed = True
-        log.info("graphiti connection skipped: %s", type(exc).__name__)
-        return None
-    _graph = client
-    return client
-
-
-async def _push_graph(text: str, name: str, group: str) -> None:
-    from datetime import datetime, timezone
-
-    try:
-        from graphiti_core.nodes import EpisodeType
-    except Exception:  # noqa: BLE001
-        EpisodeType = None
-    try:
-        client = await asyncio.wait_for(_client(), timeout=15)
-        if client is None:
-            return
-        kwargs = {
-            "name": (name or "memory")[:200],
-            "episode_body": text,
-            "source_description": f"lumio:{group}",
-            "reference_time": datetime.now(timezone.utc),
-        }
-        if EpisodeType is not None:
-            kwargs["source"] = EpisodeType.text
-        await asyncio.wait_for(client.add_episode(**kwargs), timeout=30)
-    except Exception as exc:  # noqa: BLE001
-        log.info("graphiti episode skipped: %s", type(exc).__name__)
 
 
 async def search_documents(db, user_id, agent_id, query: str, *, limit: int = 4) -> list[dict]:

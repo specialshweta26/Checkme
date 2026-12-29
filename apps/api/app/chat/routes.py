@@ -24,7 +24,6 @@ from app.agent.attachments import summarize_one
 from app.agent.confirm import read_confirm
 from app.agent.attachments import uploaded_images
 from app.agent.deep import run_deep_agent
-from app.agent.memory import seed_letta
 from app.agent.progress import ProgressReporter, read_progress, read_progress_draft, read_progress_session, valid_progress_id
 from app.agents import service as agents_service
 from app.cache import rate_limited
@@ -415,9 +414,6 @@ async def chat(
             agent_text = run_cancel.resume_prompt(resumed["text"], resumed["partial"], resumed["steps"]) + (
                 f"\n\nThe user says: {text}" if not quick.is_continue(text) else ""
             )
-
-    if not user.letta_agent_id:
-        background.add_task(seed_letta, user.id)
 
     request_id = random_token(12)
     public_uploads = [

@@ -2,28 +2,21 @@ from __future__ import annotations
 
 import logging
 import re
-import time
 import uuid
 from datetime import datetime, timezone
 
-import httpx
 from sqlalchemy import and_, delete, desc, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import get_settings
 from app.llm import embed_one
 from app.models import ChatMessage, ChatSession, MemoryBlock, MemoryPassage, User, WorkspaceAgent
-from connector_core.http import shared_client
 
 from app.memory_engine import standing  # noqa: E402
 from app.memory_engine.consolidate import effective_confidence  # noqa: E402
 
 log = logging.getLogger(__name__)
 
-_LETTA_TIMEOUT = httpx.Timeout(2.5, connect=0.8)
-_letta_skip_until = 0.0
-_LABEL = re.compile(r"^[A-Za-z0-9_-]{1,50}$")
 CORE_LABELS = ("prefs", "people", "voice", "work", "coding")
 PERSONA_LABELS = ("voice", "prefs", "voice_colleagues", "voice_external")
 STANDING_LABELS = ("people", "work", "learned")
@@ -50,121 +43,6 @@ _HISTORY_STOP = {
 }
 
 
-def _letta_down() -> bool:
-    return time.monotonic() < _letta_skip_until
-
-
-def _mark_letta_down() -> None:
-    global _letta_skip_until
-    _letta_skip_until = time.monotonic() + 600
-
-
-def _headers() -> dict:
-    key = get_settings().letta_api_key
-    return {"Authorization": f"Bearer {key}"} if key else {}
-
-
-async def ensure_letta_agent(user: User, workspace_agent=None) -> str | None:
-    """Return the Letta id for this workspace agent.
-
-    Called with only ``user``, this keeps the legacy one-agent path (Chief / login seed).
-    A custom workspace agent never reuses ``user.letta_agent_id`` — that id belongs to Chief.
-    """
-    s = get_settings()
-    if not s.letta_base_url:
-        return None
-    if workspace_agent is not None:
-        existing = getattr(workspace_agent, "letta_agent_id", None)
-        if existing:
-            return str(existing)
-        if getattr(workspace_agent, "kind", None) == "default" and user.letta_agent_id:
-            return user.letta_agent_id
-    elif user.letta_agent_id:
-        return user.letta_agent_id
-    if _letta_down():
-        return None
-    if workspace_agent is None:
-        name = f"user-{user.id}"
-        description = "Personal assistant with mail and connector tools"
-        persona = "Helpful personal assistant. Be concise. Never invent emails or events."
-    else:
-        name = f"ws-{getattr(workspace_agent, 'id', user.id)}"
-        title = getattr(workspace_agent, "name", None) or "agent"
-        description = f"{title} for user {user.id}"
-        persona = (getattr(workspace_agent, "instructions", None) or "").strip()
-        if not persona:
-            persona = "Helpful personal assistant. Be concise. Never invent emails or events."
-        persona = persona[:2000]
-    body = {
-        "name": name,
-        "description": description,
-        "memory_blocks": [
-            {"label": "human", "value": f"Name: {user.display_name}. Email: {user.email}."},
-            {"label": "persona", "value": persona},
-        ],
-        "llm_config": {"model": s.letta_agent_model or s.openai_model, "model_endpoint_type": "openai"},
-    }
-    try:
-        resp = await shared_client().post(
-            f"{s.letta_base_url}/v1/agents", json=body, headers=_headers(), timeout=_LETTA_TIMEOUT
-        )
-        if resp.status_code >= 400:
-            log.warning("letta create agent failed: %s", resp.text[:200])
-            _mark_letta_down()
-            return None
-        agent_id = resp.json().get("id") or resp.json().get("agent_id")
-        return str(agent_id) if agent_id else None
-    except Exception as exc:  # noqa: BLE001
-        log.warning("letta unavailable: %s", exc)
-        _mark_letta_down()
-        return None
-
-
-async def seed_letta(user_id: uuid.UUID) -> None:
-    """Create Chief's Letta agent and mirror its id onto ``users.letta_agent_id``."""
-    from app.agents.service import ensure_default_agent
-    from app.db import SessionLocal
-
-    async with SessionLocal() as db:
-        user = await db.get(User, user_id)
-        if user is None:
-            return
-        chief = await ensure_default_agent(db, user)
-        if not chief.letta_agent_id and user.letta_agent_id:
-            chief.letta_agent_id = user.letta_agent_id
-        if chief.letta_agent_id:
-            if not user.letta_agent_id:
-                user.letta_agent_id = chief.letta_agent_id
-            await db.commit()
-            return
-        agent_id = await ensure_letta_agent(user, chief)
-        if agent_id:
-            chief.letta_agent_id = agent_id
-            user.letta_agent_id = agent_id
-            await db.commit()
-
-
-async def forget_letta_agent(agent, user=None) -> None:
-    """Best-effort remote delete. Never deletes the id stored on the user row (Chief's)."""
-    letta_id = getattr(agent, "letta_agent_id", None)
-    if not letta_id:
-        return
-    shared = getattr(user, "letta_agent_id", None) if user is not None else None
-    if shared and shared == letta_id:
-        return
-    s = get_settings()
-    if not s.letta_base_url or _letta_down():
-        return
-    try:
-        resp = await shared_client().delete(
-            f"{s.letta_base_url}/v1/agents/{letta_id}", headers=_headers(), timeout=_LETTA_TIMEOUT
-        )
-        if resp.status_code >= 400 and resp.status_code != 404:
-            log.warning("letta delete agent failed: %s", resp.text[:200])
-    except Exception as exc:  # noqa: BLE001
-        log.warning("letta delete unavailable: %s", exc)
-
-
 async def _memory_agent(db: AsyncSession, user: User, agent_id=None, agent=None):
     if agent is not None and getattr(agent, "id", None):
         owner = getattr(agent, "user_id", None)
@@ -182,170 +60,6 @@ async def _memory_agent(db: AsyncSession, user: User, agent_id=None, agent=None)
     from app.agents.service import ensure_default_agent
 
     return await ensure_default_agent(db, user)
-
-
-async def _ensure_saved_letta(db: AsyncSession, user: User, agent) -> str | None:
-    if agent is None:
-        return None
-    current = getattr(agent, "letta_agent_id", None)
-    dirty = False
-    if not current and getattr(agent, "kind", None) == "default" and user.letta_agent_id:
-        agent.letta_agent_id = user.letta_agent_id
-        current = agent.letta_agent_id
-        dirty = True
-    if current:
-        if getattr(agent, "kind", None) == "default" and not user.letta_agent_id:
-            user.letta_agent_id = current
-            dirty = True
-        if dirty:
-            await db.commit()
-        return str(current)
-    created = await ensure_letta_agent(user, agent)
-    if not created:
-        return None
-    agent.letta_agent_id = created
-    if getattr(agent, "kind", None) == "default":
-        user.letta_agent_id = created
-    await db.commit()
-    return created
-
-
-def _block_lines(data: dict) -> list[str]:
-    blocks = data.get("memory", {}).get("blocks") or data.get("memory_blocks") or []
-    lines = []
-    for block in blocks:
-        label = block.get("label") or block.get("name")
-        value = (block.get("value") or "")[:400]
-        if value:
-            lines.append(f"{label}: {value}")
-    return lines
-
-
-def _passage_lines(data) -> list[str]:
-    if isinstance(data, list):
-        items = data
-    elif isinstance(data, dict):
-        items = data.get("passages") or data.get("results") or data.get("archival_memory") or []
-    else:
-        items = []
-    lines = []
-    for item in items:
-        if isinstance(item, str) and item.strip():
-            lines.append(item.strip())
-        elif isinstance(item, dict):
-            value = item.get("text") or item.get("content") or ""
-            if value:
-                lines.append(str(value))
-    return lines
-
-
-async def _read_letta(agent, query: str) -> str | None:
-    s = get_settings()
-    letta_id = getattr(agent, "letta_agent_id", None) if agent is not None else None
-    if not s.letta_base_url or not letta_id or _letta_down():
-        return None
-    try:
-        resp = await shared_client().get(
-            f"{s.letta_base_url}/v1/agents/{letta_id}", headers=_headers(), timeout=_LETTA_TIMEOUT
-        )
-        if resp.status_code >= 400:
-            log.warning("letta read failed: %s", resp.text[:200])
-            return None
-        lines = _block_lines(resp.json())
-        try:
-            archival = await shared_client().get(
-                f"{s.letta_base_url}/v1/agents/{letta_id}/archival-memory",
-                params={"query": (query or "")[:200], "limit": 4},
-                headers=_headers(),
-                timeout=_LETTA_TIMEOUT,
-            )
-            if archival.status_code < 400:
-                for value in _passage_lines(archival.json())[:4]:
-                    lines.append(f"memory: {value[:400]}")
-        except Exception as exc:  # noqa: BLE001
-            log.warning("letta archival read failed: %s", exc)
-        return "\n".join(lines) if lines else None
-    except Exception as exc:  # noqa: BLE001
-        log.warning("letta read failed: %s", exc)
-        _mark_letta_down()
-        return None
-
-
-async def _write_letta_passage(agent, text: str) -> None:
-    s = get_settings()
-    letta_id = getattr(agent, "letta_agent_id", None) if agent is not None else None
-    if not s.letta_base_url or not letta_id or _letta_down() or not text:
-        return
-    try:
-        resp = await shared_client().post(
-            f"{s.letta_base_url}/v1/agents/{letta_id}/archival-memory",
-            json={"text": text},
-            headers=_headers(),
-            timeout=_LETTA_TIMEOUT,
-        )
-        if resp.status_code >= 400:
-            log.warning("letta archival write failed: %s", resp.text[:200])
-    except Exception as exc:  # noqa: BLE001
-        log.warning("letta archival write unavailable: %s", exc)
-
-
-async def _write_letta_block(agent, label: str, value: str) -> None:
-    s = get_settings()
-    letta_id = getattr(agent, "letta_agent_id", None) if agent is not None else None
-    if not s.letta_base_url or not letta_id or _letta_down() or not _LABEL.match(label or ""):
-        return
-    try:
-        resp = await shared_client().patch(
-            f"{s.letta_base_url}/v1/agents/{letta_id}/core-memory/blocks/{label}",
-            json={"value": value or ""},
-            headers=_headers(),
-            timeout=_LETTA_TIMEOUT,
-        )
-        if resp.status_code == 404:
-            resp = await shared_client().post(
-                f"{s.letta_base_url}/v1/agents/{letta_id}/core-memory/blocks",
-                json={"label": label, "value": value or ""},
-                headers=_headers(),
-                timeout=_LETTA_TIMEOUT,
-            )
-        if resp.status_code >= 400:
-            log.warning("letta block write failed: %s", resp.text[:200])
-    except Exception as exc:  # noqa: BLE001
-        log.warning("letta block write unavailable: %s", exc)
-
-
-async def _forget_letta_text(agent, snippet: str) -> None:
-    s = get_settings()
-    letta_id = getattr(agent, "letta_agent_id", None) if agent is not None else None
-    needle = (snippet or "").strip()[:200]
-    if not s.letta_base_url or not letta_id or _letta_down() or not needle:
-        return
-    try:
-        archival = await shared_client().get(
-            f"{s.letta_base_url}/v1/agents/{letta_id}/archival-memory",
-            params={"query": needle, "limit": 8},
-            headers=_headers(),
-            timeout=_LETTA_TIMEOUT,
-        )
-        if archival.status_code >= 400:
-            return
-        items = archival.json()
-        if isinstance(items, dict):
-            items = items.get("passages") or items.get("results") or items.get("archival_memory") or []
-        for item in items if isinstance(items, list) else []:
-            if not isinstance(item, dict):
-                continue
-            mid = item.get("id") or item.get("memory_id")
-            body = str(item.get("text") or item.get("content") or "")
-            if not mid or needle.lower() not in body.lower():
-                continue
-            await shared_client().delete(
-                f"{s.letta_base_url}/v1/agents/{letta_id}/archival-memory/{mid}",
-                headers=_headers(),
-                timeout=_LETTA_TIMEOUT,
-            )
-    except Exception as exc:  # noqa: BLE001
-        log.warning("letta archival delete unavailable: %s", exc)
 
 
 def historical_intent(query: str) -> bool:
@@ -800,22 +514,6 @@ async def load_memory(db: AsyncSession, user: User, query: str, agent=None, task
     if historical_intent(query or ""):
         history = await _search_history(db, user.id, owner.id, query)
     assembled = _assemble_memory(list(blocks), facts, history)
-    if getattr(owner, "letta_agent_id", None) and not _letta_down():
-        letta_text = await _read_letta(owner, query)
-        if letta_text:
-            extra = []
-            blob = assembled.lower()
-            for line in letta_text.splitlines():
-                stripped = line.strip()
-                if not stripped or stripped.lower().startswith("memory:"):
-                    continue
-                if stripped.lower() in blob:
-                    continue
-                extra.append(stripped)
-            if extra:
-                assembled = (assembled + ("\n" if assembled else "") + "\n".join(extra)).strip()
-            elif not assembled:
-                assembled = letta_text
     try:
         from app.memory_engine.entities import people_context
 
@@ -1011,7 +709,6 @@ async def remember(
     if not supersedes_id:
         same = await _same_claim(db, user_id, owner.id, subject_entity_id, predicate, scope)
         supersedes_id = same.id if same is not None else None
-    await _ensure_saved_letta(db, user, owner)
     vec = None
     try:
         vec = await embed_one(text)
@@ -1074,9 +771,6 @@ async def remember(
     except Exception:  # noqa: BLE001 - the fact is saved; only the change log missed it
         log.info("memory change log skipped", exc_info=True)
         await db.rollback()
-    if retired is not None:
-        await _forget_letta_text(owner, retired.text or "")
-    await _write_letta_passage(owner, text)
     # Facts live only in memory_passages. They used to be copied into semantic_documents too, which recalled every
     # fact a second time under "Knowledge" and left a copy behind on forget.
     return row
@@ -1091,7 +785,6 @@ async def retire_fact(db: AsyncSession, user: User, agent, fact_id: int) -> bool
         return False
     row.status = STATUS_SUPERSEDED
     await db.commit()
-    await _forget_letta_text(owner, row.text or "")
     return True
 
 
@@ -1113,9 +806,7 @@ async def upsert_core(db: AsyncSession, user_id: uuid.UUID, label: str, value: s
         db.add(MemoryBlock(user_id=user_id, agent_id=owner.id, label=label, value=value))
     else:
         row.value = value
-    await _ensure_saved_letta(db, user, owner)
     await db.commit()
-    await _write_letta_block(owner, label, value)
 
 
 def _need_db(ctx) -> dict | None:
@@ -1165,7 +856,7 @@ async def _remember_for_agent_only(db: AsyncSession, user: User, agent, body: st
     return {"ok": True, "saved": True, "kind": "passage", "shared": False, "only_for": agent.name, "text": body}
 
 
-async def recall_memory(ctx, query: str = "", label: str = "") -> dict:
+async def recall_memory(ctx, query: str = "", label: str = "", *, transport=None) -> dict:
     missing = _need_db(ctx)
     if missing:
         return missing
@@ -1195,7 +886,32 @@ async def recall_memory(ctx, query: str = "", label: str = "") -> dict:
         }
         for r in rows
     ]
-    return {"blocks": block_rows, "passages": passages}
+    out = {"blocks": block_rows, "passages": passages}
+    if q and not tag:
+        out.update(await _long_term(ctx, owner, q, [row["text"] or "" for row in (*block_rows, *passages)], transport=transport))
+    return out
+
+
+async def _long_term(ctx, owner, query: str, known: list[str], *, transport=None) -> dict:
+    """What Memoryx adds to a look-up, for an agent whose memory provider it is. Lumio's own result never waits for more
+    than its time limit, and is returned alone when Memoryx fails."""
+    from app.agent.injection import guard
+    from app.memory_engine import memoryx
+
+    try:
+        found = await memoryx.search(ctx.db, ctx.user, owner.id, query, "\n".join(known), transport=transport)
+    except Exception:  # noqa: BLE001
+        log.info("memoryx search failed", exc_info=True)
+        return {}
+    if found is None:
+        return {}
+    out: dict = {}
+    if found.pop("missed"):
+        out["long_term_note"] = "Long-term memory (Memoryx) didn't fully answer, so something may be missing. Don't say it was never mentioned."
+    if found["memories"] or found["messages"]:
+        # Earlier messages can quote mail or web pages, so they are checked like any other outside text.
+        out["long_term"] = guard(found, "long-term memory (Memoryx)", ctx)
+    return out
 
 
 async def _forget_everywhere(db: AsyncSession, user: User, owner, needle: str) -> list[str]:
@@ -1240,7 +956,6 @@ async def _forget_everywhere(db: AsyncSession, user: User, owner, needle: str) -
     for row in facts:
         row.status = STATUS_DELETED
         removed.append(f"fact:{row.id}")
-        await _forget_letta_text(owner, row.text or "")
     for block in await _visible_blocks(db, user, owner):
         lines = (block.value or "").splitlines()
         kept = [line for line in lines if low not in line.lower()]
@@ -1338,7 +1053,6 @@ async def forget_memory(ctx, memory_id: str = "", label: str = "", text: str = "
                 forgotten.append(row.text or "")
                 removed.append(f"passage:{pid}")
                 await standing.scrub_old_notes(ctx.db, ctx.user.id, row.text or "")
-                await _forget_letta_text(owner, row.text or "")
     snippet = (text or "").strip()
     if snippet and not memory_id and not tag:
         removed += await _forget_everywhere(ctx.db, ctx.user, owner, snippet)

@@ -73,10 +73,6 @@ def outside(monkeypatch):
     monkeypatch.setattr("app.cache.get_redis", lambda: NoRedis())
     monkeypatch.setattr(e2b_box, "kill_user_sandboxes", lambda uid: killed.append(uid) or 1)
 
-    async def no_letta(agent, user=None):
-        return None
-
-    monkeypatch.setattr("app.agent.memory.forget_letta_agent", no_letta)
     return type("O", (), {"files": files, "deleted": deleted, "killed": killed})
 
 

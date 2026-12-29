@@ -215,7 +215,7 @@ flowchart LR
   API --> MinIO[(MinIO)]
 ```
 
-Docker Compose: Next (3000), API (8001→8000), Postgres+pgvector, Redis, MinIO. Optional Letta profile. API `--reload` mounts `apps/api/app`.
+Docker Compose: Next (3000), API (8001→8000), Postgres+pgvector, Redis, MinIO. API `--reload` mounts `apps/api/app`.
 
 ### Render (`main` branch)
 
@@ -255,7 +255,7 @@ If a tool 401s, the connector is marked `auth_expired` and the user reconnects f
 | `server_cards`, `tool_index` | Shared catalog (embeddings reused across users of the same server) |
 | `chat_sessions`, `chat_messages` | Transcript + meta (attachments, mail_threads, confirms) |
 | `inbox_items` | Triage cards (`to_header`, `cc_header`, `recipient_role`) |
-| `workspace_agents` | Named agents. Chief is `kind=default`. Each has its own Letta id when Letta is on |
+| `workspace_agents` | Named agents. Chief is `kind=default`. |
 | `scheduled_tasks`, `automations` | Later work, owned by the agent that created them |
 | `memory_blocks`, `memory_passages` | The user's memory, shared by their agents, plus notes for one agent only (LLD §11) |
 | `commitments`, `admin_items` | Staff extractions |

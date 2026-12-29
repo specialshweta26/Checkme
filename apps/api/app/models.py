@@ -45,7 +45,6 @@ class User(Base):
     display_name: Mapped[str] = mapped_column(String(200), default="")
     primary_provider: Mapped[str] = mapped_column(String(20))
     timezone: Mapped[str] = mapped_column(String(64), default="Asia/Kolkata")
-    letta_agent_id: Mapped[str | None] = mapped_column(String(100))
     coder_seeded: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     # Set by an admin (docs/ADMIN.md): a suspended user can't sign in, chat or run tasks until it is cleared.
@@ -418,7 +417,6 @@ class WorkspaceAgent(Base):
     pinned: Mapped[bool] = mapped_column(Boolean, default=False)
     archived: Mapped[bool] = mapped_column(Boolean, default=False)
     unread: Mapped[bool] = mapped_column(Boolean, default=False)
-    letta_agent_id: Mapped[str | None] = mapped_column(String(100))
     # Lessons the user accepted (app/quality/lessons.py): [{id, text, source, at}]. Added to the agent's prompt after
     # its own instructions, which stay exactly as the user wrote them.
     lessons: Mapped[list] = mapped_column(JSONB, default=list)
@@ -1111,7 +1109,7 @@ class JobTraceStep(Base):
 
 
 class MemoryPassage(Base):
-    """A standing fact (a claim) about the user's world. Postgres is canonical; Letta is optional write-through.
+    """A standing fact (a claim) about the user's world. Postgres is canonical.
 
     Memory belongs to the user: a fact with scope "user" is read by all of that user's agents (agent_id only records
     which agent wrote it). Scope "agent" is a note about how one agent works, read by that agent only. "user_shared"

@@ -10,7 +10,6 @@ from app.agent import memory
 from app.agent.deep import RunContext, run_staff
 from app.agent.staff import dispatch
 from app.agents.scope import (
-    COPY_CHIEF_LETTA_SQL,
     INSERT_MISSING_CHIEF_SQL,
     PROMOTE_NAMED_CHIEF_SQL,
     SCOPED_TABLES,
@@ -135,20 +134,11 @@ class _MemoryDB:
 
 
 @pytest.fixture(autouse=True)
-def _quiet_letta(monkeypatch):
-    memory._letta_skip_until = 0.0
-
+def _no_embeddings(monkeypatch):
     async def _no_embed(*_args, **_kwargs):
         raise RuntimeError("no embed in unit tests")
 
     monkeypatch.setattr(memory, "embed_one", _no_embed)
-    monkeypatch.setattr(
-        memory,
-        "get_settings",
-        lambda: SimpleNamespace(letta_base_url="", letta_api_key="", letta_agent_model="", openai_model="x"),
-    )
-    yield
-    memory._letta_skip_until = 0.0
 
 
 def _user():
@@ -156,12 +146,11 @@ def _user():
         id=uuid.uuid4(),
         display_name="Ada",
         email="ada@example.com",
-        letta_agent_id="letta-chief",
         timezone="Asia/Kolkata",
     )
 
 
-def _agent(user, name, kind="custom", letta_id=None):
+def _agent(user, name, kind="custom"):
     return SimpleNamespace(
         id=uuid.uuid4(),
         user_id=user.id,
@@ -169,7 +158,6 @@ def _agent(user, name, kind="custom", letta_id=None):
         title=name,
         instructions=f"{name} instructions",
         kind=kind,
-        letta_agent_id=letta_id,
         color="#2f6bff",
     )
 
@@ -202,32 +190,6 @@ async def test_load_memory_injects_history_on_past_questions(monkeypatch):
     monkeypatch.setattr(memory, "_search_history", fake_hist)
     text = await memory.load_memory(db, user, "what did we decide last month", home)
     assert "Postgres" in text and "From earlier chats" in text
-
-
-@pytest.mark.asyncio
-async def test_custom_agent_does_not_reuse_chief_letta_id(monkeypatch):
-    user = _user()
-    posts = []
-
-    class _Client:
-        async def post(self, url, json=None, headers=None, timeout=None):
-            posts.append(json)
-            return _Resp({"id": "letta-dev"})
-
-    monkeypatch.setattr(
-        memory,
-        "get_settings",
-        lambda: SimpleNamespace(letta_base_url="http://letta:8283", letta_api_key="", letta_agent_model="", openai_model="x"),
-    )
-    monkeypatch.setattr(memory, "shared_client", lambda: _Client())
-    dev = _agent(user, "Dev")
-    created = await memory.ensure_letta_agent(user, dev)
-    assert created == "letta-dev"
-    assert posts[0]["name"] == f"ws-{dev.id}"
-    assert posts[0]["name"] != f"user-{user.id}"
-    chief = _agent(user, "Chief", kind="default")
-    assert await memory.ensure_letta_agent(user, chief) == "letta-chief"
-    assert len(posts) == 1
 
 
 @pytest.mark.asyncio
@@ -402,4 +364,3 @@ def test_backfill_assigns_each_users_chief_and_keeps_existing_owners():
     assert choose_default_agent([{"id": "old", "user_id": "u", "name": "Chief", "kind": "custom"}])["id"] == "old"
     assert "kind = 'default'" in PROMOTE_NAMED_CHIEF_SQL
     assert "Chief" in INSERT_MISSING_CHIEF_SQL
-    assert "letta_agent_id" in COPY_CHIEF_LETTA_SQL

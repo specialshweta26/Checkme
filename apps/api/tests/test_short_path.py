@@ -37,7 +37,7 @@ async def test_light_memory_keeps_the_persona_and_searches_nothing(monkeypatch):
     from app.agent import memory
 
     async def owner(db, user, agent=None):
-        return SimpleNamespace(id="a", letta_agent_id="letta")
+        return SimpleNamespace(id="a")
 
     class Blocks:
         def scalars(self):
@@ -55,7 +55,7 @@ async def test_light_memory_keeps_the_persona_and_searches_nothing(monkeypatch):
 
     monkeypatch.setattr(memory, "_memory_agent", owner)
     monkeypatch.setattr(memory, "_assemble_memory", lambda blocks, facts, history: "persona")
-    for name in ("embed_one", "_agent_passages", "_read_letta"):
+    for name in ("embed_one", "_agent_passages", "_ranked_facts"):
         monkeypatch.setattr(memory, name, boom, raising=False)
     monkeypatch.setattr("app.memory_engine.recall.recall_block", boom)
     assert await memory.load_memory(Db(), SimpleNamespace(id="u"), "hi", light=True) == "persona"

@@ -132,7 +132,6 @@ async def test_browser_sign_in_leaves_a_separate_desktop_session_for_the_app(mon
     monkeypatch.setattr(routes, "invalidate", noop)
     monkeypatch.setattr(routes, "seed_access_token", noop)
     monkeypatch.setattr(routes, "sync_in_background", noop)
-    monkeypatch.setattr(routes, "seed_letta", noop)
     import app.connectors.platform as platform
 
     monkeypatch.setattr(platform, "ensure_platform_connectors", noop)

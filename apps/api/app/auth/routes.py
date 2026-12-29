@@ -15,7 +15,6 @@ from app.auth.providers import get_provider
 from app.auth.tokens import invalidate, seed_access_token
 from app.cache import get_redis
 from app.config import get_settings
-from app.agent.memory import seed_letta
 from app.connectors.service import ensure_builtin_connector, sync_in_background
 from app.db import get_db
 from app.deps import current_user, optional_user
@@ -249,8 +248,6 @@ async def callback(
     await invalidate(account_id=account.id)
     await seed_access_token(account.id, tokens["access_token"], int(tokens.get("expires_in", 3600)))
     background.add_task(sync_in_background, connector.id, True)
-    if not user.letta_agent_id:
-        background.add_task(seed_letta, user.id)
 
     target = "/connectors?linked=1" if saved.get("mode") == "link" else "/chat"
     code = saved.get("desktop") or ""
