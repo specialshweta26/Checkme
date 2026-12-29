@@ -682,12 +682,12 @@ def extra_harness_tools(ctx) -> list[StructuredTool]:
         ctx.used_tools.append("create_office_file")
         return _dumps(await create(ctx, kind, filename, spec))
 
-    async def create_report(title: str, pages: list[dict[str, Any]], format: str = "deck", subtitle: str = "", period: str = "",  # noqa: A002
-                            audience: str = "", purpose: str = "decision", accent: str = "") -> str:  # fmt: skip
+    async def create_report(title: str = "", pages: list[dict[str, Any]] | None = None, format: str = "", subtitle: str = "", period: str = "",  # noqa: A002
+                            audience: str = "", purpose: str = "", accent: str = "", replace: dict[str, dict[str, Any] | None] | None = None) -> str:  # fmt: skip
         from app.reports.service import create
 
         ctx.used_tools.append("create_report")
-        return _dumps(await create(ctx, title, pages, format, subtitle, period, audience, purpose, accent))
+        return _dumps(await create(ctx, title, pages, format, subtitle, period, audience, purpose, accent, replace))
 
     async def create_presentation(filename: str, script: str) -> str:
         """Build a PowerPoint deck with a custom look from a drawing script and attach it. Only for a deck whose look is the point (an invitation, a poster, a playful or picture-led deck). For business, analysis, plan, pitch and training decks use create_report, which makes better slides. PowerPoint and Node are not required on the user's machine. Do not use create_office_file for pptx.
@@ -735,9 +735,11 @@ def extra_harness_tools(ctx) -> list[StructuredTool]:
 
     async def web_search(query: str, count: int = 8, recency: str = "auto") -> str:
         """Search the public web. Use for facts, news, and 'what is going on'. The top results come back WITH their page text (and often a short `answer`), so answer from them directly; read more pages only if needed with web_read (several in parallel). Recent things (news, latest, today) are filtered to recent pages automatically, or pass recency. Do not search_tools for this. For live bookings, inventory, or forms, browser_navigate the site itself instead of a Google Search URL. If it returns an error or no results, say so and never make results up. When the result has `setup`, tell the user which API key to configure. Order: Tavily (and other configured search APIs), then the computer browser, then free engines."""
-        ctx.used_tools.append("web_search")
+        found = await web_tools.agent_search(ctx, query, count, recency)
+        if not found.get("not_run"):
+            ctx.used_tools.append("web_search")
         _untrusted(ctx)  # public web pages are third-party content
-        return _dumps(_guard(ctx, "web search", await web_tools.web_search(query, count, ctx, recency=recency)))
+        return _dumps(_guard(ctx, "web search", found))
 
     async def web_read(urls: list[str]) -> str:
         """Read up to 5 public pages at once, in parallel, server-side (fast, short time limits; never boots the computer). Returns each page's text, or ok=false with the reason. Use after web_search when its inline page text is not enough. Never invent page content."""

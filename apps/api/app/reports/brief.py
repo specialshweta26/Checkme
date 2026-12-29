@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
@@ -25,6 +26,9 @@ def _text(value: Any) -> str:
 
 class Part(BaseModel):
     model_config = ConfigDict(extra="ignore", coerce_numbers_to_str=True, str_strip_whitespace=True)
+
+
+FIGURE = 16  # letters that still read as one big figure ("-12% vs plan")
 
 
 class Point(Part):
@@ -102,6 +106,12 @@ class Branch(Part):
     value: str = ""
     tone: Tone = ""
     items: list[str] = []
+
+    @model_validator(mode="after")
+    def value_is_a_figure(self):
+        if len(self.value) > FIGURE:  # a phrase in the place of a figure: it reads better as the first line
+            self.items, self.value = [self.value, *self.items], ""
+        return self
 
 
 class Card(Part):
@@ -298,6 +308,11 @@ def load(raw: Any) -> Brief:
     if found:
         raise BriefError(found[:14])
     return brief
+
+
+def sites(source: str) -> str:
+    """A source line for print: a web address becomes its site, so the line stays readable."""
+    return re.sub(r"https?://(?:www\.)?([^/\s;,)]+)[^\s;,)]*", r"\1", source)
 
 
 def words(brief: Brief) -> str:

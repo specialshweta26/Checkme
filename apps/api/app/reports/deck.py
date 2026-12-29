@@ -17,7 +17,7 @@ from pptx.oxml.ns import qn
 from pptx.util import Inches, Pt
 
 from app.reports import figures, theme
-from app.reports.brief import Brief, Chart, Page, Point, Table
+from app.reports.brief import Brief, Chart, Page, Point, Table, sites
 from app.reports.measure import fit, height, longest, width
 
 W, H = 13.333, 7.5
@@ -153,7 +153,7 @@ class Deck:
         foot = 7.0
         self.rule(LEFT, foot - 0.08, RIGHT, foot - 0.08, theme.RULE, 0.5)
         if page.source:
-            self.text(f"Source: {page.source}", LEFT, foot, WIDE - 1.2, 0.3, 9, 8, color=theme.MUTED, what="source")
+            self.text(f"Source: {sites(page.source)}", LEFT, foot, WIDE - 1.2, 0.3, 9, 8, color=theme.MUTED, what="source")
         box = self.slide.shapes.add_textbox(Inches(RIGHT - 0.8), Inches(foot), Inches(0.8), Inches(0.2))
         self._fill(box.text_frame, [], 9, theme.MUTED, "right", "top", theme.BODY)
         field = etree.SubElement(box.text_frame.paragraphs[0]._p, qn("a:fld"))
