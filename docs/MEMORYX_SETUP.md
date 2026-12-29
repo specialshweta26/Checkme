@@ -9,24 +9,21 @@ How it works inside: [MEMORY.md](MEMORY.md) (design) and [ORG_KNOWLEDGE.md](ORG_
 
 | You are | Do | Key |
 | --- | --- | --- |
-| One person, for your own agents | Steps 1 to 4, **Only me** | Service key (recommended) |
-| A team owner or admin | Steps 1 to 3, **Team: …**. Each member then does step 4 for themselves | Service key (required) |
-| A team member | Step 4 only | None: you never see the key |
+| One person, for your own agents | Steps 1 and 2 | Service key (recommended) |
+| A team owner or admin | Steps 1 and 3. Each member then turns memory on for themselves | Service key (required) |
+| A team member | Step 2, choosing the project already linked | None: you never see the key |
 | Building another agent, not in Lumio | "Any other agent framework" below | Service key |
 
 Each company needs its own Memoryx organisation. Never link two companies with keys from the same one.
 
-## Step 1. In Memoryx: copy the project id
-
-Open **Projects** and click the id under the project's name (`ws_…` or `prj_…`).
-
-## Step 2. In Memoryx: create the key
+## Step 1. In Memoryx: create the key
 
 **Settings → API + MCP → Manage keys**, then:
 
 - Kind: **Service key**
 - Permissions: **Read memory**, **Write memory** and **Read knowledge**
-- Limit it to the project from step 1 if you like. If you set an expiry, note it: memory stops being copied that day.
+- Limit it to one project if you like: Lumio then picks it for you. If you set an expiry, note it:
+  memory stops being copied that day.
 - **Create key**, then copy it. It is shown only once. Don't put it in chat, code or an `.env` file: Lumio's form is the
   only place it goes.
 
@@ -39,32 +36,37 @@ Open **Projects** and click the id under the project's name (`ws_…` or `prj_�
 Start with a service key. If you replace a personal key later, what was already copied stays under that person's own
 Memoryx account and is not moved.
 
-## Step 3. In Lumio: link it
+## Step 2. In Lumio: turn it on
 
-Open **Memory and knowledge** (`/knowledge`) → **Link a knowledge base**:
+Open **Memory and knowledge** (`/knowledge`) → **Memory** → **Lumio + Memoryx**:
+
+1. Enter the **Memoryx address** (`https://memoryx.onrender.com`, or your own server; public https, not localhost) and the
+   **service key**. The key is stored encrypted and never shown again.
+2. Choose **Connect and turn on**. Lumio checks the key and what it may do. If it opens more than one project, pick one.
+
+That is all: the project is linked and is the memory of all your agents. Nothing is saved if a check fails. If a project is
+already linked (by your team, say), Lumio offers that first, without a key.
+
+- **Choose differently for one agent** sets an agent apart. To try Memoryx on one agent only, don't turn it on for all:
+  link the project with step 3 instead, then choose it here for that agent.
+- **Lumio only** turns it off. **Change project or key** replaces the key.
+
+**Choosing Memoryx copies what those agents already saved**, not only new things. As the default it copies all your shared
+memories.
+
+## Step 3. For a team, or for documents only: link documents
+
+On the same page choose **Link documents**. Agents can then search the project. **Nothing is saved to it as memory** until
+someone turns memory on.
 
 | Field | Enter |
 | --- | --- |
 | Name | What your agents should call it, e.g. *Company handbook* |
-| Memoryx address | `https://memoryx.onrender.com`, or your own server. It must be public https, not localhost |
-| Project id | From step 1 |
-| Service key | From step 2. It is stored encrypted and never shown again |
+| Memoryx address | As in step 2 |
+| Project id | In Memoryx, open **Projects** and click the id under the project's name (`ws_…` or `prj_…`) |
+| Service key | From step 1 |
 | What's in it | One line. Agents read it to decide when to search it |
 | Who uses it | **Only me**, or a team you own or administer |
-
-Choose **Link and check**. From now on agents can search its documents. **Nothing is saved to it as memory until step 4.**
-
-## Step 4. In Lumio: choose who remembers there
-
-On the same page, under **Memory provider**:
-
-- **Default for all agents**: *Lumio only*, or *Lumio + Memoryx: <name>*.
-- Below it, each agent can use the default or its own choice.
-
-To try it, leave the default on *Lumio only* and turn on one agent.
-
-**Choosing Memoryx copies what those agents already saved**, not only new things. As the default it copies all your shared
-memories.
 
 ## What is sent
 
@@ -89,7 +91,7 @@ memories.
 
 | In the panel | Meaning |
 | --- | --- |
-| *Up to date*, *Copying*, *Needs attention* or *Off* | The state of the copy. *Off*: none of your agents uses Memoryx, so do step 4 |
+| *Up to date*, *Copying*, *Needs attention* or *Off* | The state of the copy. *Off*: none of your agents uses Memoryx, so do step 2 |
 | Memories saved, Chat replies saved | What is in Memoryx now |
 | Waiting to be sent or removed | Lumio is still working on these. Choose **Refresh** in a minute or two; it should fall to 0 |
 | A line in red | Why some wait, and how many. See "When something is wrong" |
@@ -102,6 +104,7 @@ memories.
 | You see | Do |
 | --- | --- |
 | "Memoryx refused the key" | It expired or was revoked. Make a new one, then **Edit** the link and paste it |
+| "This key can't be used for memory: it doesn't have…" | Make a key with the permissions in step 1 |
 | "Give the key Write memory access" | Make a key with *Write memory* |
 | "The key works, but it can't open that project" | Check the project id, or the key's project limits |
 | "Memoryx needs a service key to keep this apart…" | The link has a personal key. Only "just for you" notes wait; the rest is sent |

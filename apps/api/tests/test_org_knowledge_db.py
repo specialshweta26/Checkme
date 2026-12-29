@@ -248,3 +248,83 @@ async def test_the_brain_view_is_the_users_own(env, monkeypatch):
     assert (await ana.get(f"/api/knowledge-bases/{kb['id']}/brain")).status_code == 200
     assert (await env["c"]["cy"].get(f"/api/knowledge-bases/{kb['id']}/brain")).status_code == 404
     assert (await ana.delete(f"/api/knowledge-bases/{kb['id']}/memories/5")).json() == {"ok": True}
+
+
+def _memoryx(monkeypatch, *, kind="service", scopes=None, projects=(("ws_1", "Handbook"),), refuse=""):
+    """Memoryx's own answers about a key: GET /api/v1/auth/me and GET /projects."""
+    from app.org_knowledge import service
+
+    seen = []
+
+    async def call(row, method, path, body=None, *, transport=None, prefix=service.AGENT_PATH):
+        seen.append((row.base_url, method, prefix + path))
+        if refuse:
+            raise service.KnowledgeError(refuse)
+        if path == service.ME_PATH:
+            return {"ok": True, "key": {"id": "key_1", "kind": kind, "scopes": scopes, "projectIds": []}}
+        return {"ok": True, "projects": [{"id": i, "name": n} for i, n in projects]}
+
+    monkeypatch.setattr(service, "call", call)
+    return seen
+
+
+CONNECT = {"base_url": "https://memoryx.example.com/", "api_key": "lwk_secret"}
+URL_CONNECT = "/api/memory-providers/connect"
+
+
+async def test_memory_is_connected_in_one_step_with_only_an_address_and_a_key(env, monkeypatch):
+    ana, ben = env["c"]["ana"], env["c"]["ben"]
+    seen = _memoryx(monkeypatch, scopes=["memory:read", "memory:write"])
+    r = await ana.post(URL_CONNECT, json=CONNECT)
+    out = r.json()
+    assert r.status_code == 200 and out["default"] == out["connected"] and out["documents"] is False and out["personal_key"] is False
+    assert "lwk_secret" not in r.text and {m for _, m, _ in seen} == {"GET"}  # checking writes nothing to Memoryx
+    rows = (await ana.get("/api/knowledge-bases")).json()["knowledge_bases"]
+    assert [(k["id"], k["name"], k["project_id"], k["team_id"]) for k in rows] == [(out["connected"], "Handbook", "ws_1", None)]
+    # It is hers alone.
+    assert (await ben.get("/api/knowledge-bases")).json()["knowledge_bases"] == []
+    assert (await ben.get("/api/memory-providers")).json()["default"] == "lumio"
+    # A new key for the same project updates the link, keeps its name and turns it on again.
+    await ana.patch(f"/api/knowledge-bases/{out['connected']}", json={"name": "Mine", "enabled": False})
+    again = (await ana.post(URL_CONNECT, json={**CONNECT, "api_key": "lwk_new"})).json()
+    rows = (await ana.get("/api/knowledge-bases")).json()["knowledge_bases"]
+    assert again["connected"] == out["connected"] and [(k["name"], k["enabled"]) for k in rows] == [("Mine", True)]
+
+
+async def test_connecting_asks_for_a_project_only_when_the_key_opens_several(env, monkeypatch):
+    ana = env["c"]["ana"]
+    _memoryx(monkeypatch, projects=(("ws_1", "Handbook"), ("ws_2", "Private")))
+    out = (await ana.post(URL_CONNECT, json=CONNECT)).json()
+    assert out == {"projects": [{"id": "ws_1", "name": "Handbook"}, {"id": "ws_2", "name": "Private"}]}
+    assert (await ana.get("/api/knowledge-bases")).json()["knowledge_bases"] == []  # nothing stored yet
+    assert (await ana.post(URL_CONNECT, json={**CONNECT, "project_id": "ws_9"})).status_code == 400
+    out = (await ana.post(URL_CONNECT, json={**CONNECT, "project_id": "ws_2"})).json()
+    rows = (await ana.get("/api/knowledge-bases")).json()["knowledge_bases"]
+    assert [(k["id"], k["project_id"]) for k in rows] == [(out["default"], "ws_2")]
+
+
+@pytest.mark.parametrize(
+    ("memoryx", "body", "why"),
+    [
+        ({"scopes": ["memory:read", "knowledge:read"]}, {}, "Write memory"),
+        ({"scopes": ["knowledge:read"]}, {}, "Read memory or Write memory"),
+        ({"kind": ""}, {}, "what kind of key"),
+        ({"projects": ()}, {}, "can't open any project"),
+        ({"refuse": "Memoryx refused the key."}, {}, "refused the key"),
+        ({}, {"api_key": ""}, "Paste a Memoryx service key"),
+        ({}, {"base_url": "http://localhost:8080"}, "https://"),
+    ],
+)
+async def test_a_key_that_cant_hold_memory_is_refused_and_nothing_is_stored(env, monkeypatch, memoryx, body, why):
+    ana = env["c"]["ana"]
+    _memoryx(monkeypatch, **memoryx)
+    r = await ana.post(URL_CONNECT, json={**CONNECT, **body})
+    assert r.status_code == 400 and why in r.json()["detail"]
+    assert (await ana.get("/api/knowledge-bases")).json()["knowledge_bases"] == []
+    assert (await ana.get("/api/memory-providers")).json()["default"] == "lumio"
+
+
+async def test_a_personal_key_connects_and_says_so(env, monkeypatch):
+    _memoryx(monkeypatch, kind="personal")
+    out = (await env["c"]["ana"].post(URL_CONNECT, json=CONNECT)).json()
+    assert out["personal_key"] is True and out["documents"] is True and out["default"] == out["connected"]

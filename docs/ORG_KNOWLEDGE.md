@@ -12,7 +12,7 @@ Setting it up, step by step: [MEMORYX_SETUP.md](MEMORYX_SETUP.md).
 
 ## Linking one
 
-**Profile → Memory and knowledge → Link a knowledge base**:
+**Profile → Memory and knowledge → Link documents** (to use Memoryx as memory, see *Memory provider* below):
 
 1. In Memoryx, open **Projects** and copy the project id (`ws_…`).
 2. In Memoryx, go to **Settings → API + MCP → Manage keys** and create a **service key** with *Read knowledge* (and
@@ -70,8 +70,11 @@ The **HR policy answers** and **Reply from knowledge base** workflow templates s
 
 ## Memory provider
 
-**Profile → Memory and knowledge → Memory provider** chooses where agents' own memory is kept: a **default for all
-agents**, and an override per agent (*Use the default*, *Lumio only*, or *Lumio + Memoryx: <knowledge base>*).
+**Profile → Memory and knowledge → Memory** chooses where agents' own memory is kept: a **default for all
+agents**, and an override per agent (*Same as above*, *Lumio only*, or *Lumio + Memoryx: <knowledge base>*).
+Turning it on asks for the address and a key (`POST /api/memory-providers/connect`, `agent_memory.connect`): Memoryx reports
+the key's kind, permissions and projects (`GET /api/v1/auth/me`, `GET /projects`), so a key that can't read and write memory
+is refused before anything is stored, and the project is only asked for when the key opens several.
 Stored in `memory_providers` (a row with no agent is the default); `app/org_knowledge/agent_memory.py`.
 
 Lumio's own memory is **always** kept as well, so nothing depends on Memoryx being up. An agent on Memoryx also:

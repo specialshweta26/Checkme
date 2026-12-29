@@ -183,3 +183,15 @@ async def set_providers(body: dict = Body(...), user: User = Depends(current_use
     except service.KnowledgeError as exc:
         _fail(exc)
     return await agent_memory.choices(db, user)
+
+
+@providers_router.post("/connect")
+async def connect_provider(body: dict = Body(...), user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """One-step setup: {"base_url", "api_key", "project_id"?}. Checks the key, links the project for this user and makes
+    it their default memory. Answers {"projects": [...]}, with nothing stored, when the user has to pick one."""
+    from app.org_knowledge import agent_memory
+
+    try:
+        return await agent_memory.connect(db, user, body)
+    except service.KnowledgeError as exc:
+        _fail(exc)

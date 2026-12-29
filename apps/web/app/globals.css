@@ -5120,11 +5120,14 @@ button.wf-card:hover { border-color: var(--line-strong); background: var(--lift)
 .kb-share .api-test-path { flex: 1 1 100%; }
 .kb-share .select-trigger { flex: 0 1 auto; width: auto; }
 .kb-providers { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 10px 0; }
-.kb-provider { display: grid; gap: 4px; padding: 12px; border: 1px solid var(--line, rgba(127,127,127,.25)); border-radius: calc(10px * var(--radius-k, 1)); }
+.kb-lead { font-size: var(--text-sm); margin: 0; }
+.kb-connect { display: grid; gap: var(--space-3); }
+.kb-provider { display: grid; gap: 4px; align-content: start; padding: 12px; font: inherit; color: inherit; text-align: left; background: transparent; cursor: pointer; border: 1px solid var(--line, rgba(127,127,127,.25)); border-radius: calc(10px * var(--radius-k, 1)); }
 .kb-provider.on { border-color: var(--accent, #3b6cff); box-shadow: 0 0 0 1px var(--accent, #3b6cff) inset; }
+.kb-setup, .kb-agent-table, .kb-connect { grid-template-columns: minmax(0, 1fr); }
 .kb-agent-table { display: grid; gap: 6px; margin-top: 8px; }
 .kb-agent-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 10px; align-items: center; }
-@media (max-width: 560px) { .kb-agent-row { grid-template-columns: 1fr; gap: 4px; } }
+@media (max-width: 560px) { .kb-agent-row { grid-template-columns: minmax(0, 1fr); gap: 4px; } }
 .kb-agent-row .select-trigger { max-width: 100%; }
 
 /* Workflow steps without an agent (code, transform, dedup, sub-workflow, merge). */
