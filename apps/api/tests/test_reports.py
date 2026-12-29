@@ -114,13 +114,17 @@ def stored(monkeypatch):
 
     async def store_blob(user_id, blob):
         kept[blob.filename] = blob
-        return {"filename": blob.filename, "download_url": f"/f/{blob.filename}"}
+        return {"filename": blob.filename, "download_url": f"/f/{blob.filename}", "preview_url": f"/p/{blob.filename}" if blob.content_type != service.PPTX else None}
 
     async def pdf(html, timeout=90):
         return b"%PDF-1.7"
 
     monkeypatch.setattr("app.agent.attachments.store_blob", store_blob)
+    async def review(brief):
+        return []
+
     monkeypatch.setattr(document, "pdf", pdf)
+    monkeypatch.setattr(service, "review", review)
     return kept
 
 
@@ -135,6 +139,8 @@ async def test_both_formats_are_attached(stored):
     assert out["ok"], out
     assert sorted(n.rsplit(".", 1)[1] for n in stored) == ["html", "pdf", "pptx"] and len(c.attachments) == 3
     assert "tell_the_user" not in out
+    slides = next(a for a in c.attachments if a["filename"].endswith("pptx"))
+    assert slides["preview_kind"] == "html" and slides["preview_url"].endswith(".html")
 
 
 async def test_a_made_up_figure_is_sent_back_once_then_named(stored):
@@ -143,7 +149,7 @@ async def test_a_made_up_figure_is_sent_back_once_then_named(stored):
     bad = copy.deepcopy(BRIEF)
     bad["pages"][0]["answer"] = "Switch them off and save 77,777 kWh."
     first = await make(c, bad, "deck")
-    assert not first["ok"] and "77,777" in " ".join(first["fix"]) and not stored
+    assert not first["ok"] and "77,777" in " ".join(first["fix"]) and not c.attachments
     second = await make(c, bad, "deck")
     assert second["ok"] and "77,777" in second["tell_the_user"]
 
@@ -151,3 +157,27 @@ async def test_a_made_up_figure_is_sent_back_once_then_named(stored):
 async def test_a_wrong_brief_makes_nothing(stored):
     out = await make(ctx(), {**BRIEF, "pages": [{"kind": "poem", "title": "x"}]})
     assert not out["ok"] and out["fix"] and not stored
+
+
+async def test_the_draft_is_reviewed_once_before_it_is_attached(stored, monkeypatch):
+    seen = []
+
+    async def review(brief):
+        seen.append(brief.title)
+        return ["Page 2 charts scores nobody measured. Use the meter readings."]
+
+    monkeypatch.setattr(service, "review", review)
+    c = ctx()
+    first = await make(c, fmt="deck")
+    assert not first["ok"] and "nobody measured" in " ".join(first["fix"]) and not c.attachments
+    assert (await make(c, fmt="deck"))["ok"] and len(seen) == 1
+
+
+async def test_a_reviewer_that_fails_does_not_stop_the_report(monkeypatch):
+    from app import llm
+
+    async def broken(*a, **k):
+        raise TimeoutError
+
+    monkeypatch.setattr(llm, "chat_complete", broken)
+    assert await service.review(briefs.load(BRIEF)) == []
