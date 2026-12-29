@@ -322,7 +322,6 @@ async def test_coding_agent_gets_a_bigger_step_budget(monkeypatch):
     monkeypatch.setattr(deep, "connector_assignment_map", no_assign)
     monkeypatch.setattr(deep, "toolkit_assignment_map", no_assign)
     monkeypatch.setattr(deep, "load_memory", memory)
-    monkeypatch.setattr(deep, "_maybe_start_connect", noop)
     monkeypatch.setattr(deep, "build_agent", lambda ctx, prompt: Graph())
     await deep.run_deep_agent(None, _user(), uuid.uuid4(), "r", [], "fix the bug", workspace_agent=_agent(focus="coding"))
     assert seen["limit"] >= 200

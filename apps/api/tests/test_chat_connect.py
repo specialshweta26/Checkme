@@ -241,11 +241,6 @@ def test_tool_is_registered_and_described():
     assert "MCP" in tools["connect_mcp_server"].description
 
 
-def test_a_message_with_a_server_url_is_not_a_marketplace_connect():
-    assert deep._is_connect_query("connect gmail")
-    assert not deep._is_connect_query(f"connect to {URL}")
-
-
 async def test_harness_tool_returns_json(monkeypatch):
     Store().install(monkeypatch, tools=_tools("a"))
     ctx = deep.RunContext(db=object(), user=SimpleNamespace(id=uuid.uuid4()), connectors={})

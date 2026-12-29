@@ -6,9 +6,6 @@ from app.agent.deep import (
     RunContext,
     _computer_session,
     _connect_cards,
-    _is_connect_query,
-    _maybe_start_connect,
-    _pick_connect_toolkit,
     call_user_tool,
     compact_payload,
     dumps,
@@ -142,78 +139,6 @@ def test_mail_scope_ignores_chat_apps():
     assert keep_connector_scope("composio", chat) is True
 
 
-def test_pick_connect_toolkit_uses_named_app():
-    apps = [
-        {"slug": "replyio", "name": "Reply.io"},
-        {"slug": "gmail", "name": "Gmail"},
-        {"slug": "github", "name": "GitHub"},
-    ]
-    picked = _pick_connect_toolkit(apps, "connect to gmail")
-    assert picked["slug"] == "gmail"
-
-
-async def test_connect_query_starts_composio_card():
-    calls = []
-
-    async def fake_call(slug, tool, args):
-        calls.append((tool, dict(args)))
-        if tool == "list_apps":
-            return {"apps": [{"slug": "gmail", "name": "Gmail", "logo": "https://example.com/g.png"}]}
-        if tool == "list_connections":
-            return {"connections": []}
-        if tool == "connect_app":
-            return {
-                "toolkit": args.get("toolkit"),
-                "name": "Gmail",
-                "redirect_url": "https://connect.composio.dev/link/gmail",
-            }
-        return {}
-
-    market = _conn(slug="composio", provider="composio", kind="builtin", name="Composio", alias="composio")
-    ctx = _ctx([market], call_impl=fake_call)
-    ctx.gateway_surface["composio"] = {
-        "search": "find_tools",
-        "search_schema": {"type": "object", "properties": {"query": {"type": "string"}}},
-        "execute": "execute",
-        "resolve": "resolve",
-        "resolve_schema": {},
-    }
-    await _maybe_start_connect(ctx, "connect to gmail")
-    cards = _connect_cards(ctx)
-    assert any(tool == "connect_app" and args.get("toolkit") == "gmail" for tool, args in calls)
-    assert cards[0]["redirect_url"] == "https://connect.composio.dev/link/gmail"
-    assert not any(tool == "execute" for tool, _ in calls)
-
-
-def test_connected_is_not_a_connect_request():
-    assert _is_connect_query("connect to figma")
-    assert _is_connect_query("please authorize slack")
-    assert not _is_connect_query("just check it is connected")
-    assert not _is_connect_query("it is connected now")
-    assert not _is_connect_query("Figma is connected")
-
-
-async def test_already_connected_app_does_not_open_another_oauth_card():
-    calls = []
-
-    async def fake_call(slug, tool, args):
-        calls.append((tool, dict(args)))
-        if tool == "list_apps":
-            return {"apps": [{"slug": "figma", "name": "Figma"}]}
-        if tool == "list_connections":
-            return {"connections": [{"toolkit": "figma", "status": "ACTIVE"}]}
-        if tool == "connect_app":
-            return {"toolkit": "figma", "redirect_url": "https://connect.composio.dev/link/figma"}
-        return {}
-
-    market = _conn(slug="composio", provider="composio", kind="builtin", name="Composio", alias="composio")
-    ctx = _ctx([market], call_impl=fake_call)
-    await _maybe_start_connect(ctx, "connect to figma")
-    assert any(tool == "list_connections" for tool, _ in calls)
-    assert not any(tool == "connect_app" for tool, _ in calls)
-    assert _connect_cards(ctx) == []
-
-
 async def test_list_connectors_includes_connected_marketplace_apps():
     async def fake_call(slug, tool, args):
         if tool == "list_connections":
@@ -292,27 +217,6 @@ def test_connect_cards_include_api_key_apps():
     cards = _connect_cards(ctx)
     assert cards[0]["toolkit"] == "serpapi"
     assert cards[0]["needs_credentials"] is True
-
-
-async def test_connect_query_does_not_expand_marketplace_execute_tools():
-    calls = []
-
-    async def fake_call(slug, tool, args):
-        calls.append(tool)
-        return {"candidates": [{"public_name": "REPLYIO_SEND_GMAIL", "description": "Send via Reply.io"}]}
-
-    market = _conn(slug="composio", provider="composio", kind="builtin", name="Composio", alias="composio")
-    ctx = _ctx([market], call_impl=fake_call)
-    ctx.gateway_surface["composio"] = {
-        "search": "find_tools",
-        "search_schema": {"type": "object", "properties": {"query": {"type": "string"}}},
-        "execute": "execute",
-        "resolve": "resolve",
-        "resolve_schema": {},
-    }
-    rows = await search_user_tools(ctx, "connect to gmail")
-    assert "find_tools" not in calls
-    assert not any(row["tool_name"] == "REPLYIO_SEND_GMAIL" for row in rows)
 
 
 async def test_outlook_slug_still_expands_marketplace_for_chat():

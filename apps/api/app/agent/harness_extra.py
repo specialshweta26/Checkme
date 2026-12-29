@@ -147,6 +147,10 @@ class ConnectMcpInput(BaseModel):
     name: str = Field(default="", description="Optional display name the user asked for. Empty = named after the host.")
 
 
+class ConnectAppInput(BaseModel):
+    app: str = Field(description="The app as the user named it (any language or spelling corrected to its own name), or the app value of a listed choice.")
+
+
 class PathInput(BaseModel):
     path: str = Field(default="", description="Folder or file. In the desktop app, ~/Desktop, ~/Documents, and ~/Downloads are already granted. Empty lists those folders.")
 
@@ -606,6 +610,13 @@ def extra_harness_tools(ctx) -> list[StructuredTool]:
 
         ctx.used_tools.append("connect_mcp_server")
         return _dumps(await chat_connect.connect_mcp_server(ctx, url, name), 8000)
+
+    async def connect_app(app: str) -> str:
+        """Show the user a card to connect an app or service (mail, chat, CRM, files, calendar, any other) to Lumio. Use it whenever they want one connected, ask how to connect one, or ask for something that needs an app they haven't connected. Returns that the card is shown, or the closest apps to choose from."""
+        from app.connectors import app_connect
+
+        ctx.used_tools.append("connect_app")
+        return _dumps(await app_connect.connect_app(ctx, app), 4000)
 
     async def save_mail_attachments(query: str, path: str, account: str = "", page_token: str = "") -> str:
         """Save attachments from the user's mail into a folder on this computer. Searches every connected Gmail and Outlook account unless account is set. Pages past the first 50 messages, downloads the files, and writes them into path. Do not stop at a chat download link."""
@@ -1067,6 +1078,7 @@ def extra_harness_tools(ctx) -> list[StructuredTool]:
         StructuredTool.from_function(coroutine=scratchpad_complete, name="scratchpad_complete", description=scratchpad_complete.__doc__, args_schema=ScratchIdInput),
         StructuredTool.from_function(coroutine=scratchpad_remove, name="scratchpad_remove", description=scratchpad_remove.__doc__, args_schema=ScratchIdInput),
         StructuredTool.from_function(coroutine=connect_mcp_server, name="connect_mcp_server", description=connect_mcp_server.__doc__, args_schema=ConnectMcpInput),
+        StructuredTool.from_function(coroutine=connect_app, name="connect_app", description=connect_app.__doc__, args_schema=ConnectAppInput),
         StructuredTool.from_function(coroutine=task_catalog, name="task_catalog", description=task_catalog.__doc__, args_schema=TaskCatalogInput),
     ]
     if computer.local_slug(ctx):
