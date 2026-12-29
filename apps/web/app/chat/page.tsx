@@ -1380,8 +1380,8 @@ export default function ChatPage() {
           <ApprovalCard
             items={approvals}
             busy={busyHere}
-            onApprove={() => { setPending([]); void send("Yes", pending); }}
-            onDecline={() => { setPending([]); void send("Leave it"); }}
+            onApprove={() => { setPending((rows) => rows.filter(isWorkflowProposal)); void send("Yes", approvals); }}
+            onDecline={() => { setPending((rows) => rows.filter(isWorkflowProposal)); void send("Leave it"); }}
             onScreen={() => { setControlling(true); setScreenOpen(true); }}
           />
         ) : null}
