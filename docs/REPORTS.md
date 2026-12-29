@@ -14,6 +14,10 @@
 
 **What is sent back.** A brief that breaks a rule, text that doesn't fit, or a figure that isn't in the data comes back as `fix`, and nothing is attached until it is corrected. A figure the agent keeps is named in its reply.
 
+**A second reading.** Before a decision report is attached, a model reads the draft once as a senior partner would (made-up scores in charts, trends with only two points, titles the page doesn't support, contradictions, vague actions) and its points come back as `fix` too.
+
+**Preview.** Browsers can't show slides, so a deck's preview in the chat is the same content as a page.
+
 **When a report is offered.** After an answer, the model says whether the question was analytical, and a small model checks that by meaning (`followups.worth_a_report`). There is no rule on words or tables. "Report" and "Slides" under an answer, and the same two in the + menu, start a new analysis in the chat; they don't reformat the answer.
 
 `create_presentation` (a drawing script) stays for decks whose look is the point. `write_analytics_report` stays for a page of sortable tables.

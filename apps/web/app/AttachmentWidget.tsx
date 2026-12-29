@@ -10,6 +10,7 @@ export type Attachment = {
   preview_url?: string;
   content_type?: string;
   kind?: string;
+  preview_kind?: string; // the preview is another kind of file: slides are shown as a page
   previewable?: boolean;
   message_id?: string;
   attachment_id?: string;
@@ -112,7 +113,7 @@ function AttachmentRow({ item }: { item: Attachment }) {
   const [error, setError] = useState("");
   const download = item.download_url || item.url;
   const preview = item.preview_url || download;
-  const kind = kindOf(item);
+  const kind = item.preview_kind || kindOf(item);
   const pdfRender = preview && (kind === "pdf" || (preview || "").toLowerCase().includes(".pdf"))
     ? `${preview}${preview.includes("?") ? "&" : "?"}render=1`
     : "";
