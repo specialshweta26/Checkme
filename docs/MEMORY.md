@@ -93,6 +93,8 @@ than that column follow the user's default. Turning MemoryX off leaves what is t
 ### Recall
 
 1. Postgres and MemoryX are asked at the same time. MemoryX still gets at most 2.5 s.
+   Matching memories and the user's profile and graph facts are asked for separately: in one answer MemoryX puts facts
+   first, and a few long ones left no room for the memory that answers the question.
 2. Results are merged by id, then by near-identical text. The Postgres version wins, and anything deleted or replaced
    there is dropped.
 3. Quick turns that skip memory search today still skip it.

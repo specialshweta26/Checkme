@@ -43,6 +43,9 @@ ERASE_KEEP_DAYS = 30
 FACT, EPISODE, CHAT = "fact", "episode", "chat"
 SEARCH_ITEMS, SEARCH_CHARS = 8, 600  # of each kind, for the recall_memory tool
 MESSAGE_CHARS = 4000  # what Memoryx keeps of one message
+FOUND = ["memories", "messages"]  # what matches the question
+BACKGROUND = ["blocks", "profile", "facts"]
+BACKGROUND_TOKENS = 400
 SETTLE_S = 120  # Memoryx reads a chat in the background; removing it sooner could miss what it is still drawing from it
 SAVE, DELETE = "save", "delete"
 PENDING, DONE, SKIPPED = "pending", "done", "skipped"
@@ -658,24 +661,24 @@ def _plain(text: str) -> str:
     return " ".join(re.findall(r"\w+", (text or "").lower()))
 
 
-async def _ask(db, user, kb, agent_id, q: str, include: list | None = None, *, transport=None) -> tuple[list[dict], bool]:
-    """Memoryx's context for the user's level and, when it holds some, this agent's own notes. Each gets at most
-    RECALL_TIMEOUT_S; one that is slow or down is left out. The second value says whether that happened."""
+async def _ask(db, user, kb, agent_id, q: str, *, background: bool = False, transport=None) -> tuple[list[dict], bool]:
+    """What Memoryx finds for the question at the user's level and, when it holds some, in this agent's own notes; with
+    ``background`` also the user's profile and graph facts. Each gets at most RECALL_TIMEOUT_S; one that is slow or down
+    is left out. The second value says whether that happened.
+
+    The background is asked for on its own: Memoryx fills one answer with graph facts first and memories last, so
+    together a few long facts leave no room for the memory that answers the question."""
     has_own = await db.scalar(select(exists().where(
         MemorySync.user_id == user.id, MemorySync.knowledge_base_id == kb.id, MemorySync.agent_id == agent_id,
         MemorySync.remote_id.is_not(None)))) if agent_id is not None else False  # fmt: skip
     label = _label(await _agent_name(db, agent_id))
 
-    async def ask(level) -> dict | None:
+    async def ask(level, include, tokens) -> dict | None:
         async def run():
             who = await identity(kb, user, level, transport=transport)
             if who is None:
                 return None
-            body = {**who, "query": q, "maxTokens": agent_memory.RECALL_TOKENS if level is None else 300, "metadata": label}
-            if include:
-                body["include"] = include
-            if level is not None:
-                body["include"] = ["memories"]
+            body = {**who, "query": q, "maxTokens": tokens, "include": include, "metadata": label}
             return await service.call(kb, "POST", f"/projects/{kb.project_id}/context", body, transport=transport)
 
         try:
@@ -687,7 +690,12 @@ async def _ask(db, user, kb, agent_id, q: str, include: list | None = None, *, t
             return None
         return data.get("result") if isinstance(data.get("result"), dict) else {}
 
-    answers = await asyncio.gather(*(ask(level) for level in ([None, agent_id] if has_own else [None])))
+    asks = [ask(None, FOUND, agent_memory.RECALL_TOKENS)]
+    if has_own:
+        asks.append(ask(agent_id, ["memories"], 300))
+    if background:
+        asks.append(ask(None, BACKGROUND, BACKGROUND_TOKENS))
+    answers = await asyncio.gather(*asks)
     return [a for a in answers if a is not None], any(a is None for a in answers)
 
 
@@ -721,7 +729,7 @@ async def recall(db, user, agent_id, query: str, local: str = "", *, transport=N
     q = " ".join(str(query or "").split())[:1000]
     if kb is None or not q:
         return local
-    results, _ = await _ask(db, user, kb, agent_id, q, transport=transport)
+    results, _ = await _ask(db, user, kb, agent_id, q, background=True, transport=transport)
     drop = await _hidden(db, user, kb, results, local)
     lines = []
     for result in results:
@@ -740,7 +748,7 @@ async def search(db, user, agent_id, query: str, local: str = "", *, transport=N
     q = " ".join(str(query or "").split())[:1000]
     if kb is None or not q:
         return None
-    results, missed = await _ask(db, user, kb, agent_id, q, ["memories", "messages"], transport=transport)
+    results, missed = await _ask(db, user, kb, agent_id, q, transport=transport)
     drop = await _hidden(db, user, kb, results, local)
     out: dict = {"source": f"{kb.name} (Memoryx)", "memories": [], "messages": [], "missed": missed}
     seen: set[str] = set()

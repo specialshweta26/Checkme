@@ -30,6 +30,7 @@ class FakeMemoryx:
     def __init__(self, kind="service"):
         self.me_status = 200
         self.kind, self.down, self.lose_reply, self.memories, self.messages, self.seen, self.next = kind, False, False, {}, {}, [], 100
+        self.facts: list[str] = []
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         path, body = request.url.path, json.loads(request.content or b"{}")
@@ -72,9 +73,19 @@ class FakeMemoryx:
         if tail in ("/memories", "/memories/search"):
             return httpx.Response(200, json={"ok": True, "memories": listed})
         if tail == "/context":
+            # As the real one packs it: facts, then memories, then messages, until the budget (4 characters a token) is full.
             said = [{"content": m["content"]} for m in self.messages.values() if m["who"] == who]
-            return httpx.Response(200, json={"ok": True, "result": {
-                "context": "\n".join(f"- {m['content']}" for m in [*listed, *said]), "memories": listed, "messages": said}})  # fmt: skip
+            layers = {"facts": [{"content": f} for f in self.facts], "memories": listed, "messages": said}
+            left, lines, result = body["maxTokens"] * 4, [], {}
+            for layer, items in layers.items():
+                result[layer] = []
+                for item in items if layer in body.get("include", layers) else []:
+                    left -= len(item["content"]) + 3
+                    if left < 0:
+                        break
+                    lines.append(f"- {item['content']}")
+                    result[layer].append(item)
+            return httpx.Response(200, json={"ok": True, "result": {"context": "\n".join(lines), **result}})
         one = int(tail.rsplit("/", 1)[1])
         if one not in self.memories or self.memories[one]["who"][0] != project:
             return httpx.Response(404, json={"error": "Unknown memory"})
@@ -222,6 +233,22 @@ async def test_an_agent_can_look_in_memoryx_while_it_works(setup, talk):
     before = len(s.remote.seen)
     out, _ = await look(ana, home, query="harbour")
     assert "long_term" not in out and "long_term_note" not in out and len(s.remote.seen) == before
+
+
+async def test_graph_facts_never_crowd_out_the_memory_that_answers(setup):
+    from app.memory_engine import memoryx
+
+    s = setup
+    ana, (_c, home) = await _user_with_agents(s.factory, "Home")
+    await s.link(ana)
+    s.remote.memories[900] = {"who": ("ws_1", str(ana.id)), "content": "Nadia is a colleague"}
+    s.remote.facts = [f"The app module {i} " + "synchronises product data with the catalogue " * 8 for i in range(10)]
+    async with s.factory() as db:
+        before = await memoryx.recall(db, ana, home.id, "who is Nadia", transport=s.transport)
+        found = await memoryx.search(db, ana, home.id, "who is Nadia", transport=s.transport)
+    assert "Nadia is a colleague" in before and "app module 0" in before  # the facts still come, after it and capped
+    assert before.index("Nadia") < before.index("app module 0") and "app module 9" not in before
+    assert [m["text"] for m in found["memories"]] == ["Nadia is a colleague"]
 
 
 async def test_a_look_up_leaves_out_what_was_forgotten(setup, talk):
