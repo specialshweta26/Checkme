@@ -1314,8 +1314,9 @@ export default function ChatPage() {
                     </div>
                   ) : null}
                   {i===messages.length-1 && m.role==="assistant" && !busyHere && !pending.length && !m.meta?.question && !m.meta?.failed && !m.meta?.stopped && !m.meta?.in_progress && !text && (
-                    <Followups key={m.meta?.request_id || i} answer={m.content} data={m.meta?.followups}
-                      draft={value=>{setText(value);box.current?.focus()}} />)}
+                    <Followups key={m.meta?.request_id || i} data={m.meta?.followups}
+                      draft={value=>{setText(value);box.current?.focus()}}
+                      make={(tool, ask) => void send(ask, [], { pick: activeGroup ? undefined : { tool } })} />)}
                   {sessionId && m.meta?.request_id && !m.meta?.in_progress && !(i === messages.length - 1 && busyHere) ? (
                     <ReplyFeedback
                       key={`${m.meta.request_id}:${m.meta.agent_id || ""}`}

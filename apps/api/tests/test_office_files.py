@@ -37,7 +37,7 @@ def test_a_document_keeps_its_parts():
 async def test_powerpoint_is_not_built_as_title_and_bullets():
     out = await files.create(SimpleNamespace(), "pptx", "deck", {"slides": [{"title": "Plan", "bullets": ["One"]}]})
     assert out["ok"] is False
-    assert "create_presentation" in out["error"]
+    assert "create_report" in out["error"]
 
 
 def test_file_names_are_safe():

@@ -20,6 +20,12 @@ TOOLS: dict[str, tuple[str, str, str]] = {
                  "topic is about their work. If one thing decides the direction and isn't clear, ask it first."),
     "image": ("media", "direct", "Create an image. Make it with generate_image from what they describe, using any attached image or "
               "earlier message as context. Ask only if there is nothing to go on."),
+    "report": ("office", "deep", "Business report. First do the analysis for what they ask, from the sources themselves: go back to the data "
+               "even if an earlier message covered it, and go deeper (longer periods, breakdowns, comparisons, causes). Then make it "
+               "with create_report, format report. If there is no subject to go on, ask for it."),
+    "slides": ("office", "deep", "Slide deck. First do the analysis for what they ask, from the sources themselves: go back to the data "
+               "even if an earlier message covered it, and go deeper (longer periods, breakdowns, comparisons, causes). Then make it "
+               "with create_report, format deck. If there is no subject to go on, ask for it."),
 }  # fmt: skip
 
 

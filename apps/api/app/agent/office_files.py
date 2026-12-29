@@ -109,7 +109,7 @@ async def create(ctx: Any, kind: str, filename: str, spec: dict) -> dict:
 
     kind = str(kind or "").lower().lstrip(".")
     if kind == "pptx":
-        return {"ok": False, "error": "PowerPoint decks use create_presentation, which designs the slides."}
+        return {"ok": False, "error": "PowerPoint decks use create_report, which designs the slides."}
     if kind not in _BUILDERS:
         return {"ok": False, "error": "kind must be xlsx or docx"}
     try:

@@ -39,8 +39,8 @@ GROUPS: dict[str, tuple[re.Pattern, str, re.Pattern]] = {
                    r"finder|file|folder|take ?over)\b", re.I),  # fmt: skip
     ),
     "office": (
-        re.compile(r"^(create_presentation|create_office_file|office_app)$"),
-        "make or edit decks, documents and spreadsheets (pptx, docx, xlsx)",
+        re.compile(r"^(create_report|create_presentation|create_office_file|office_app)$"),
+        "make business reports and slide decks, and make or edit documents and spreadsheets (pdf, pptx, docx, xlsx)",
         re.compile(r"\b(ppt|pptx|deck|slides?|presentation|docx?|word|excel|xlsx|sheet|spreadsheet|csv|pdf|report|"
                    r"document|export|file)\b", re.I),  # fmt: skip
     ),

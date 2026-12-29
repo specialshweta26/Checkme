@@ -1,0 +1,153 @@
+"""Reports and decks (docs/REPORTS.md): what a brief must hold, that text fits its slide, and that figures are real."""
+
+import copy
+import io
+import re
+from types import SimpleNamespace
+
+import pytest
+from pptx import Presentation
+
+from app.reports import brief as briefs
+from app.reports import deck, document, figures, service
+
+POINT = [{"head": "Two rooms use most of the power", "text": "They run overnight without anyone in them."}]
+BRIEF = {
+    "title": "Cutting the school's power bill",
+    "period": "2025",
+    "pages": [
+        {"kind": "summary", "title": "Two rooms cause most of the bill", "answer": "Switch the two rooms off at night.", "points": POINT},
+        {"kind": "chart", "title": "The laboratory and the gym lead by far", "source": "Meter readings, 2025", "insights": POINT,
+         "charts": [{"type": "bar", "title": "Use by room, kWh, 2025", "labels": ["Laboratory", "Gym", "Library"], "highlight": ["Laboratory"],
+                     "series": [{"values": [5200, 4100, 900]}], "suffix": " kWh", "reference": {"label": "Average", "value": 3400}}]},
+        {"kind": "table", "title": "Night use is half of the total", "source": "Meter readings, 2025", "so_what": "Nights are the place to start.",
+         "table": {"columns": ["Room", "Day", "Night"], "rows": [["Laboratory", "2,100", "3,100"], ["Gym", "2,300", "1,800"]], "total_row": False}},
+        {"kind": "recommendations", "title": "Two timers would pay back in a term", "actions": [{"action": "Fit two timers", "impact": "−4,900 kWh", "owner": "Caretaker", "timing": "May"}]},
+        {"kind": "risks", "title": "Freezers must stay on", "risks": [{"risk": "A freezer is switched off", "likelihood": "low", "impact": "high", "mitigation": "Wire it separately."}]},
+    ],
+}  # fmt: skip
+
+
+def with_page(**page):
+    data = copy.deepcopy(BRIEF)
+    data["pages"].append(page)
+    return data
+
+
+def test_a_decision_report_needs_evidence_actions_and_risks():
+    briefs.load(BRIEF)
+    thin = {**BRIEF, "pages": BRIEF["pages"][:1]}
+    with pytest.raises(briefs.BriefError) as err:
+        briefs.load(thin)
+    said = " ".join(err.value.issues)
+    assert "evidence" in said and "chart" in said and "recommendations" in said and "risks" in said
+    assert briefs.load({**thin, "purpose": "general"}).pages
+
+
+@pytest.mark.parametrize(
+    "chart, words",
+    [
+        ({"type": "bar", "labels": ["A", "B"], "series": [{"values": [1]}]}, "1 values for 2 labels"),
+        ({"type": "doughnut", "labels": ["A", "B"], "series": [{"values": [4, -1]}]}, "negative"),
+        ({"type": "bar", "labels": [f"R{i}" for i in range(30)], "series": [{"values": list(range(30))}]}, "Others"),
+        ({"type": "column", "labels": ["A", "B"], "series": [{"values": [1, 2]}], "highlight": ["C"]}, "'C'"),
+    ],
+)
+def test_a_wrong_chart_is_sent_back_with_the_reason(chart, words):
+    page = {"kind": "chart", "title": "A chart", "source": "s", "insights": POINT, "charts": [{"title": "Measure", **chart}]}
+    with pytest.raises(briefs.BriefError) as err:
+        briefs.load(with_page(**page))
+    assert words in " ".join(err.value.issues)
+
+
+def test_evidence_says_where_it_is_from_and_what_it_means():
+    page = {"kind": "chart", "title": "A chart", "charts": [{"type": "bar", "title": "M", "labels": ["A", "B"], "series": [{"values": [1, 2]}]}]}
+    with pytest.raises(briefs.BriefError) as err:
+        briefs.load(with_page(**page))
+    said = " ".join(err.value.issues)
+    assert "source" in said and "what it means" in said
+
+
+def test_the_deck_has_native_charts_and_tables_and_nothing_leaves_the_slide():
+    data, problems = deck.build(briefs.load(BRIEF))
+    assert problems == []
+    prs = Presentation(io.BytesIO(data))
+    slides = list(prs.slides)
+    assert len(slides) == 6 and slides[1].shapes.title.text_frame.text == "Two rooms cause most of the bill"
+    assert any(s.has_chart for s in slides[2].shapes) and any(s.has_table for s in slides[3].shapes)
+    for slide in slides:
+        for s in slide.shapes:
+            if s.rotation == 0:
+                assert s.left >= 0 and s.top >= 0 and s.left + s.width <= prs.slide_width + 9525 and s.top + s.height <= prs.slide_height + 9525, s.name
+
+
+def test_text_that_cannot_fit_is_reported_with_its_page():
+    page = {"kind": "cards", "title": "Too much", "cards": [{"head": "One", "text": "many words in a card " * 120}, {"head": "Two", "text": "short"}]}
+    _, problems = deck.build(briefs.load(with_page(**page)))
+    assert problems and "Page 7" in problems[0] and "Shorten" in problems[0]
+
+
+def test_a_waterfall_adds_up_through_zero():
+    chart = briefs.Chart(type="waterfall", title="t", labels=["Start", "Up", "Down", "End"], totals=["Start", "End"], series=[{"values": [-6, 14, -5, 3]}])
+    assert [(b.start, b.end) for b in figures.waterfall(chart)] == [(0, -6), (-6, 8), (8, 3), (0, 3)]
+
+
+def test_the_report_page_escapes_text_and_draws_labelled_charts():
+    data = copy.deepcopy(BRIEF)
+    data["title"] = "Power <script>alert(1)</script>"
+    page = document.build(briefs.load(data))
+    assert "<script" not in page and "http" not in re.sub(r"</?svg[^>]*>", "", page)
+    assert page.count("<svg") == 2  # one for wide screens and paper, one for phones
+    assert "5,200 kWh" in page and "Average 3,400 kWh" in page and "Source: Meter readings, 2025" in page
+
+
+def ctx(**extra):
+    return SimpleNamespace(user=SimpleNamespace(id="u", timezone="Asia/Kolkata"), routing={}, results=[], derived=[], attachments=[], query="", route_query="", **extra)
+
+
+ROWS = [{"room": "Laboratory", "kwh": 5200, "day": 2100, "night": 3100}, {"room": "Gym", "kwh": 4100, "day": 2300, "night": 1800}, {"room": "Library", "kwh": 900, "average": 3400}]
+
+
+@pytest.fixture
+def stored(monkeypatch):
+    kept = {}
+
+    async def store_blob(user_id, blob):
+        kept[blob.filename] = blob
+        return {"filename": blob.filename, "download_url": f"/f/{blob.filename}"}
+
+    async def pdf(html, timeout=90):
+        return b"%PDF-1.7"
+
+    monkeypatch.setattr("app.agent.attachments.store_blob", store_blob)
+    monkeypatch.setattr(document, "pdf", pdf)
+    return kept
+
+
+async def make(c, brief=BRIEF, fmt="both"):
+    return await service.create(c, brief["title"], copy.deepcopy(brief["pages"]), fmt, period="2025")
+
+
+async def test_both_formats_are_attached(stored):
+    c = ctx()
+    c.results = [{"data": ROWS}]
+    out = await make(c)
+    assert out["ok"], out
+    assert sorted(n.rsplit(".", 1)[1] for n in stored) == ["html", "pdf", "pptx"] and len(c.attachments) == 3
+    assert "tell_the_user" not in out
+
+
+async def test_a_made_up_figure_is_sent_back_once_then_named(stored):
+    c = ctx()
+    c.results = [{"data": ROWS}]
+    bad = copy.deepcopy(BRIEF)
+    bad["pages"][0]["answer"] = "Switch them off and save 77,777 kWh."
+    first = await make(c, bad, "deck")
+    assert not first["ok"] and "77,777" in " ".join(first["fix"]) and not stored
+    second = await make(c, bad, "deck")
+    assert second["ok"] and "77,777" in second["tell_the_user"]
+
+
+async def test_a_wrong_brief_makes_nothing(stored):
+    out = await make(ctx(), {**BRIEF, "pages": [{"kind": "poem", "title": "x"}]})
+    assert not out["ok"] and out["fix"] and not stored

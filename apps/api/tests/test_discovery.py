@@ -35,11 +35,11 @@ async def test_style_preserves_ideas():
 
 def test_chat_prompt_styles():
     user = SimpleNamespace(timezone="Asia/Kolkata")
-    assert "write a detailed analyst report" in system_prompt(user, [], "")
+    assert "When connector data comes back for an analytical question" in system_prompt(user, [], "")
     for style, hint in [("brief", "one to three"), ("conversational", "thoughtful colleague")]:
         prompt = system_prompt(user, [], "", reply_style=style)
         assert hint in prompt and "approval requirements" in prompt
-        assert "write a detailed analyst report" not in prompt
+        assert "When connector data comes back for an analytical question" not in prompt
 
 
 def test_detailed_fast_answers_keep_tool_limits():

@@ -19,7 +19,7 @@ def _fixed(hidden=None, query="hi") -> str:
 
 def test_no_scoping_keeps_every_rule():
     full = _fixed()
-    for words in ("pick_date", "browser_collect", "computer_windows", "create_presentation and design every slide"):
+    for words in ("pick_date", "browser_collect", "computer_windows", "create_report after doing the analysis"):
         assert words in full
     assert _fixed() == _fixed(hidden=[])
 
@@ -28,7 +28,7 @@ def test_a_left_out_group_takes_its_rules_with_it():
     full = _fixed()
     slim = _fixed(hidden=["browser", "computer", "office"])
     assert "pick_date" not in slim and "browser_collect again" not in slim and "computer_windows" not in slim
-    assert "create_presentation and design every slide" not in slim
+    assert "create_report after doing the analysis" not in slim
     # The safety rules and routing stay whatever is hidden.
     assert "Do not click Submit, Pay, Book, Send, Publish, or Delete" in slim
     assert "Do not invent personal, address, financial, or ID data" in slim
@@ -40,7 +40,7 @@ def test_a_left_out_group_takes_its_rules_with_it():
 def test_only_the_hidden_group_is_dropped():
     office_only = _fixed(hidden=["office"])
     assert "pick_date" in office_only and "computer_windows" in office_only
-    assert "create_presentation and design every slide" not in office_only
+    assert "create_report after doing the analysis" not in office_only
 
 
 def test_the_same_scope_gives_the_same_prompt():  # the provider caches the fixed part only if it doesn't change
