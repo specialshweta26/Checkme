@@ -64,3 +64,17 @@ def test_a_plain_read_is_also_told_to_keep_every_email_apart():
     from app.agent.read_context import MAIL_ITEMS, compact_rules
 
     assert MAIL_ITEMS in compact_rules("You are Lumio.", "", "detailed")
+
+
+def test_an_address_inside_a_subject_does_not_name_a_sender():
+    rows = [{"message_id": "q", "thread_id": "q", "subject": "Messages quarantined for me@x.co", "from": "Sophos <no@sophos.example>"},
+            {"message_id": "own", "thread_id": "own", "subject": "Release watch", "from": "Me <me@x.co>"}]  # fmt: skip
+    assert [r["message_id"] for r in _mail_threads(_ctx({"messages": rows}), "1. **Messages quarantined for me@x.co**, one message")] == ["q"]
+
+
+def test_an_email_knows_the_others_of_its_conversation_so_their_files_are_shown_under_it():
+    rows = [{"message_id": "new", "thread_id": "t", "subject": "Re: Proposal", "from": "Sho <s@x.co>"},
+            {"message_id": "old", "thread_id": "t", "subject": "Proposal", "from": "Sho <s@x.co>"},
+            {"message_id": "z", "thread_id": "z", "subject": "Studio invoice", "from": "Banyan <b@x.co>"}]  # fmt: skip
+    refs = _mail_threads(_ctx({"messages": rows}), "**Re: Proposal** and **Studio invoice**")
+    assert [(r["message_id"], r.get("thread_messages")) for r in refs] == [("new", ["old"]), ("z", None)]

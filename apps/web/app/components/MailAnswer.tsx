@@ -2,7 +2,7 @@
 
 import { Fragment, useMemo, useState } from "react";
 import type { Attachment } from "../AttachmentWidget";
-import { EmailThreadButton, type MailThreadRef } from "./EmailThread";
+import { EmailThreadButton, fileOf, type MailThreadRef } from "./EmailThread";
 import { Markdown } from "./Markdown";
 import { mailSections } from "./mailSections";
 
@@ -33,6 +33,5 @@ export function MailAnswer({ text, refs, files }: { text: string; refs: MailThre
 
 /** The files that are shown under one of these emails, so the answer doesn't list them again at its end. */
 export function ownFiles(files: Attachment[], refs: MailThreadRef[]) {
-  const ids = new Set(refs.map((r) => r.message_id).filter(Boolean));
-  return files.filter((f) => f.message_id && ids.has(f.message_id));
+  return files.filter((f) => refs.some((r) => fileOf(f, r)));
 }

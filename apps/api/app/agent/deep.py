@@ -946,25 +946,58 @@ def _mail_threads(ctx: RunContext, answer: str = "") -> list[dict]:
             out.append({"connector_slug": slug, "thread_id": tid, "message_id": mid, "subject": str(mail.get("subject") or "")[:300],
                         "from": str(mail.get("from") or "")[:200], "date": str(mail.get("date") or "")[:80],
                         "has_attachments": mail.get("has_attachments")})  # fmt: skip
-    return out[:MAX_MAIL_LINKS]
+    out = out[:MAX_MAIL_LINKS]
+    same = _conversation_messages(ctx)
+    for ref in out:
+        # A file often came with an earlier email of the conversation than the one the answer lists.
+        others = [mid for mid in same.get((ref["connector_slug"], ref["thread_id"]), []) if mid != ref["message_id"]]
+        if ref["thread_id"] and others:
+            ref["thread_messages"] = others[:20]
+    return out
 
 
-MAX_MAIL_LINKS = 30
+MAX_MAIL_LINKS = 40  # an answer lists at most 30 emails (MAIL_ITEMS); a few more may be named beside them
+
+
+def _conversation_messages(ctx: RunContext) -> dict[tuple[str, str], list[str]]:
+    """Every email seen this turn, by the conversation it belongs to."""
+    found: dict[tuple[str, str], list[str]] = {}
+    for row in ctx.results:
+        data = row.get("data")
+        if not isinstance(data, dict):
+            continue
+        slug = str(row.get("connector_slug") or "") or str(row.get("source_tool") or "").split("__", 1)[0]
+        for hit in (data, data.get("opened_thread"), data.get("opened_message")):
+            if not isinstance(hit, dict):
+                continue
+            msgs = hit.get("messages") if isinstance(hit.get("messages"), list) else []
+            for m in [hit, *(m for m in msgs if isinstance(m, dict))]:
+                tid, mid = str(m.get("thread_id") or hit.get("thread_id") or "").strip(), str(m.get("message_id") or "").strip()
+                if tid and mid and mid not in found.setdefault((slug, tid), []):
+                    found[(slug, tid)].append(mid)
+    return found
 
 
 def _mentioned_mail(messages: list[dict], answer: str) -> list[dict]:
     """The emails of a list that the answer names, by subject or by sender."""
     text = " ".join((answer or "").casefold().split())
 
+    def subject_of(m: dict) -> str:
+        return " ".join(re.sub(r"^((re|fwd?|aw)\s*:\s*)+", "", str(m.get("subject") or "").strip(), flags=re.I).casefold().split())
+
     def by_subject(m: dict) -> bool:
-        subject = " ".join(re.sub(r"^((re|fwd?|aw)\s*:\s*)+", "", str(m.get("subject") or "").strip(), flags=re.I).casefold().split())
-        return len(subject) > 3 and subject in text
+        return len(subject_of(m)) > 3 and subject_of(m) in text
+
+    titled = [m for m in messages if by_subject(m)]
+    # An address inside a subject ("Quarantined for me@x.com") names no sender.
+    around = text
+    for subject in sorted({subject_of(m) for m in titled}, key=len, reverse=True):
+        around = around.replace(subject, " ")
 
     def sender(m: dict) -> str:
         name, address = parseaddr(str(m.get("from") or ""))
-        return next((p for p in (name.casefold().strip(), address.casefold()) if len(p) > 3 and p in text), "")
+        return next((p for p in (name.casefold().strip(), address.casefold()) if len(p) > 3 and p in around), "")
 
-    titled = [m for m in messages if by_subject(m)]
     known = {sender(m) for m in titled}
     # A sender named without any of their subjects: their newest few, not every email they ever sent.
     count: dict[str, int] = {}

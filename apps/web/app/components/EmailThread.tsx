@@ -15,7 +15,14 @@ export type MailThreadRef = {
   date?: string;
   /** null or missing: the mailbox didn't say. */
   has_attachments?: boolean | null;
+  /** Other emails of the same conversation that the answer read. */
+  thread_messages?: string[];
 };
+
+/** Whether a file came with this email, or with another one of its conversation. */
+export function fileOf(file: Attachment, ref: MailThreadRef) {
+  return Boolean(file.message_id) && (file.message_id === ref.message_id || Boolean(ref.thread_messages?.includes(file.message_id!)));
+}
 
 type ThreadMsg = {
   has_attachments?: boolean;
@@ -47,7 +54,7 @@ export function EmailThreadButton({ refs, label = "Read full email", files = [] 
   return (
     <div className="email-thread-actions">
       {usable.map((row, i) => (
-        <EmailThreadPanel key={`${row.item_id || row.thread_id || row.message_id}-${i}`} refData={row} label={label} files={files.filter((f) => f.message_id && f.message_id === row.message_id)} />
+        <EmailThreadPanel key={`${row.item_id || row.thread_id || row.message_id}-${i}`} refData={row} label={label} files={files.filter((f) => fileOf(f, row))} />
       ))}
     </div>
   );
