@@ -126,11 +126,17 @@ def routed(configured, monkeypatch):
             return None, server_box.existing_sandbox(row)
         return None, types.SimpleNamespace(provider="e2b")
 
+    signed_in = []
+
+    async def has_sign_ins(row):
+        return bool(signed_in)
+
+    monkeypatch.setattr(daytona_box, "_has_sign_ins", has_sign_ins)
     monkeypatch.setattr(daytona_box, "_call_computer", fake_call)
     monkeypatch.setattr(daytona_box, "_ensure_sandbox", fake_ensure)
     monkeypatch.setattr(server_box, "carry_files", fake_carry)
     token = server_box.begin_job("scheduled")
-    yield types.SimpleNamespace(log=log, outcomes=outcomes, carried=carried)
+    yield types.SimpleNamespace(log=log, outcomes=outcomes, carried=carried, signed_in=signed_in)
     server_box.end_job(token)
 
 
@@ -140,6 +146,13 @@ async def test_scripts_files_and_headless_browsing_stay_on_the_server(routed):
     assert all(on for _n, on in routed.log)
     assert server_box.place().steps == {"server": 5, "cloud": 0}
     assert "Ran on your server (5" in server_box.describe(server_box.place())
+
+
+async def test_commands_move_to_the_cloud_when_the_user_has_saved_sign_ins(routed):
+    routed.signed_in.append("portal.example.com")
+    await daytona_box.call_daytona(ROW, "browse_open", {})
+    await daytona_box.call_daytona(ROW, "exec", {})
+    assert routed.log == [("browse_open", True), ("exec", False)]
 
 
 async def test_a_desktop_step_moves_the_job_with_its_files(routed):

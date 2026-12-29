@@ -107,12 +107,12 @@ async def test_parallel_browser_commands_use_their_own_payload_files(no_daemon, 
         box._browser_rpc(proc, {"command": "navigate", "url": "https://a.test"}, 30, fs),
         box._browser_rpc(proc, {"command": "snapshot"}, 30, fs),
     )
-    paths = [p for p in fs.files if p.startswith("/tmp/checkme_cmd_")]
+    paths = [p for p in fs.files if p.startswith(f"{box.BROWSER_HOME}/cmd_")]
     assert len(set(paths)) == 2
     payloads = sorted(json.loads(fs.files[p])["command"] for p in paths)
     assert payloads == ["navigate", "snapshot"]
     curls = [c for c in proc.commands if "curl -sS" in c]
-    assert all("rm -f /tmp/checkme_cmd_" in c for c in curls)
+    assert all(f"rm -f {box.BROWSER_HOME}/cmd_" in c for c in curls)
 
 
 async def test_parallel_inline_commands_carry_their_own_payload(no_daemon):
@@ -173,7 +173,7 @@ async def test_ensure_playwright_reinstalls_when_import_fails():
 
 def test_daemon_boot_uses_persistent_home_not_login_shell():
     cmd = box._daemon_boot_cmd(type("P", (), {"daemon_env": "DISPLAY=:0 "})())
-    assert box.BROWSER_HOME in cmd and box.DAEMON_PY in cmd
+    assert box.BROWSER_HOME in cmd and box.DAEMON_FILE in cmd
     assert "CHECKME_BROWSER_HOME=" in cmd and "PYTHONPATH=" in cmd
     assert "bash -lc" not in cmd
     assert "setsid nohup python3" in cmd

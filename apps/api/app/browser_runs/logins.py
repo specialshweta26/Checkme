@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from functools import lru_cache
 from datetime import datetime, timezone
 
 from app.security import decrypt, encrypt
@@ -24,6 +25,34 @@ log = logging.getLogger(__name__)
 
 USERNAME, PASSWORD = "login_username", "login_password"
 MAX_VALUE = 500
+
+
+@lru_cache(maxsize=1)
+def _suffixes():
+    import tldextract
+
+    # The list that ships with the package (no download), including shared hosts such as github.io, where each name
+    # below the suffix belongs to someone else.
+    return tldextract.TLDExtract(cache_dir=None, suffix_list_urls=(), include_psl_private_domains=True)
+
+
+def site_of(host: str) -> str:
+    """The site a host belongs to, as password managers see it: 'login.example.co.in' -> 'example.co.in'. An address
+    without a public suffix (an IP, an intranet name) is its own site."""
+    name = str(host or "").strip().lower().rstrip(".")
+    return _suffixes()(name).top_domain_under_public_suffix or name
+
+
+class SiteValue(str):
+    """A saved username or password that may only be typed on its own site. The site travels with the value, and the
+    browser checks it against the page at the moment of typing (docs/BROWSING.md "Saved sign-ins")."""
+
+    site: str
+
+    def __new__(cls, value: str, site: str) -> "SiteValue":
+        out = super().__new__(cls, value)
+        out.site = site
+        return out
 
 
 def normalize_host(raw: str) -> str:

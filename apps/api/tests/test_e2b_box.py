@@ -5,7 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.connectors import daytona_box, e2b_box
+from connector_core import ToolError
+
+from app.connectors import box_users, daytona_box, e2b_box
 
 
 class CommandExitException(Exception):
@@ -35,8 +37,10 @@ class FakeCommands:
         self.sbx = sbx
         self.calls = []
 
-    def run(self, cmd, background=None, envs=None, cwd=None, timeout=60, request_timeout=None, **_):
-        self.calls.append({"cmd": cmd, "background": background, "envs": envs, "cwd": cwd, "timeout": timeout})
+    def run(self, cmd, background=None, envs=None, cwd=None, timeout=60, request_timeout=None, user=None, **_):
+        self.calls.append({"user": user, "cmd": cmd, "background": background, "envs": envs, "cwd": cwd, "timeout": timeout})
+        if user == "root" and "base64 -d | bash" in cmd:
+            return SimpleNamespace(exit_code=0, stdout="separated\n" if self.sbx.separable else "sudo still works\n", stderr="")
         if self.sbx.fail_next:
             code, out, err = self.sbx.fail_next.pop(0)
             raise CommandExitException(code, out, err)
@@ -58,17 +62,19 @@ class FakeFiles:
     def __init__(self):
         self.data = {}
 
-    def read(self, path, format="text", request_timeout=None):
+    def read(self, path, format="text", request_timeout=None, user=None):
         return bytearray(self.data[path])
 
-    def write(self, path, data, request_timeout=None):
+    def write(self, path, data, request_timeout=None, user=None):
         self.data[path] = bytes(data)
 
-    def list(self, path, request_timeout=None):
+    def list(self, path, request_timeout=None, user=None):
         return [SimpleNamespace(name=k.rsplit("/", 1)[-1], type="file") for k in self.data if k.startswith(path)]
 
 
 class FakeSandbox:
+    separable = True
+
     def __init__(self, sandbox_id, running_stream=False):
         self.sandbox_id = sandbox_id
         self.vnc = running_stream
@@ -578,3 +584,40 @@ async def test_replaces_a_sandbox_that_restricts_public_traffic(sdk):
     row = _row({"e2b_sandbox_id": "sbx-locked", "e2b_stream_key": "k" * 20})
     box = await e2b_box.ensure_sandbox(row)
     assert old.killed and box.id == "new-1"
+
+
+async def test_the_browser_runs_as_its_own_user(sdk):
+    box = await e2b_box.ensure_sandbox(_row({}))
+    calls = sdk.existing[box.id].commands.calls
+    assert box.separated
+    await box.process.exec("id")
+    assert calls[-1]["user"] is None  # agents' commands: the desktop user
+    await box.browser_process.exec("id")
+    assert calls[-1]["user"] == box_users.BROWSER_USER
+    assert daytona_box.browser_side(box)[0].browser_home == box_users.BROWSER_HOME
+
+
+async def test_a_computer_that_cannot_separate_holds_commands_back(sdk, monkeypatch):
+    monkeypatch.setattr(FakeSandbox, "separable", False)
+    row = _row({})
+    box = await e2b_box.ensure_sandbox(row)
+    assert not box.separated and daytona_box.browser_side(box)[0] is box.process
+    saved = [{"host": "portal.example.com"}]
+
+    async def list_logins(user_id):
+        if saved is None:
+            raise OSError("database is away")
+        return saved
+
+    monkeypatch.setattr("app.browser_runs.logins.list_logins", list_logins)
+    for name in ("exec", "run_code"):
+        with pytest.raises(ToolError, match="saved sign-ins"):
+            await daytona_box._keep_from_sign_ins(row, box, name, {})
+    with pytest.raises(ToolError, match="browser's sign-ins"):
+        await daytona_box._keep_from_sign_ins(row, box, "read_file", {"path": "x/../.checkme/browser/profile/Default/Cookies"})
+    await daytona_box._keep_from_sign_ins(row, box, "read_file", {"path": "notes.txt"})
+    saved.clear()
+    await daytona_box._keep_from_sign_ins(row, box, "exec", {})  # nothing to protect
+    saved = None
+    with pytest.raises(ToolError):
+        await daytona_box._keep_from_sign_ins(row, box, "exec", {})
