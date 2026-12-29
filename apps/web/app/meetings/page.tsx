@@ -13,6 +13,7 @@ import {
   botGoogleType,
   botGoogleAutoFinish,
   botGoogleStart,
+  botBadge,
   botLabel,
   sendBot,
   stopBot,
@@ -402,6 +403,7 @@ export default function MeetingsPage() {
     try {
       const m = await sendBot({
         join_url: e.join_url as string,
+        end_at: e.end_iso || undefined,
         consent: true,
         title: e.title,
         meeting_id: e.meeting_id || undefined,
@@ -640,7 +642,11 @@ export default function MeetingsPage() {
                             <div className="meet-row-main">
                               <span className="meet-row-title">
                                 {r.title}
-                                {r.status === "recording" ? <span className="meet-badge live">{r.source === "bot" ? "Bot in call" : "Recording"}</span> : null}
+                                {r.bot && r.bot.state !== "ended" && r.bot.state !== "stopped" ? (
+                                  <span className={`meet-badge${r.bot.state === "in_call" ? " live" : ""}`}>{botBadge(r.bot)}</span>
+                                ) : r.status === "recording" && !r.bot ? (
+                                  <span className="meet-badge live">Recording</span>
+                                ) : null}
                               </span>
                               <span className="muted meet-row-sub">
                                 {relativeTime(r.started_at || r.created_at || undefined)}

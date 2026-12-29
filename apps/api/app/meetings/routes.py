@@ -51,6 +51,7 @@ class BotIn(BaseModel):
     consent: bool = False
     meeting_id: str | None = None  # a meeting prepared from the calendar
     at: str | None = None  # the meeting's start (ISO): a later meeting gets the bot when it starts
+    end_at: str = Field(default="", max_length=60)  # when the calendar says it ends: the bot leaves a quiet call after that
     event_key: str = Field(default="", max_length=300)  # the calendar meeting (auto-join then leaves it to this bot)
 
 
@@ -497,7 +498,7 @@ async def send_bot(body: BotIn, db: AsyncSession = Depends(get_db), user: User =
     m.title = (body.title or m.title or "").strip()[:300] or f"{bot.PLATFORM_NAMES[platform]} call"
     m.source = "bot"
     m.bot = {"state": "scheduled" if later else "starting", "platform": platform, "join_url": url,
-             "at": when.isoformat() if when else None, "note": "", "started_at": None if later else bot.now_iso()}  # fmt: skip
+             "at": when.isoformat() if when else None, "note": "", "started_at": None if later else bot.now_iso(), "end_at": body.end_at or (m.event or {}).get("end_iso") or ""}  # fmt: skip
     if body.event_key:
         m.bot["event_key"] = body.event_key
     if not later:
@@ -531,7 +532,8 @@ async def _finish_bot(meeting_id) -> None:
         m = (await db.execute(select(Meeting).where(Meeting.id == meeting_id).with_for_update())).scalar_one_or_none()
         if m is None:
             return
-        m.bot = {**(m.bot or {}), "minutes": minutes, "handle": ""}
+        if m.bot:
+            m.bot = {**m.bot, "minutes": minutes, "handle": ""}
         if m.status != "done":
             m.status = "done"
             m.ended_at = m.ended_at or datetime.now(timezone.utc)
@@ -542,7 +544,7 @@ async def _finish_bot(meeting_id) -> None:
             await service.remember_meeting(db, m)  # into the user's memory, for later briefs and questions
 
 
-def _finish_later(meeting_id) -> None:
+def finish_later(meeting_id) -> None:
     import asyncio
 
     from app.meetings import bot
@@ -570,7 +572,7 @@ async def stop_bot(meeting_id: str, db: AsyncSession = Depends(get_db), user: Us
     await db.commit()
     await db.refresh(m)
     if state != "scheduled":
-        _finish_later(m.id)
+        finish_later(m.id)
     return service.serialize(m)
 
 
@@ -596,7 +598,7 @@ async def bot_ingest(body: IngestIn, db: AsyncSession = Depends(get_db), authori
         m.transcript, added = bot.add_lines(m.transcript or [], body.lines)
         if added:
             m.seconds = max(float(m.seconds or 0), max(a["at"] for a in added))
-    after = await bot.keep_alive(bot.advance(before, body.status, body.note))
+    after = {**await bot.keep_alive(bot.advance(before, body.status, body.note)), "seen_at": bot.now_iso()}
     m.bot = after
     if body.google_state and before.get("platform") == "meet":
         await _save_fresh_google(db, m.user_id, body.google_state)
@@ -623,7 +625,7 @@ async def bot_ingest(body: IngestIn, db: AsyncSession = Depends(get_db), authori
         m.questions = [*(m.questions or []), {"q": q, "a": reply, "at": seg["at"], "spoken": True}]
         await db.commit()
     if after.get("state") in bot.FINAL:
-        _finish_later(meeting_uuid)
+        finish_later(meeting_uuid)
         return {"stop": True}
     return {"stop": False}
 

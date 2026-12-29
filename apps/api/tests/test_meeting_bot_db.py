@@ -163,3 +163,34 @@ async def test_a_token_only_reaches_its_own_meeting(factory, runner, monkeypatch
         await c.post("/api/meetings/bot/ingest", json={"lines": [{"text": "only in A"}]}, headers={"Authorization": f"Bearer {tok_a}"})
         assert (await c.get(f"/api/meetings/{b['id']}")).json()["transcript"] == []
         assert len((await c.get(f"/api/meetings/{a['id']}")).json()["transcript"]) == 1
+
+
+async def test_meetings_that_are_over_stop_looking_live(factory, runner, monkeypatch):  # noqa: F811
+    from sqlalchemy import update
+
+    from app.meetings import bot
+    from app.models import Meeting
+
+    user, _ = await _user_with_agents(factory)
+    async with _client(factory, user, monkeypatch) as c:
+        old = datetime.now(timezone.utc) - timedelta(days=6)
+        said = [{"seq": 0, "at": 1, "text": "hello"}]
+        async with factory() as db:
+            stuck = Meeting(user_id=user.id, status="recording", source="bot", started_at=old, bot={"state": "joining", "platform": "teams", "started_at": old.isoformat(), "handle": "sbx-old"})
+            tab = Meeting(user_id=user.id, status="recording", source="tab", started_at=old, transcript=said, bot={})
+            fresh = Meeting(user_id=user.id, status="recording", source="mic", started_at=old, bot={})
+            db.add_all([stuck, tab, fresh])
+            await db.commit()
+            ids = [str(x.id) for x in (stuck, tab, fresh)]
+            await db.execute(update(Meeting).where(Meeting.id.in_([stuck.id, tab.id])).values(updated_at=old))
+            await db.commit()
+        await bot.close_finished()
+        await _settle()
+        stops = list(runner.stopped)
+        await bot.close_finished()  # once is enough
+        await _settle()
+        assert runner.stopped == stops
+        a, b, live = [(await c.get(f"/api/meetings/{i}")).json() for i in ids]
+        assert a["status"] == "done" and a["bot"]["state"] == "failed" and "sbx-old" in stops
+        assert b["status"] == "done" and b["notes"]["summary"] and b["bot"] is None and b["ended_at"][:10] == old.isoformat()[:10]
+        assert live["status"] == "recording"

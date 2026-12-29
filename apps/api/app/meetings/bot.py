@@ -16,7 +16,7 @@ import asyncio
 import logging
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlparse
@@ -131,13 +131,45 @@ def advance(bot: dict, status: str, note: str = "") -> dict:
     return bot
 
 
+SILENT_S = 300  # a bot says something every 30 seconds; after five silent minutes it is gone
+START_S = 900  # before its first word: its computer starts and installs a browser
+
+
+def _time(value: Any) -> datetime | None:
+    try:
+        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
+def lost(bot: dict, now: datetime | None = None) -> bool:
+    """A bot that says it is on its way or in a call, but that nobody has heard from (its computer died or timed out)."""
+    if bot.get("state") not in LIVE:
+        return False
+    now = now or datetime.now(timezone.utc)
+    start, seen = _time(bot.get("started_at")), _time(bot.get("seen_at"))
+    if start is None or (now - start).total_seconds() > max_minutes() * 60 + 15 * 60:
+        return True
+    return (now - seen).total_seconds() > SILENT_S if seen else (now - start).total_seconds() > START_S
+
+
+def closed_out(bot: dict) -> dict:
+    """The final state of a lost bot: it ended when it was last heard from."""
+    was_in = bool(bot.get("in_call_at"))
+    note = "the call ended or the bot lost its connection" if was_in else "the bot stopped before it got into the call"
+    ended = bot.get("seen_at") or (bot.get("started_at") if not was_in else None) or now_iso()
+    return {**bot, "state": "ended" if was_in else "failed", "note": note, "ended_at": ended}
+
+
 def bot_minutes(bot: dict) -> float:
     try:
         start = datetime.fromisoformat(str(bot.get("started_at")))
         end = datetime.fromisoformat(str(bot.get("ended_at") or now_iso()))
     except (TypeError, ValueError):
         return 0.0
-    return round(max(0.0, (end - start).total_seconds() / 60), 1)
+    # A bot's computer never outlives its time limit, however late its end was noticed.
+    return round(min(max(0.0, (end - start).total_seconds() / 60), max_minutes() + 15), 1)
 
 
 def add_lines(transcript: list, lines: list) -> tuple[list, list[dict]]:
@@ -177,6 +209,7 @@ class BotSpec:
     ingest_url: str
     token: str
     max_minutes: int
+    end_at: str = ""  # when the calendar says the meeting ends (ISO)
     google_state: str = ""  # the bot's own Google sign-in (JSON storage state), for Meet
 
 
@@ -273,6 +306,7 @@ class E2BBotRunner:
             env = {**extra, 
                 "DISPLAY": e2b_box.DISPLAY, "JOIN_URL": spec.join_url, "PLATFORM": spec.platform, "BOT_NAME": spec.name,
                 "INGEST_URL": spec.ingest_url, "TOKEN": spec.token, "MAX_SECONDS": str(spec.max_minutes * 60),
+                "END_AT": str(at.timestamp()) if (at := _time(spec.end_at)) else "",
                 "ADMIT_WAIT_S": str(get_settings().meeting_bot_admit_wait_s),
             }  # fmt: skip
             sbx.commands.run(f"python3 {REMOTE_DIR}/meetbot.py > /tmp/meetbot.log 2>&1", background=True, envs=env, timeout=0)
@@ -423,6 +457,7 @@ async def launch(meeting_id: Any) -> None:
         bot = dict(m.bot)
         spec = BotSpec(meeting_id=str(m.id), join_url=bot["join_url"], platform=bot["platform"], name=bot_name(user),
                        ingest_url=ingest_url(), token=ingest_token(m.id, max_minutes()), max_minutes=max_minutes(),
+                       end_at=str(bot.get("end_at") or ""),
                        google_state=google_state(user) if bot["platform"] == "meet" else "")  # fmt: skip
     handle, note, state = "", "", "joining"
     if p is None:
@@ -552,6 +587,50 @@ async def scheduler_tick() -> int:
     return started
 
 
+RECORDING_IDLE_S = 2 * 3600  # a recording in a browser tab or on the microphone that has had no sound sent for this long
+
+
+async def close_finished() -> int:
+    """Close meetings that are over but still look live: a bot nobody hears from, a bot that left while the server was
+    restarting, and a recording whose tab was closed. Safe in several workers: each row is locked and checked again."""
+    from sqlalchemy import and_, or_, select
+
+    from app.db import SessionLocal
+    from app.meetings.routes import finish_later
+    from app.models import Meeting
+
+    now = datetime.now(timezone.utc)
+    idle = now - timedelta(seconds=RECORDING_IDLE_S)
+    state = Meeting.bot["state"].astext
+    async with SessionLocal() as db:
+        ids = (
+            await db.execute(
+                select(Meeting.id).where(or_(state.in_(LIVE), and_(Meeting.status == "recording", Meeting.updated_at < now - timedelta(minutes=15))))
+            )
+        ).scalars().all()
+    closed = 0
+    for mid in ids:
+        async with SessionLocal() as db:
+            m = (await db.execute(select(Meeting).where(Meeting.id == mid).with_for_update(skip_locked=True))).scalar_one_or_none()
+            if m is None:
+                continue
+            b = dict(m.bot or {})
+            if lost(b, now):
+                m.bot = b = closed_out(b)
+                m.ended_at = m.ended_at or _time(b["ended_at"])
+            elif b.get("state") in FINAL and m.status == "recording" and m.updated_at < now - timedelta(minutes=15):
+                m.ended_at = m.ended_at or _time(b.get("ended_at")) or m.updated_at
+            elif not b and m.status == "recording" and m.updated_at < idle:
+                m.ended_at = m.ended_at or m.updated_at
+            else:
+                continue
+            m.updated_at = now  # another worker leaves it alone while its notes are written
+            await db.commit()
+        finish_later(mid)
+        closed += 1
+    return closed
+
+
 async def scheduler_loop(every: float = 30.0) -> None:
     from app.meetings import autojoin
 
@@ -563,6 +642,7 @@ async def scheduler_loop(every: float = 30.0) -> None:
                 last_auto = now
                 await autojoin.tick()  # bots for the calendars of users who turned auto-join on
             await scheduler_tick()
+            await close_finished()
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
