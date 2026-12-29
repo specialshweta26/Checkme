@@ -334,6 +334,7 @@ export default function ChatPage() {
     freshRef.current = "";
     const data = await loadSession(id);
     if (!data) return false;
+    if (freshRef.current) return true; // New chat was pressed while this one loaded
     const sess = data.session || {};
     const nextGroup = windowOf(sess).group;
     const nextAgent = nextGroup ? null : windowOf(sess).agent || roster.default_agent_id || null;
@@ -713,7 +714,11 @@ export default function ChatPage() {
     const at = windowOf(loaded.session || {});
     const key = scopeKey(at.agent, at.group);
     const view = { sessionId: id, messages: next, pending: pendingFor(next) };
-    viewsRef.current[key] = view;
+    // This window may have gone to a new chat, or another one, while this one loaded: leave what it shows alone.
+    const open = openSessionRef.current;
+    const turn = inflightRef.current.has(key) ? turnsRef.current[key] : undefined;
+    const left = scopeRef.current === key && (freshRef.current === key || (open ? open !== id : Boolean(turn) && turn?.sessionId !== id));
+    if (!left) viewsRef.current[key] = view;
     const latestReply = [...next].reverse().find((m) => m.role === "assistant");
     if (!latestReply?.meta?.in_progress && progressStopsRef.current[key]) {
       progressStopsRef.current[key]();
@@ -725,6 +730,7 @@ export default function ChatPage() {
         setComputerTurn(false);
       }
     }
+    if (left) return;
     if (scopeRef.current === key) showView(view);
     // A turn running elsewhere (the other device): follow it here too.
     if (!progressStopsRef.current[key]) resumeProgress(key, id, next);
@@ -968,6 +974,7 @@ export default function ChatPage() {
     let openedSession: string | null = null;
     if (pick) {
       const data = await loadSession(pick);
+      if (freshRef.current === wanted) return; // New chat was pressed while the last one loaded
       if (data) {
         opened = (data.messages || [])
           .filter((m: Msg) => m.role === "user" || m.role === "assistant")
