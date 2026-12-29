@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { chatHref, getMe, relativeTime, rememberScope, type Me } from "../lib";
 import { AgentSelect } from "../components/Select";
+import { Empty, Topic, Waiting, type TopicName } from "../components/Topic";
 import { GoalsPanel } from "./GoalsPanel";
 import { LoopPanel } from "./LoopPanel";
 import { BriefingPanel } from "./BriefingPanel";
@@ -80,6 +81,7 @@ export default function DigestPage() {
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => Date.now());
   const [goalCount, setGoalCount] = useState(0);
+  const [mailCount, setMailCount] = useState(0);
 
   useEffect(() => {
     getMe().then((user) => (user ? setMe(user) : window.location.replace("/login")));
@@ -139,7 +141,7 @@ export default function DigestPage() {
           <div className="today-hello">
             <p className="today-date">{digest ? digest.date_label : "Daily Digest"}</p>
             {digest ? <Greeting greeting={digest.greeting} name={digest.name} /> : <h1 className="today-greeting-placeholder" aria-hidden>&nbsp;</h1>}
-            {digest ? <p className="today-sum">{summary(digest.todo.length, events.length)}</p> : null}
+            {digest ? <DayCounts todo={digest.todo.length} mails={mailCount} meetings={events.length} done={digest.done.filter((d) => d.ok).length} /> : null}
           </div>
           <img className="today-pal" src={digest && digest.todo.length === 0 ? "/agents/04-cheer.png" : "/agents/01-wave.png"} alt="" />
         </header>
@@ -150,7 +152,7 @@ export default function DigestPage() {
         <div className={css.cols}>
           <div className={css.col}>
             <TodoCard items={digest?.todo} tz={tz} onChanged={load} />
-            <MailCards order={3} />
+            <MailCards order={3} onCount={setMailCount} />
             <DoneCard items={digest?.done} />
           </div>
           <div className={css.col}>
@@ -159,7 +161,7 @@ export default function DigestPage() {
             <RoutinesCard items={digest?.routines} tz={tz} />
           </div>
         </div>
-        <div className={css.lower}>
+        <div className={`${css.lower} digest-lower`}>
           <NudgesPanel />
           <BriefingPanel />
           <GoalsPanel onActive={setGoalCount} />
@@ -170,13 +172,23 @@ export default function DigestPage() {
   );
 }
 
-/** The day in one line, under the greeting. Meetings are left out when there are none or no calendar is connected. */
-function summary(todo: number, meetings: number) {
-  const jobs = todo ? `${todo} ${todo === 1 ? "thing needs" : "things need"} you` : "";
-  const calls = meetings ? `${meetings} ${meetings === 1 ? "meeting" : "meetings"} coming up` : "";
-  if (jobs && calls) return `${jobs}, with ${calls}.`;
-  if (jobs || calls) return `${jobs || calls}.`;
-  return "Nothing is waiting for you. Hand something over and it's off your list.";
+/** The day at a glance, under the greeting: each count goes to its section. What there is none of is left out. */
+function DayCounts({ todo, mails, meetings, done }: { todo: number; mails: number; meetings: number; done: number }) {
+  const all: [number, string, string, TopicName, string][] = [
+    [todo, "thing to do", "things to do", "todo", "todo"],
+    [mails, "email to answer", "emails to answer", "mail", "mail"],
+    [meetings, "meeting", "meetings", "schedule", "schedule"],
+    [done, "finished today", "finished today", "done", "done"],
+  ];
+  const some = all.filter(([n]) => n > 0);
+  if (!some.length) return <p className="today-sum">Nothing is waiting for you. Hand something over and it&apos;s off your list.</p>;
+  return (
+    <nav className={css.counts} aria-label="Your day">
+      {some.map(([n, one, many, topic, id]) => (
+        <a key={id} href={`#digest-${id}`}><Topic name={topic} size="xs" /><strong>{n}</strong> {n === 1 ? one : many}</a>
+      ))}
+    </nav>
+  );
 }
 
 function GiveTask({ defaultAgent }: { defaultAgent: string }) {
@@ -214,6 +226,7 @@ function NextUp({ event, now, tz }: { event: Event; now: number; tz?: string }) 
   const min = minutesTo(event.start, now);
   return (
     <section className={css.next} aria-label="Next on your calendar">
+      <Topic name="schedule" size="lg" />
       <span className={css.when}>{inText(min)}</span>
       <div>
         <strong>{event.title}</strong>
@@ -225,10 +238,11 @@ function NextUp({ event, now, tz }: { event: Event; now: number; tz?: string }) 
   );
 }
 
-function Card({ id, title, count, order, link, children }: { id: string; title: string; count?: number; order: number; link?: { href: string; label: string }; children: React.ReactNode }) {
+function Card({ id, topic, title, count, order, link, children }: { id: string; topic: TopicName; title: string; count?: number; order: number; link?: { href: string; label: string }; children: React.ReactNode }) {
   return (
     <section className={css.card} style={{ ["--at" as string]: order }} aria-labelledby={`digest-${id}`}>
       <header className={css.head}>
+        <Topic name={topic} />
         <h2 id={`digest-${id}`}>{title}</h2>
         {count ? <span className={css.count}>{count}</span> : null}
         {link ? <a className={css.link} href={link.href}>{link.label}</a> : null}
@@ -242,6 +256,8 @@ function More({ total, open, onToggle }: { total: number; open: boolean; onToggl
   if (total <= SHOW) return null;
   return <button type="button" className={css.btn} onClick={onToggle}>{open ? "Show fewer" : `Show ${total - SHOW} more`}</button>;
 }
+
+const TODO_TOPIC: Record<string, TopicName> = { bill: "bill", commitment: "promise", reply: "question", job: "question" };
 
 function TodoCard({ items, tz, onChanged }: { items?: Todo[]; tz?: string; onChanged: () => void }) {
   const [gone, setGone] = useState<string[]>([]);
@@ -261,9 +277,9 @@ function TodoCard({ items, tz, onChanged }: { items?: Todo[]; tz?: string; onCha
   }
 
   return (
-    <Card id="todo" title="To do" count={rows.length} order={2}>
+    <Card id="todo" topic="todo" title="To do" count={rows.length} order={2}>
       {error ? <p className={css.err}>{error}</p> : null}
-      {!items ? <p className={css.empty}>Loading…</p> : rows.length === 0 ? <p className={css.empty}>Nothing is waiting for you. Promises and bills from your mail, and questions from your agents, show up here.</p> : null}
+      {!items ? <Waiting /> : rows.length === 0 ? <Empty topic="todo">Nothing is waiting for you. Promises and bills from your mail, and questions from your agents, show up here.</Empty> : null}
       <ul className={css.list}>
         {(open ? rows : rows.slice(0, SHOW)).map((t) => {
           const copy = (
@@ -279,6 +295,7 @@ function TodoCard({ items, tz, onChanged }: { items?: Todo[]; tz?: string; onCha
               {t.done ? (
                 <button type="button" className={css.tick} aria-label={`Mark done: ${t.title}`} title="Mark done" onClick={() => finish(t)}><span /></button>
               ) : null}
+              <Topic name={TODO_TOPIC[t.kind] || "todo"} size="sm" />
               {t.href ? <a className={css.copy} href={t.href}>{copy}</a> : <div className={css.copy}>{copy}</div>}
               {t.done || !t.href ? null : <a className={css.btn} href={t.href}>{t.action}</a>}
             </li>
@@ -294,12 +311,12 @@ function DoneCard({ items }: { items?: Done[] }) {
   const [open, setOpen] = useState(false);
   const rows = items || [];
   return (
-    <Card id="done" title="Finished today" count={rows.filter((d) => d.ok).length} order={5} link={{ href: "/runs", label: "All runs" }}>
-      {!items ? <p className={css.empty}>Loading…</p> : rows.length === 0 ? <p className={css.empty}>Workflows, routines and tasks your agents finish today show up here.</p> : null}
+    <Card id="done" topic="done" title="Finished today" count={rows.filter((d) => d.ok).length} order={5} link={{ href: "/runs", label: "All runs" }}>
+      {!items ? <Waiting /> : rows.length === 0 ? <Empty topic="done">Workflows, routines and tasks your agents finish today show up here.</Empty> : null}
       <ul className={css.list}>
         {(open ? rows : rows.slice(0, SHOW)).map((d) => (
           <li key={d.id} className={css.row}>
-            <span className={`${css.dot} ${d.ok ? "" : css.bad}`} aria-label={d.ok ? "Finished" : "Failed"}>{d.ok ? <Check /> : <Bang />}</span>
+            <span className={`${css.dot} ${d.ok ? "" : css.bad}`} role="img" aria-label={d.ok ? "Finished" : "Failed"}>{d.ok ? <Check /> : <Bang />}</span>
             <a className={css.copy} href={d.href}>
               <strong>{d.title}</strong>
               <small>{d.ok ? d.detail : `Didn't finish${d.detail ? `: ${d.detail}` : ""}`}</small>
@@ -322,15 +339,15 @@ function ScheduleCard({ events, schedule, error, now, tz, onRetry }: { events: E
     else days.push({ name, events: [e] });
   }
   return (
-    <Card id="schedule" title="Your schedule" count={events.length} order={1} link={{ href: "/meetings", label: "Meetings" }}>
+    <Card id="schedule" topic="schedule" title="Your schedule" count={events.length} order={1} link={{ href: "/meetings", label: "Meetings" }}>
       {error ? (
         <p className={css.err}>{error} <button type="button" className={css.btn} onClick={onRetry}>Try again</button></p>
       ) : !schedule ? (
-        <p className={css.empty}>Reading your calendar…</p>
+        <Waiting rows={2} />
       ) : !schedule.connected ? (
-        <p className={css.empty}>Connect your calendar to see meetings here and hear about them before they start. <a className={css.link} href="/connectors">Connect a calendar</a></p>
+        <Empty topic="schedule" href="/connectors" action="Connect a calendar">See your meetings here, and hear about them before they start.</Empty>
       ) : events.length === 0 ? (
-        <p className={css.empty}>Nothing on your calendar today or tomorrow.</p>
+        <Empty topic="schedule">Nothing on your calendar today or tomorrow.</Empty>
       ) : null}
       {schedule?.problems.length ? <p className={css.err}>{schedule.problems.join(", ")} couldn't be read. <a href="/connectors">Check the connection</a>.</p> : null}
       {days.map((d) => (
@@ -356,10 +373,11 @@ function ScheduleCard({ events, schedule, error, now, tz, onRetry }: { events: E
 
 function WorkingCard({ items }: { items: Working[] }) {
   return (
-    <Card id="working" title="Working now" count={items.length} order={4}>
+    <Card id="working" topic="working" title="Working now" count={items.length} order={4}>
       <ul className={css.list}>
         {items.map((w) => (
           <li key={w.id} className={css.row}>
+            <span className={css.live} aria-hidden />
             <a className={css.copy} href={w.href}>
               <strong>{w.title}</strong>
               <small>{w.detail}</small>
@@ -376,11 +394,12 @@ function RoutinesCard({ items, tz }: { items?: Run[]; tz?: string }) {
   const [open, setOpen] = useState(false);
   const rows = items || [];
   return (
-    <Card id="routines" title="Runs by itself" count={rows.length} order={6} link={{ href: "/routines", label: "Routines" }}>
-      {!items ? <p className={css.empty}>Loading…</p> : rows.length === 0 ? <p className={css.empty}>No routines yet. Ask an agent to do something every day, or build a workflow.</p> : null}
+    <Card id="routines" topic="routine" title="Runs by itself" count={rows.length} order={6} link={{ href: "/routines", label: "Routines" }}>
+      {!items ? <Waiting rows={2} /> : rows.length === 0 ? <Empty topic="routine" href="/routines" action="Set up a routine">No routines yet. Ask an agent to do something every day, or build a workflow.</Empty> : null}
       <ul className={css.list}>
         {(open ? rows : rows.slice(0, SHOW)).map((r) => (
           <li key={r.id} className={css.row}>
+            <Topic name={r.kind === "workflow" ? "working" : "routine"} size="sm" />
             <a className={css.copy} href={r.href}>
               <strong>{r.title}</strong>
               <small>{r.at ? `Next ${dueText(r.at, tz)}` : r.when || r.detail}</small>

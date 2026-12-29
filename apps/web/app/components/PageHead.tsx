@@ -23,7 +23,7 @@ export function PageHead({ page, lead, children }: { page: Nav; lead: ReactNode;
   );
 }
 
-export type Tab<T extends string> = { id: T; label: string; count?: number; bad?: boolean };
+export type Tab<T extends string> = { id: T; label: string; count?: number; bad?: boolean; icon?: ReactNode };
 
 /** Tabs switch what the page shows; with ``filter`` they narrow one list. They look the same everywhere: one row of
  * pills (it scrolls sideways on phones), and a count only when there is something to count. */
@@ -51,6 +51,7 @@ export function Tabs<T extends string>({ label, value, onChange, options, filter
         return (
           <button key={o.id || "all"} type="button" className={`pill${on ? " on" : ""}${o.bad ? " pill-bad" : ""}`} onClick={() => onChange(o.id)}
             {...(filter ? { "aria-pressed": on } : { role: "tab", "aria-selected": on, tabIndex: on ? 0 : -1 })}>
+            {o.icon}
             {o.label}
             {o.count ? <span className="pill-count">{o.count}</span> : null}
           </button>

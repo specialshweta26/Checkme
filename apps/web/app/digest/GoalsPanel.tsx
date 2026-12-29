@@ -1,5 +1,6 @@
 "use client";
 
+import { Topic } from "../components/Topic";
 import { FormEvent, useEffect, useState } from "react";
 
 export type Goal = {
@@ -123,10 +124,7 @@ export function GoalsPanel({ onActive }: { onActive?: (count: number) => void } 
   return (
     <section className="today-card goals-card" id="goals" aria-labelledby="goals-title">
       <header>
-        <svg className="today-mark goal" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
-          <circle cx="12" cy="12" r="8" stroke="currentColor" strokeWidth="1.8" />
-          <circle cx="12" cy="12" r="3.2" stroke="currentColor" strokeWidth="1.8" />
-        </svg>
+        <Topic name="goal" />
         <h2 id="goals-title">Goals</h2>
         {active.length > 0 ? <span className="today-count">{active.length}</span> : null}
         <span className="goals-hint">I plan these with you and check in. <a href="/goals">Open goals</a></span>

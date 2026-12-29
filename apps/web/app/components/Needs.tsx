@@ -92,8 +92,14 @@ export function useNeeds() {
     }
   }
 
-  const items = (needs?.items || []).filter((i) => !gone.current.has(i.id));
+  const items = (needs?.items || []).filter((i) => !gone.current.has(i.id)).map((i) => ({ ...i, title: plainTitle(i.title) }));
   return { items, ready: needs !== null, error, notice, busy, act, reload: changed, setError, setNotice };
+}
+
+/** An action's name as words: "Outlook: send_message" is "Outlook: send message", "Local_mcp: gateway__execute" is "Local mcp: execute". */
+export function plainTitle(title: string) {
+  const m = /^([\w -]{1,40}): (\w*_\w*)(?=$| “)/.exec(title);
+  return m ? `${m[1].replace(/_+/g, " ")}: ${(m[2].split("__").pop() || m[2]).replace(/_+/g, " ").trim()}${title.slice(m[0].length)}` : title;
 }
 
 /** When it matters, in as few words as possible: "12 min left", "Today", "2 days late". */

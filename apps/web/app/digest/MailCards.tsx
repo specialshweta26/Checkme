@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { Empty, Topic, Waiting } from "../components/Topic";
 import css from "./digest.module.css";
 
 // Emails that need the user's reply (apps/api/app/inbox/alerts.py), on the Daily Digest: key contacts, urgent mail and
@@ -24,7 +25,7 @@ function senderName(from: string) {
   return name || (from || "").replace(/[<>]/g, "") || "Someone";
 }
 
-export function MailCards({ order }: { order: number }) {
+export function MailCards({ order, onCount }: { order: number; onCount?: (n: number) => void }) {
   const [mails, setMails] = useState<Mail[] | null>(null);
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState(false);
@@ -50,16 +51,19 @@ export function MailCards({ order }: { order: number }) {
   }, [load]);
 
   const all = mails || [];
+  const count = all.length;
+  useEffect(() => onCount?.(count), [count, onCount]);
   const visible = expanded ? all : all.slice(0, SHOW);
   return (
     <section className={css.card} style={{ ["--at" as string]: order }} aria-labelledby="digest-mail">
       <header className={css.head}>
+        <Topic name="mail" />
         <h2 id="digest-mail">Emails to answer</h2>
         {all.length ? <span className={css.count}>{all.length}</span> : null}
         <a className={css.link} href="/inbox">Inbox</a>
       </header>
       {error ? <p className={css.err}>{error}</p> : null}
-      {mails === null ? (error ? null : <p className={css.empty}>Loading…</p>) : all.length === 0 ? <p className={css.empty}>No emails are waiting for your reply.</p> : null}
+      {mails === null ? (error ? null : <Waiting />) : all.length === 0 ? <Empty topic="mail">No emails are waiting for your reply.</Empty> : null}
       {visible.map((m) => (
         <MailCard key={m.id} mail={m} onGone={() => setMails((rows) => (rows || []).filter((r) => r.id !== m.id))} />
       ))}
@@ -105,6 +109,7 @@ function MailCard({ mail, onGone }: { mail: Mail; onGone: () => void }) {
   return (
     <article className={css.mail}>
       <div className={css.mailTop}>
+        <span className={css.face} aria-hidden>{(senderName(mail.from).match(/[\p{L}\p{N}]/u)?.[0] || "?").toUpperCase()}</span>
         <strong>{senderName(mail.from)}</strong>
         {mail.alert_label ? <span className={`${css.tag} ${css[mail.alert_reason] || ""}`}>{mail.alert_label}</span> : null}
       </div>
@@ -128,7 +133,7 @@ function MailCard({ mail, onGone }: { mail: Mail; onGone: () => void }) {
         </>
       ) : (
         <div className={css.acts}>
-          <button type="button" className={css.btn} onClick={() => setOpen(true)}>{mail.draft ? "Review reply" : "Write reply"}</button>
+          <button type="button" className={`${css.btn} ${css.main}`} onClick={() => setOpen(true)}>{mail.draft ? "Review reply" : "Write reply"}</button>
           <a className={css.btn} href={`/inbox?mail=${encodeURIComponent(mail.id)}`}>Open</a>
           <button type="button" className={css.btn} disabled={busy} title="Hide it here. The email stays in your inbox." onClick={async () => (await post("/alert", { state: "dismissed" })) && onGone()}>
             Not now

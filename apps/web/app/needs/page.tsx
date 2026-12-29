@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { EmailThreadButton } from "../components/EmailThread";
 import { batchable, decideMany, Facts, later, needActions, needHref, needWhen, useNeeds, type NeedAction } from "../components/Needs";
 import { PageHead, Tabs } from "../components/PageHead";
+import { NEED_TOPIC, Topic, Waiting, type TopicName } from "../components/Topic";
 import { getMe, mailAct, uploadFiles, type Me, type NeedGroup, type NeedItem, type UploadedFile } from "../lib";
 
 // Needs you (docs/NEEDS_YOU.md): approvals, replies, bills and check-ins in one list, the most urgent first. The list is
@@ -12,6 +13,7 @@ import { getMe, mailAct, uploadFiles, type Me, type NeedGroup, type NeedItem, ty
 
 type Show = "all" | NeedGroup;
 const FILTERS: [Show, string][] = [["all", "All"], ["approvals", "Approvals"], ["replies", "Replies"], ["bills", "Bills"], ["goals", "Goals"]];
+const GROUP_TOPIC: Record<NeedGroup, TopicName> = { approvals: "approval", replies: "mail", bills: "bill", goals: "goal" };
 
 export default function NeedsPage() {
   const [me, setMe] = useState<Me | null>(null);
@@ -89,7 +91,7 @@ export default function NeedsPage() {
             <a className="btn secondary" href="/inbox">Open inbox</a>
           </PageHead>
           <div className="needs-bar">
-            <Tabs filter label="Show" value={show} onChange={(id) => { setShow(id); setSeveral(false); }} options={FILTERS.map(([id, label]) => ({ id, label, count: id === "all" ? items.length : items.filter((i) => i.group === id).length }))} />
+            <Tabs filter label="Show" value={show} onChange={(id) => { setShow(id); setSeveral(false); }} options={FILTERS.map(([id, label]) => ({ id, label, icon: id === "all" ? null : <Topic name={GROUP_TOPIC[id]} size="xs" />, count: id === "all" ? items.length : items.filter((i) => i.group === id).length }))} />
             {pickable.length > 1 ? (
               <button type="button" className="btn secondary small" aria-pressed={several} onClick={() => { setSeveral((v) => !v); setPicked(new Set()); }}>
                 {several ? "Cancel" : "Decide several"}
@@ -107,7 +109,7 @@ export default function NeedsPage() {
           ) : null}
           {error ? <p className="err" role="alert">{error}</p> : null}
           {notice ? <p className="notice" role="status">{notice}</p> : null}
-          {!ready ? <p className="muted">Loading…</p> : null}
+          {!ready ? <Waiting rows={4} /> : null}
           {ready && !shown.length && !error ? (
             <div className="all-clear">
               <img src="/agents/04-cheer.png" alt="" width={120} height={120} />
@@ -120,17 +122,21 @@ export default function NeedsPage() {
           {current ? (
             <div className="needs-split">
               <ul className="needs-list">
-                {shown.map((i) => (
-                  <li key={i.id}>
+                {shown.map((i, n) => (
+                  <Fragment key={i.id}>
+                  {i.expired && !shown[n - 1]?.expired ? <li className="needs-sub">Ran out</li> : null}
+                  <li>
                     {several ? (
                       <input type="checkbox" aria-label={`Select ${i.title}`} disabled={!batchable(i)} checked={picked.has(i.id)}
                         onChange={() => setPicked((p) => { const n = new Set(p); if (!n.delete(i.id)) n.add(i.id); return n; })} />
                     ) : null}
-                    <button type="button" className={`need-row${i === current ? " on" : ""}`} aria-current={i === current ? "true" : undefined} onClick={() => choose(i)}>
-                      <span><strong>{i.title}</strong><small>{i.who}</small></span>
+                    <button type="button" className={`need-row${i === current ? " on" : ""}${i.expired ? " past" : ""}`} aria-current={i === current ? "true" : undefined} onClick={() => choose(i)}>
+                      <Topic name={NEED_TOPIC[i.kind][0]} />
+                      <span className="need-row-copy"><strong>{i.title}</strong><small>{[NEED_TOPIC[i.kind][1], i.who].filter((x, k, all) => x && all.indexOf(x) === k).join(" · ")}</small></span>
                       <em className={/late|left|out/.test(needWhen(i)) ? "soon" : ""}>{needWhen(i)}</em>
                     </button>
                   </li>
+                  </Fragment>
                 ))}
               </ul>
               <div className="need-side">
@@ -200,8 +206,12 @@ function Detail({ item, busy, run, onError }: { item: NeedItem; busy: boolean; r
   return (
     <article className="need-detail">
       <header>
-        <h2>{item.title}</h2>
-        <p>{item.why}</p>
+        <Topic name={NEED_TOPIC[item.kind][0]} size="lg" />
+        <div>
+          <p className="need-kind">{NEED_TOPIC[item.kind][1]}{needWhen(item) ? <span>{needWhen(item)}</span> : null}</p>
+          <h2>{item.title}</h2>
+          <p>{item.why}</p>
+        </div>
       </header>
       <Facts lines={item.lines} steps={item.kind === "plan"} />
       {item.quote ? (

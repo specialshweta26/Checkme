@@ -91,6 +91,11 @@ nothing scales or lifts on hover. All of it is turned off under `prefers-reduced
 
 ## Components
 
+### Topics
+- `components/Topic.tsx` gives each subject (to do, mail, schedule, bill, goal, approval…) one icon and one colour, used by the
+  Daily Digest's sections and rows and by Needs you. Colours are `--tint-a/b/c` and the accent, so custom themes apply.
+- `Empty` is a section with nothing in it (icon, one line, what to do); `Waiting` is its placeholder while it loads.
+
 ### Buttons
 - `.btn` primary (`--fill` with edge), `.btn.secondary` (surface with neutral edge), `.btn.danger` (soft red),
   `.btn.small` 32px, default 40px, `.btn.large` 48px, `.btn.block` full width.

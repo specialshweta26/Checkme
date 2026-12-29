@@ -1,5 +1,6 @@
 "use client";
 
+import { Topic } from "../components/Topic";
 import { useEffect, useState } from "react";
 import { relativeTime } from "../lib";
 
@@ -84,9 +85,7 @@ export function LoopPanel({ hasGoals }: { hasGoals: boolean }) {
   return (
     <section className="today-card loop-card" aria-labelledby="loop-title">
       <header>
-        <svg className="today-mark loop" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
-          <path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
+        <Topic name="watch" />
         <h2 id="loop-title">Background check</h2>
         <span className="loop-when">
           {!on ? "Off" : state?.ticked_at ? `Checked ${relativeTime(state.ticked_at)}` : "Checks every 15 minutes"}

@@ -1,5 +1,6 @@
 "use client";
 
+import { Topic } from "../components/Topic";
 import { useState } from "react";
 import { NotifyButton } from "../components/NotifyButton";
 import { NudgeRow, useNudges, type NudgeSettings } from "../components/Nudges";
@@ -82,10 +83,7 @@ export function NudgesPanel() {
   return (
     <section className="today-card nudges-card" id="nudges" aria-labelledby="nudges-title">
       <header>
-        <svg className="today-mark" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
-          <path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15L6 16Z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
-          <path d="M10 20a2 2 0 0 0 4 0" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-        </svg>
+        <Topic name="reminder" />
         <h2 id="nudges-title">Reminders</h2>
         <span className="brief-when">{settings && !settings.on ? "Off" : data.unseen ? `${data.unseen} new` : ""}</span>
         <span className="brief-actions">

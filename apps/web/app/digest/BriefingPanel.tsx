@@ -1,5 +1,6 @@
 "use client";
 
+import { Topic } from "../components/Topic";
 import { useEffect, useState } from "react";
 import { relativeTime } from "../lib";
 
@@ -82,10 +83,7 @@ export function BriefingPanel() {
   return (
     <section className="today-card brief-card" aria-labelledby="brief-title">
       <header>
-        <svg className="today-mark brief" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
-          <circle cx="12" cy="12" r="4" stroke="currentColor" strokeWidth="1.8" />
-          <path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-        </svg>
+        <Topic name="briefing" />
         <h2 id="brief-title">Morning briefing</h2>
         <span className="brief-when">
           {briefing?.created_at ? (today ? `Today, ${relativeTime(briefing.created_at)}` : relativeTime(briefing.created_at)) : settings?.on ? `Daily at ${settings.time}` : "Off"}
