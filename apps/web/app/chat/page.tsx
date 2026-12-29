@@ -339,9 +339,12 @@ export default function ChatPage() {
   // when the list loads. Resolves to false when that chat no longer exists.
   const linkedRef = useRef<Promise<boolean> | null>(null);
 
-  // A "new chat" link (?new=1): the agent whose last chat must not be reopened when its list loads. Cleared once the
-  // user sends something or opens another chat.
+  // A new chat (?new=1, or the open chat was just deleted): the scope whose last chat must not be reopened when its list loads.
+  // ?new=1 stays in the address until the user sends something or opens another chat, so a reload (or a browser
+  // waking a sleeping tab) stays on the new chat too.
   const freshRef = useRef("");
+  // The first roster has chosen what to show; later ones only refresh the list and must not reopen a chat.
+  const startedRef = useRef(false);
 
   function newChat() {
     const key = scopeKey(agentId, groupId);
@@ -358,7 +361,9 @@ export default function ChatPage() {
       viewsRef.current[key] = { sessionId: null, messages: [], pending: [] };
     }
     window.localStorage.removeItem(scopeStore(agentId, groupId));
-    window.history.replaceState(null, "", chatHref({ agent: agentId, group: groupId }));
+    linkedRef.current = null;
+    freshRef.current = key || ANY_SCOPE;
+    window.history.replaceState(null, "", chatHref({ agent: agentId, group: groupId, fresh: true }));
     box.current?.focus();
   }
 
@@ -435,7 +440,7 @@ export default function ChatPage() {
       setSessionId(null);
       setMessages([]);
       setPending([]);
-      window.history.replaceState(null, "", chatHref({ agent: q.get("agent"), group: q.get("group") }));
+      window.history.replaceState(null, "", chatHref({ agent: q.get("agent"), group: q.get("group"), fresh: true }));
     }
     // A link to one conversation (chatHref({ conversation }), e.g. from the admin test scenarios) opens it.
     const conversation = q.get("c");
@@ -469,7 +474,10 @@ export default function ChatPage() {
     const sendGroup = opts.agentId !== undefined ? null : groupId;
     const key = scopeKey(sendAgent, sendGroup);
     if ((!message.trim() && !uploads.length) || !key) return;
-    freshRef.current = "";
+    if (freshRef.current) {
+      freshRef.current = "";
+      window.history.replaceState(null, "", chatHref({ agent: sendAgent, group: sendGroup }));
+    }
     // A message while a turn runs interrupts and redirects it (the server stops the old turn and hands its
     // progress to the new one). Drop the old request here so only the newest turn updates this chat.
     const previous = turnsRef.current[key];
@@ -976,6 +984,11 @@ export default function ChatPage() {
         const q = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
         const wantGroup = q?.get("group");
         const wantAgent = q?.get("agent");
+        // AgentsNav calls the first render's copy of this function, so what is open now is read from the refs.
+        const open = scopeRef.current;
+        const stillThere = next.agents.some((a) => scopeKey(a.id, null) === open) || next.groups.some((g) => scopeKey(null, g.id) === open);
+        if (startedRef.current && stillThere && !window.sessionStorage.getItem("lumio.pendingTask")) return;
+        startedRef.current = true;
         if (wantGroup && next.groups.some((g) => g.id === wantGroup)) {
           if (groupId !== wantGroup) {
             setGroupId(wantGroup);
