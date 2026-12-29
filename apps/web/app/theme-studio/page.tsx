@@ -236,7 +236,7 @@ export default function ThemeStudioPage() {
             </SettingsCard>
 
             <div className="ap-foot">
-              <button type="button" className="btn secondary" onClick={() => updateAppearance({ theme: "classic", fonts: {}, background: { kind: "mesh" } })}>
+              <button type="button" className="btn secondary" onClick={() => updateAppearance({ theme: "lumio", fonts: {}, background: { kind: "mesh" } })}>
                 Back to Lumio's default look
               </button>
             </div>

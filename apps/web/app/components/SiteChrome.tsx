@@ -6,7 +6,7 @@ export function SiteNav({ signedIn = false }: { signedIn?: boolean }) {
     <header className="site-nav">
       <Link className="site-brand" href="/">
         <span className="site-mark">
-          <BrandMark size={18} />
+          <BrandMark size={42} />
         </span>
         lumio
       </Link>
@@ -18,12 +18,9 @@ export function SiteNav({ signedIn = false }: { signedIn?: boolean }) {
             Open app
           </Link>
         ) : (
-          <>
-            <Link href="/login">Sign in</Link>
-            <Link className="site-nav-cta" href="/chat">
-              Open in browser
-            </Link>
-          </>
+          <Link className="site-nav-cta" href="/login">
+            Sign in
+          </Link>
         )}
       </nav>
     </header>
@@ -36,7 +33,7 @@ export function SiteFooter() {
       <div className="site-footer-row">
         <Link className="site-brand" href="/">
           <span className="site-mark">
-            <BrandMark size={16} />
+            <BrandMark size={42} />
           </span>
           lumio
         </Link>

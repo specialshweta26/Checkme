@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { SiteFooter, SiteNav } from "./components/SiteChrome";
 import { detectPlatform, latestInstallers, type Installers, type Platform } from "./downloads";
+import { mascotFilter } from "./components/mascots";
 import { getMe } from "./lib";
 
 export default function Home() {
@@ -22,102 +23,90 @@ export default function Home() {
 
   return (
     <div className="site">
-      <SiteNav signedIn={signedIn} />
-      <main>
+      <div className="site-top">
+        <SiteNav signedIn={signedIn} />
         <section className="site-hero">
-          <p className="site-kicker">Personal assistant</p>
-          <h1>
-            Work in the browser.
-            <br />
-            Or on the computer in front of you.
-          </h1>
-          <p className="site-lead">
-            Lumio is your private chief of staff for mail, calendar, files, and the live screen. Sign in, open the web app,
-            or install on Mac and Windows — same assistant, the computer you choose.
-          </p>
-          <div className="site-cta">
-            {signedIn ? (
-              <Link className="site-btn primary" href="/chat">
-                Open Lumio
+          <div className="site-hero-copy">
+            <h1>Hand it to Lumio.</h1>
+            <p className="site-lead">
+              Your private assistant for mail, calendar, files and the computer in front of you. It does the work, and asks
+              before anything goes out.
+            </p>
+            <div className="site-cta">
+              <Link className="site-btn primary" href={signedIn ? "/chat" : "/login"}>
+                {signedIn ? "Open Lumio" : "Get started"}
               </Link>
-            ) : (
-              <>
-                <Link className="site-btn primary" href="/login">
-                  Sign in
-                </Link>
-                <Link className="site-btn" href="/chat">
-                  Use the web app
-                </Link>
-              </>
-            )}
-            <a className="site-btn ghost" href={downloadHref}>
-              {downloadLabel}
-            </a>
+              <a className="site-btn" href={downloadHref}>
+                {downloadLabel}
+              </a>
+            </div>
+            <p className="site-hero-note">Works in your browser, on Mac and on Windows.</p>
           </div>
-          <p className="site-hero-note">Google or Microsoft · Web, macOS, Windows · Your accounts stay yours</p>
-          <div className="site-stage" aria-hidden>
-            <div className="site-window">
-              <div className="site-window-bar">
-                <span />
-                <span />
-                <span />
-                <em>Lumio</em>
+          <div className="site-show">
+            <img className="site-pal" src="/agents/04-cheer.png" alt="" />
+            <div className="site-demo" role="img" aria-label="Example: Lumio finds a flight and waits for your approval before booking it">
+              <p className="you">Book Mumbai to Goa, 22 Nov, one way.</p>
+              <div className="bot">
+                <img src="/agents/01-wave.png" alt="" />
+                <p>I found a morning flight that lands before your 2 pm check-in. Shall I book it?</p>
               </div>
-              <div className="site-window-body">
-                <aside>
-                  <b>Chief</b>
-                  <small>Inbox · Calendar · Computer</small>
-                </aside>
+              <div className="site-ask">
                 <div>
-                  <p className="you">Book Mumbai to Goa, 22 Nov, one way.</p>
-                  <p className="bot">On it. Opening Booking.com in Chrome on this computer.</p>
-                  <div className="site-screen-chip">this computer · Chrome</div>
+                  <strong>BOM to GOI, 9:10</strong>
+                  <small>Waiting for your yes</small>
                 </div>
+                <span>Change</span>
+                <span className="yes">Approve</span>
               </div>
             </div>
           </div>
         </section>
-
-        <section className="site-paths" id="start">
-          <h2>Start the way you work</h2>
-          <div className="site-path-grid">
-            <Link className="site-path" href="/login">
-              <strong>Sign in</strong>
-              <span>Google or Microsoft. One private workspace for mail, calendar, and connected apps.</span>
-              <em>Continue →</em>
-            </Link>
-            <Link className="site-path" href="/chat">
-              <strong>Use the web app</strong>
-              <span>Open Lumio in the browser. The assistant uses a cloud computer with a live screen.</span>
-              <em>Open in browser →</em>
-            </Link>
-            <Link className="site-path featured" href="/download">
-              <strong>Download the app</strong>
-              <span>Mac and Windows. This computer — files, apps, Chrome, and taught skills.</span>
-              <em>Get Mac or Windows →</em>
-            </Link>
+      </div>
+      <main>
+        <section className="site-product" id="product">
+          <h2>A small team that gets on with it</h2>
+          <div className="site-feature-grid">
+            <article>
+              <h3>It uses a real computer</h3>
+              <p>Watch the live screen, take over, or leave the booking to Lumio. On the web it is a secure cloud desktop. In the app it is your own files, apps and Chrome.</p>
+              <img src="/agents/06-presenter.png" alt="" style={{ filter: mascotFilter("#10b981") }} />
+            </article>
+            <article>
+              <h3>Mail and calendar, sorted</h3>
+              <p>It reads, drafts and schedules. You say yes before anything is sent.</p>
+              <img src="/agents/02-support.png" alt="" />
+            </article>
+            <article>
+              <h3>Teach it once</h3>
+              <p>Show Lumio a task on your screen. It keeps the skill and runs it again.</p>
+              <img src="/agents/03-thinker.png" alt="" style={{ filter: mascotFilter("#8b5cf6") }} />
+            </article>
+            <article>
+              <h3>Yours alone</h3>
+              <p>Sign in with the account you already use. Your connections, files and saved sign-ins stay in your own workspace.</p>
+              <img src="/agents/09-proud.png" alt="" />
+            </article>
           </div>
         </section>
 
-        <section className="site-product" id="product">
-          <h2>One assistant. Every surface.</h2>
-          <div className="site-feature-grid">
-            <article>
-              <strong>A computer that works with you</strong>
-              <p>Watch the live screen, take control, or hand a booking to Lumio. On the web it is a secure cloud desktop. In the app it is this computer — Finder, files, apps, and Chrome.</p>
-            </article>
-            <article>
-              <strong>Mail and calendar, in the conversation</strong>
-              <p>Read, draft, and send with confirmation. Schedule the next step. Inbox cards stay in one place.</p>
-            </article>
-            <article>
-              <strong>Teach a task once</strong>
-              <p>Show Lumio on this computer: browse files, use apps, click through a site. Narrate if you want. It writes a skill you can run again.</p>
-            </article>
-            <article>
-              <strong>Yours, not a shared inbox</strong>
-              <p>Sign in with the account you already use. Connectors, files, and the desktop jail stay in your workspace.</p>
-            </article>
+        <section className="site-paths" id="start">
+          <h2>Start where you are</h2>
+          <div className="site-path-grid">
+            <Link className="site-path" href="/login">
+              <strong>Sign in</strong>
+              <span>Google, Microsoft or email. One private workspace for mail, calendar and your apps.</span>
+              <em>Continue</em>
+            </Link>
+            <Link className="site-path" href="/chat">
+              <strong>Use the web app</strong>
+              <span>Nothing to install. Lumio works on a cloud computer you can watch.</span>
+              <em>Open in browser</em>
+            </Link>
+            <Link className="site-path featured" href="/download">
+              <strong>Get the desktop app</strong>
+              <span>For Mac and Windows. Lumio works with the files, apps and Chrome on your computer.</span>
+              <em>Download</em>
+            </Link>
           </div>
         </section>
       </main>

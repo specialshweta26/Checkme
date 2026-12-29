@@ -22,7 +22,6 @@ export default function ForgotPassword() {
 
   return (
     <AuthShell
-      eyebrow="Password help"
       title={sent ? "Check your email" : "Reset your password"}
       intro={sent ? undefined : "Enter the email you sign in with. We'll send you a link to choose a new password."}
     >

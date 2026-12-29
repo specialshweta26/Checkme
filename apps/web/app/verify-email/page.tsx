@@ -24,7 +24,7 @@ export default function VerifyEmail() {
   }, []);
 
   return (
-    <AuthShell eyebrow="Confirm email" title={error ? "We couldn't confirm your email" : "Confirming your email…"}>
+    <AuthShell title={error ? "We couldn't confirm your email" : "Confirming your email…"}>
       {error ? (
         <>
           <p className="err" role="alert">{error}</p>

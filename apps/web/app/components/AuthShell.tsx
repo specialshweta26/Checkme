@@ -3,35 +3,41 @@
 import { useEffect, type ReactNode } from "react";
 import Link from "next/link";
 import { BrandMark } from "./BrandMark";
+import { mascotFilter } from "./mascots";
 import { applySavedTheme } from "../lib";
 
+/** The bright half of every sign-in page. */
+export function AuthVisual() {
+  return (
+    <section className="auth-visual" aria-label="Lumio">
+      <Link className="auth-brand" href="/">
+        <span className="auth-mark">
+          <BrandMark size={40} />
+        </span>
+        lumio
+      </Link>
+      <div className="auth-hero-copy">
+        <h1>Hand it to Lumio.</h1>
+        <p>It reads your inbox, runs your routines and works across the apps you connect. Nothing goes out without your yes.</p>
+      </div>
+      <div className="auth-pals" aria-hidden>
+        <img src="/agents/02-support.png" alt="" style={{ filter: mascotFilter("#10b981") }} />
+        <img src="/agents/01-wave.png" alt="" />
+        <img src="/agents/03-thinker.png" alt="" style={{ filter: mascotFilter("#8b5cf6") }} />
+      </div>
+    </section>
+  );
+}
+
 /** The two-panel layout shared by sign-in, sign-up and the password pages. */
-export function AuthShell({ eyebrow, title, intro, children }: { eyebrow: string; title: string; intro?: string; children: ReactNode }) {
+export function AuthShell({ title, intro, children }: { title: string; intro?: string; children: ReactNode }) {
   useEffect(() => applySavedTheme(), []);
   return (
     <div className="auth">
       <main className="auth-shell">
-        <section className="auth-visual" aria-label="Lumio">
-          <Link className="auth-brand" href="/">
-            <span className="auth-mark">
-              <BrandMark size={32} />
-            </span>
-            Lumio
-          </Link>
-          <div className="auth-hero-copy">
-            <h1>Your assistant for the work that fills your day.</h1>
-            <p>Lumio reads your inbox, runs your routines and works across the apps you connect, with your approval before anything goes out.</p>
-            <ul className="auth-points">
-              <li>Agents with their own skills, memory and schedule</li>
-              <li>Approvals before any email, message or payment is sent</li>
-              <li>Your data stays in your workspace, exportable at any time</li>
-            </ul>
-          </div>
-          <p className="auth-foot">Private to your accounts. Nothing is shared between workspaces.</p>
-        </section>
+        <AuthVisual />
         <section className="auth-action">
           <div className="auth-form">
-            <div className="auth-eyebrow">{eyebrow}</div>
             <h2>{title}</h2>
             {intro ? <p className="auth-intro">{intro}</p> : null}
             {children}

@@ -34,7 +34,7 @@ export default function Signup() {
 
   if (sent) {
     return (
-      <AuthShell eyebrow="Almost there" title="Check your email">
+      <AuthShell title="Check your email">
         <p className="auth-intro">
           We sent a link to <strong>{email.trim()}</strong>. Open it to confirm your address and finish creating your account. The
           link works for 24 hours.
@@ -50,7 +50,7 @@ export default function Signup() {
   }
 
   return (
-    <AuthShell eyebrow="Get started" title="Create your Lumio account" intro="Sign up with Google, Microsoft, your company's SSO, or your email.">
+    <AuthShell title="Create your Lumio account" intro="Sign up with Google, Microsoft, your company's SSO, or your email.">
       {status?.signup === "closed" ? (
         <p className="auth-intro">
           Lumio isn&apos;t open for new sign-ups yet. If you already have an account, <Link href="/login">sign in</Link>.

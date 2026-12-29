@@ -15,6 +15,15 @@ export function mascotFor(avatar?: string): Mascot | undefined {
   return MASCOTS.find((m) => m.id === avatar);
 }
 
+/** The mascot for an agent that has no picture of its own: always the same one for the same name. */
+export function defaultMascot(name: string): Mascot {
+  const key = (name || "").trim().toLowerCase();
+  if (!key || key === "chief") return MASCOTS[0];
+  let n = 0;
+  for (const ch of key) n = (n * 31 + ch.charCodeAt(0)) >>> 0;
+  return MASCOTS[1 + (n % (MASCOTS.length - 1))];
+}
+
 export function randomMascot(): Mascot {
   return MASCOTS[Math.floor(Math.random() * MASCOTS.length)];
 }

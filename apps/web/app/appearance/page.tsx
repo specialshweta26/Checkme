@@ -87,7 +87,7 @@ export default function AppearancePage() {
               step={1}
               value={a.size}
               aria-label="Custom text size in pixels"
-              style={{ ["--fill" as string]: `${pct}%` }}
+              style={{ ["--at" as string]: `${pct}%` }}
               onChange={(e) => {
                 setDraft(null);
                 setSize(e.target.valueAsNumber);

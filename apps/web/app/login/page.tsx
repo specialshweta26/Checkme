@@ -2,10 +2,9 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { BrandMark } from "../components/BrandMark";
 import { AuthProviders } from "../components/AuthProviders";
 import { EmailSignIn } from "../components/EmailSignIn";
-import { authStatus, type AuthStatus } from "../components/AuthShell";
+import { AuthVisual, authStatus, type AuthStatus } from "../components/AuthShell";
 import { applySavedTheme, errorFromQuery, getMe } from "../lib";
 
 export default function Login() {
@@ -28,27 +27,9 @@ export default function Login() {
   return (
     <div className="auth">
       <main className="auth-shell">
-        <section className="auth-visual" aria-label="Lumio">
-          <Link className="auth-brand" href="/">
-            <span className="auth-mark">
-              <BrandMark size={32} />
-            </span>
-            Lumio
-          </Link>
-          <div className="auth-hero-copy">
-            <h1>Your assistant for the work that fills your day.</h1>
-            <p>Lumio reads your inbox, runs your routines and works across the apps you connect, with your approval before anything goes out.</p>
-            <ul className="auth-points">
-              <li>Agents with their own skills, memory and schedule</li>
-              <li>Approvals before any email, message or payment is sent</li>
-              <li>Your data stays in your workspace, exportable at any time</li>
-            </ul>
-          </div>
-          <p className="auth-foot">Private to your accounts. Nothing is shared between workspaces.</p>
-        </section>
+        <AuthVisual />
         <section className="auth-action">
           <div className="auth-form">
-            <div className="auth-eyebrow">Welcome back</div>
             <h2>Sign in to Lumio</h2>
             <p className="auth-intro">Use your work or personal account, your company's single sign-on, or your email and password.</p>
             {deleted ? <p className="notice">Your account and all its data were deleted.</p> : null}

@@ -4,6 +4,20 @@ How Lumio looks and behaves, on the web and in the desktop app (which loads the 
 top of [`apps/web/app/globals.css`](../apps/web/app/globals.css), with light values on `:root` and dark values on
 `body.app-dark`. Components use tokens, never raw colours or sizes, so both themes stay in step.
 
+## The look
+
+Lumio is warm and friendly: tangerine, aubergine ink, and mint and lilac tints, with the egg mascot as the face of every
+agent. Colour goes on large areas (the sidebar, greeting cards, the landing page); reading surfaces stay white, or deep
+aubergine in dark mode.
+
+- **The mascot** is in `public/agents/`. An agent without its own picture gets one from `defaultMascot(name)`
+  (`components/mascots.ts`); Chief is always the waving one. It also greets on the empty chat, Daily Digest, sign-in,
+  landing page and empty task and approval lists. Keep it out of dense lists beyond the avatar.
+- **Fill and accent are two colours.** `--fill` (bright orange) goes behind `--on-fill` text on buttons, badges, switches and page
+  icons. `--accent` is the deeper shade for text, links and lines. Orange text on white fails contrast, so never use
+  `--fill` for text.
+- **Contrast:** body and label text is at least 4.5:1 on the page and on the sidebar.
+
 ## Where it comes from
 
 The principles are adapted from CRED's open-source **NeoPOP** design system
@@ -15,8 +29,8 @@ all day, so we turn NeoPOP's boldness down and keep its discipline.
 | --- | --- | --- |
 | Depth from solid edges | Buttons are drawn with solid edge colours ("plunk"), not blurred shadows | Primary and secondary buttons carry a 2px solid bottom edge (`--accent-edge`, `--edge`). Pressing drops the face onto the edge |
 | A few fixed button sizes | Big 50px, medium 40px, small 30px; primary and secondary; elevated and flat | Three control heights: 48 / 40 / 32px (`--control-lg/md/sm`), shared by buttons, fields, selects and pills |
-| High contrast, few colours | Near-black and white surfaces; a small set of semantic colours (error, warning, info, success) | Neutral surfaces, one accent (blue), four semantic colours, each with a soft fill for badges |
-| Type roles, not ad-hoc sizes | Named heading, body, caps and serif-heading styles | A fixed type scale (`--text-2xs` … `--text-4xl`), a serif for page titles, small caps for section labels |
+| High contrast, few colours | Near-black and white surfaces; a small set of semantic colours (error, warning, info, success) | Neutral reading surfaces, one brand colour (orange), two supporting tints (mint, lilac), four semantic colours, each with a soft fill for badges |
+| Type roles, not ad-hoc sizes | Named heading, body, caps and serif-heading styles | A fixed type scale (`--text-2xs` … `--text-4xl`), a rounded display face for titles, sentence case everywhere |
 | Labelled inputs with a clear caret | Inputs have a caps label, placeholder at 30% opacity, blue caret, red error | Every field has a visible label or `aria-label`; placeholder uses `--faint`; focus is an accent border plus ring; `aria-invalid` turns the border red |
 | Dark and light component sets | Each component has a dark and a light colour set | Every token has a dark value; a component never sets its own theme colours |
 | Purposeful motion | Press animation on touch; shimmer for attention | Short, functional motion only: 140ms for state changes, 220ms for panels; no bounce; honours `prefers-reduced-motion` |
@@ -29,9 +43,10 @@ A 4px base: `--space-1` 4, `--space-2` 8, `--space-3` 12, `--space-4` 16, `--spa
 sections 24–32.
 
 ### Typography
-- UI face: IBM Plex Sans (`--font-ui`). Display face: Newsreader (`--font-display`) for page and hero titles only.
+- UI face: Figtree (`--font-ui`). Display face: Gabarito (`--font-display`) for page, hero and card titles.
 - Scale: 11, 12, 13, 14, 15 (body), 17, 20, 24, 32, 44px (`--text-2xs` … `--text-4xl`).
-- Weights: 400, 500, 600, 700. Buttons and labels 600; section labels 600–700 caps at 11–12px with 0.08em tracking.
+- Weights: 400, 500, 600, 700. Buttons and labels 600; section labels 600–700 in sentence case at 13px. No all-caps labels and no
+  small label above a title.
 - Fields use 14px on desktop and 16px on phones, so iOS does not zoom when a field is focused.
 
 ### Colour
@@ -45,13 +60,17 @@ sections 24–32.
 | `--line`, `--line-strong` | Dividers and card borders |
 | `--field`, `--field-border`, `--field-border-hover` | Inputs |
 | `--text`, `--muted`, `--faint` | Primary, secondary and tertiary text |
-| `--accent`, `--accent-hover`, `--accent-edge`, `--accent-soft`, `--on-accent` | The one brand colour: primary actions, focus, current step |
+| `--fill`, `--fill-hover`, `--on-fill` | The bright brand colour and the text on it: primary buttons, badges, switches, page icons |
+| `--accent`, `--accent-hover`, `--accent-edge`, `--accent-soft`, `--on-accent` | The readable brand colour: links, text, focus, current step |
+| `--sun-a`, `--sun-b`, `--sun-ink` | The Daily Digest greeting card and other warm gradients |
+| `--tint-a`, `--tint-b`, `--tint-c` (+ `-ink`) | Large coloured cards: orange, mint, lilac. Always pair a tint with its own ink |
+| `--user`, `--on-user` | The user's own chat bubble |
 | `--danger`, `--ok`, `--warn` (+ `-text`, `-soft`) | Errors, success, waiting/attention; `-text` meets contrast on the page, `-soft` is the badge fill |
 | `--scrim` | Behind dialogs |
 
 ### Shape and elevation
-- Radius: `--radius-xs` 6 (small buttons, toasts), `--radius-control` 10 (buttons, fields), `--radius-sm` 12,
-  `--radius` 18 (cards), `--radius-lg` 20 (dialogs), `--radius-pill` for pills and chips.
+- Radius: `--radius-xs` 8 (small buttons, toasts), `--radius-control` 12 (buttons, fields), `--radius-sm` 16,
+  `--radius` 22 (cards), `--radius-lg` 28 (dialogs), `--radius-pill` for pills and chips.
 - Elevation: flat cards use a border only; `--elev-1` raised; `--elev-2` floating (menus, popovers, toasts);
   `--elev-3` dialogs. Buttons use the solid edge instead of a blur.
 
@@ -66,22 +85,22 @@ nothing scales or lifts on hover. All of it is turned off under `prefers-reduced
 - A page starts with `PageHead` (`components/PageHead.tsx`): icon, name, one or two lines on what it is for, and its actions on the
   right (below on phones). No label above the title, no hero card. The Daily Digest and an empty chat greet the user instead.
 - Page width is `.page` everywhere, aligned left beside the sidebar.
-- Section headings are `h2`: 17px in the interface face. The serif is for page titles only.
+- Section headings are `h2`: 17px in the interface face. The display face is for page, hero and card titles.
 - `Tabs` (same file) switch views, and with `filter` they narrow one list. One look: a row of pills that scrolls sideways on
   phones, with a count only when it is above zero.
 
 ## Components
 
 ### Buttons
-- `.btn` primary (accent with edge), `.btn.secondary` (surface with neutral edge), `.btn.danger` (soft red),
+- `.btn` primary (`--fill` with edge), `.btn.secondary` (surface with neutral edge), `.btn.danger` (soft red),
   `.btn.small` 32px, default 40px, `.btn.large` 48px, `.btn.block` full width.
 - One primary button per view or dialog. Destructive actions ask first, then show `.btn.danger`.
 - Disabled buttons lose the edge and turn neutral; they never rely on opacity alone.
 - `.icon-btn` is at least 32×32 and every icon-only button has an `aria-label`.
-- `.pill` filters are 32px high; the selected one uses the accent.
+- `.pill` filters are 32px high; the selected one is dark ink (`--text` on `--bg`).
 
 ### Inputs
-- One style for text, email, search, number, date, select and textarea: 40px high, 10px radius, `--field`
+- One style for text, email, search, number, date, select and textarea: 40px high, 12px radius, `--field`
   background, `--field-border`, accent border plus ring on focus, sunken background when disabled.
 - Selects use a drawn chevron so they match fields in both themes.
 - Checkboxes and radios are 16px with `accent-color`; file inputs get a secondary-style button.
@@ -118,7 +137,7 @@ nothing scales or lifts on hover. All of it is turned off under `prefers-reduced
 - Status chips (jobs, skills, flow nodes): running = accent, waiting = warn, done = ok, failed = danger, all on
   their soft fills.
 - Toasts invert the theme (`--text` on `--bg`) so they read on any background.
-- Empty states: dashed border, one sentence and at most one primary action.
+- Empty states: dashed border, the mascot where there is room, one sentence and at most one primary action.
 
 ### Profile
 Everything the workspace keeps for the user sits under **Profile**, not in the sidebar. The sidebar footer keeps

@@ -19,7 +19,7 @@ section .head { margin-bottom: 0; }
 .agent { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.4fr) auto; gap: 4px 14px; align-items: center; width: 100%; min-height: 48px; padding: 8px 10px; border: 0; border-radius: calc(12px * var(--radius-k, 1)); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .agent:hover, .agent[aria-pressed="true"] { background: var(--lift); }
 .bars { display: flex; align-items: flex-end; gap: 3px; height: 96px; }
-.bars span { flex: 1; max-width: 28px; min-width: 2px; border-radius: 4px 4px 0 0; background: var(--accent); }
+.bars span { flex: 1; max-width: 28px; min-width: 2px; border-radius: 4px 4px 0 0; background: var(--fill); }
 .run > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 14px; padding: 11px 0; cursor: pointer; list-style: none; }
 .run > summary::-webkit-details-marker { display: none; }
 .run > summary b::before { display: inline-block; width: 1em; content: "›"; color: var(--muted); transition: transform 120ms; }

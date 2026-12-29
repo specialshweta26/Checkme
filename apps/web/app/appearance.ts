@@ -46,7 +46,7 @@ export const DEFAULT_APPEARANCE: Appearance = {
   contrast: "default",
   borders: { cards: true, controls: true, dividers: true, frame: true },
   mode: "dark",
-  theme: "classic",
+  theme: "lumio",
   fonts: {},
   custom_themes: [],
   background: { kind: "mesh" },
@@ -109,8 +109,14 @@ const pal = (bg: string, surface: string, panel: string, sunken: string, lift: s
 // Lumio's own look first (it is the default, and applying it changes nothing), then a few original alternatives.
 export const PRESETS: Preset[] = [
   {
-    id: "classic",
-    name: "Classic",
+    id: "lumio",
+    name: "Lumio",
+    light: pal("#ffffff", "#ffffff", "#ffffff", "#fff8f2", "#fff3e8", "#ffeedf", "#ffffff", "#24152f", "#6b5566", "#7a6272", "#b83c06", "#ffffff", "#17976b", "#c98a00", "#d63a4e"),
+    dark: pal("#17101f", "#271b33", "#21172c", "#1c1326", "#2b1f37", "#20152b", "#1c1326", "#fcf5f3", "#cdbccb", "#a793a8", "#ffa866", "#2b1208", "#34c77b", "#f5a524", "#f2707d"),
+  },
+  {
+    id: "classic-blue",
+    name: "Classic blue",
     light: pal("#f4f6fb", "#ffffff", "#ffffff", "#f6f8fc", "#f1f4fa", "#ffffff", "#ffffff", "#111827", "#64748b", "#94a3b8", "#2f6bff", "#ffffff", "#16a34a", "#d97706", "#dc4d5d"),
     dark: pal("#090b10", "#16181f", "#16181f", "#0f1116", "#1b1d24", "#101218", "#111318", "#f6f7fb", "#b7bcc8", "#8d93a1", "#4d84ff", "#ffffff", "#34c77b", "#f5a524", "#f2707d"),
   },
@@ -196,6 +202,18 @@ function paletteVars(p: Palette, mode: "light" | "dark", contrast: Contrast): Pa
   out["--highlight"] = dark ? out["--accent-hover"] : accent;
   out["--highlight-soft"] = alpha(accent, 0.12);
   out["--user"] = accent;
+  // The stylesheet's own look has a brighter fill, a sunrise and three card tints; a theme makes them from its accent.
+  out["--on-user"] = p["--on-accent"];
+  out["--fill"] = accent;
+  out["--fill-hover"] = out["--accent-hover"];
+  out["--on-fill"] = p["--on-accent"];
+  out["--sun-a"] = mix(accent, dark ? "#ffffff" : "#000000", 0.08);
+  out["--sun-b"] = accent;
+  out["--sun-ink"] = p["--on-accent"];
+  [accent, p["--ok"], p["--warn"]].forEach((c, i) => {
+    out[`--tint-${"abc"[i]}`] = mix(c, p["--surface"], dark ? 0.72 : 0.8);
+    out[`--tint-${"abc"[i]}-ink`] = p["--text"];
+  });
   out["--focus-ring"] = `0 0 0 3px ${alpha(accent, dark ? 0.32 : 0.17)}`;
   out["--surface-glass"] = dark ? alpha(p["--text"], 0.06) : alpha(p["--surface"], 0.82);
   out["--edge"] = dark ? "rgba(0, 0, 0, 0.55)" : alpha(p["--text"], 0.16);
@@ -215,13 +233,15 @@ function paletteVars(p: Palette, mode: "light" | "dark", contrast: Contrast): Pa
 
 export type FontOption = { id: string; label: string; kind: "sans" | "serif" | "mono"; stack: string; google?: string };
 export const FONTS: FontOption[] = [
-  { id: "plex-sans", label: "IBM Plex Sans", kind: "sans", stack: '"IBM Plex Sans", "Segoe UI", sans-serif' },
+  { id: "figtree", label: "Figtree", kind: "sans", stack: 'Figtree, system-ui, sans-serif' },
+  { id: "gabarito", label: "Gabarito", kind: "sans", stack: 'Gabarito, system-ui, sans-serif' },
+  { id: "plex-sans", label: "IBM Plex Sans", kind: "sans", stack: '"IBM Plex Sans", "Segoe UI", sans-serif', google: "IBM+Plex+Sans:wght@400;500;600;700" },
   { id: "inter", label: "Inter", kind: "sans", stack: "Inter, system-ui, sans-serif", google: "Inter:wght@400;500;600;700" },
   { id: "dm-sans", label: "DM Sans", kind: "sans", stack: '"DM Sans", system-ui, sans-serif', google: "DM+Sans:wght@400;500;600;700" },
   { id: "space-grotesk", label: "Space Grotesk", kind: "sans", stack: '"Space Grotesk", system-ui, sans-serif', google: "Space+Grotesk:wght@400;500;600;700" },
   { id: "atkinson", label: "Atkinson Hyperlegible", kind: "sans", stack: '"Atkinson Hyperlegible", system-ui, sans-serif', google: "Atkinson+Hyperlegible:wght@400;700" },
   { id: "system-sans", label: "System", kind: "sans", stack: 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif' },
-  { id: "newsreader", label: "Newsreader (serif)", kind: "serif", stack: 'Newsreader, "Times New Roman", serif' },
+  { id: "newsreader", label: "Newsreader (serif)", kind: "serif", stack: 'Newsreader, "Times New Roman", serif', google: "Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600" },
   { id: "source-serif", label: "Source Serif", kind: "serif", stack: '"Source Serif 4", Georgia, serif', google: "Source+Serif+4:opsz,wght@8..60,400;8..60,600" },
   { id: "lora", label: "Lora", kind: "serif", stack: "Lora, Georgia, serif", google: "Lora:wght@400;500;600" },
   { id: "merriweather", label: "Merriweather", kind: "serif", stack: "Merriweather, Georgia, serif", google: "Merriweather:wght@400;700" },
@@ -264,7 +284,7 @@ export function compile(a: Appearance): Compiled {
   const t = themeById(a, a.theme);
   let light: Palette = {};
   let dark: Palette = {};
-  if (t.id !== "classic" || t.custom) {
+  if (t.id !== "lumio" || t.custom) {
     light = paletteVars(t.light, "light", a.contrast);
     dark = paletteVars(t.dark, "dark", a.contrast);
   } else if (a.contrast !== "default") {
@@ -289,7 +309,10 @@ function normalise(raw: Partial<Appearance> | undefined | null): Appearance {
     ...r,
     borders: { ...DEFAULT_APPEARANCE.borders, ...(r.borders || {}) },
     fonts: { ...(r.fonts || {}) },
-    custom_themes: Array.isArray(r.custom_themes) ? r.custom_themes : [],
+    // "classic" was the default before the Lumio look: people on it get the new default, and themes built on it keep
+    // the colours they were built from.
+    theme: !r.theme || r.theme === "classic" ? "lumio" : r.theme,
+    custom_themes: (Array.isArray(r.custom_themes) ? r.custom_themes : []).map((c) => (c.base === "classic" ? { ...c, base: "classic-blue" } : c)),
     background: r.background && r.background.kind ? r.background : DEFAULT_APPEARANCE.background,
   };
 }
@@ -498,7 +521,7 @@ export function renameTheme(id: string, name: string) {
 export function deleteTheme(id: string) {
   updateAppearance((a) => {
     const gone = a.custom_themes.find((c) => c.id === id);
-    return { ...a, theme: a.theme === id ? gone?.base || "classic" : a.theme, custom_themes: a.custom_themes.filter((c) => c.id !== id) };
+    return { ...a, theme: a.theme === id ? gone?.base || "lumio" : a.theme, custom_themes: a.custom_themes.filter((c) => c.id !== id) };
   });
 }
 

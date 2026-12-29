@@ -11,7 +11,7 @@
 .measure strong { font-size: 24px; line-height: 1.2; }
 .measure strong small { font-size: 13px; font-weight: 400; }
 .bars { display: flex; align-items: flex-end; gap: 3px; height: 44px; margin: 4px 0; }
-.bars i { flex: 1; border-radius: 3px; background: var(--accent); }
+.bars i { flex: 1; border-radius: 3px; background: var(--fill); }
 .bars i.none { background: color-mix(in srgb, var(--text) 14%, transparent); }
 .workouts li { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
 .workouts small { grid-column: 1 / -1; }

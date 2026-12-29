@@ -43,7 +43,7 @@ export default function JoinTeam() {
 
 
   return (
-    <AuthShell eyebrow="Team invitation" title={state === "joined" ? `You joined ${team}` : "Join a team on Lumio"}>
+    <AuthShell title={state === "joined" ? `You joined ${team}` : "Join a team on Lumio"}>
       {state === "signin" ? (
         <p className="auth-intro">
           <Link href="/login">Sign in</Link> or <Link href="/signup">create an account</Link> with the address the invitation was sent to, then

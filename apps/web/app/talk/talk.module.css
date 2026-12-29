@@ -21,7 +21,7 @@
 .bottom { display: flex; justify-content: center; gap: 12px; padding-top: 12px; }
 .wide { min-width: 132px; min-height: 52px; padding: 0 22px; border: 0; border-radius: 999px; background: var(--lift); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
 .wide:disabled { opacity: 0.5; cursor: default; }
-.main { background: var(--accent); color: #fff; }
+.main { background: var(--fill); color: var(--on-fill); }
 .settings { display: grid; flex: 1; gap: 14px; align-content: start; width: min(520px, 100%); min-height: 0; margin: 18px auto 0; padding-bottom: 8px; overflow-y: auto; }
 .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .modes button { display: grid; gap: 4px; align-content: start; min-height: 104px; padding: 14px; border: 1.5px solid transparent; border-radius: calc(16px * var(--radius-k, 1)); background: var(--lift); color: var(--text); font: inherit; text-align: left; cursor: pointer; }

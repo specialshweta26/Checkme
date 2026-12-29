@@ -550,10 +550,9 @@ export function AppShell({
       <aside className={`sidebar${open ? " open" : ""}`}>
         <div className="side-brand-row">
           <a className="side-brand" href={chatUrl()} onClick={(e) => { e.preventDefault(); visit(chatUrl()); }}>
-            <BrandMark size={28} />
+            <BrandMark size={36} />
             <div>
-              <strong>Lumio</strong>
-              <small>Workspace</small>
+              <strong>lumio</strong>
             </div>
           </a>
           <div className="side-brand-actions">

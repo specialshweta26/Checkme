@@ -27,6 +27,7 @@ import { VoiceButton } from "../components/VoiceButton";
 import { performanceLabel, usageLabel, usageTitle } from "../usageLine";
 import { TalkMode, allowSpeech, canTalk } from "../talk/TalkMode";
 import { GetStarted } from "../components/GetStarted";
+import { PAGES } from "../components/pages";
 import { announceWorkspaceChanged, chatHref, deleteSession, getMe, isLumioDesktop, listSessions, loadSession, rememberScope, saveDownload, uploadFiles, startTeaching, stopTeaching, type ChatSessionRow, type Me, type UploadedFile, type WorkspaceRoster, sessionRatings } from "../lib";
 
 const STORE = "assistant.session";
@@ -1081,22 +1082,31 @@ export default function ChatPage() {
             ) : null}
             {messages.length === 0 && !busyHere && !showFocusCard ? (
               <div className="welcome">
-                <h1>{hello}</h1>
-                <p>
-                  {activeGroup
-                    ? `${firstName(me)} set this group up. The kickoff owner introduces proposed roles, then each bot replies as itself. @ one bot, or @everyone, and they talk to each other in this thread.`
-                    : activeAgent?.suggested_tasks?.length
-                      ? `${activeAgent.name} is ready to work. Pick a useful first task, or describe a different one below.`
-                      : activeAgent?.kind !== "default" && activeAgent
-                        ? `${activeAgent.name} is ready to help. Tell it what outcome you want, or choose an idea below.`
-                        : "Here's what's happening today — brief the inbox, ask a connected system, or schedule a send."}
-                </p>
+                <div className="welcome-head">
+                  {activeGroup ? null : (
+                    <span className="welcome-face">
+                      <AgentAvatar name={activeAgent?.name || "Chief"} color={activeAgent?.color} avatar={activeAgent?.avatar} />
+                    </span>
+                  )}
+                  <div>
+                    <h1>{hello}</h1>
+                    <p>
+                      {activeGroup
+                        ? `${firstName(me)} set this group up. The kickoff owner introduces proposed roles, then each bot replies as itself. @ one bot, or @everyone, and they talk to each other in this thread.`
+                        : activeAgent?.suggested_tasks?.length
+                          ? `${activeAgent.name} is ready to work. Pick a useful first task, or describe a different one below.`
+                          : activeAgent?.kind !== "default" && activeAgent
+                            ? `${activeAgent.name} is ready to help. Tell it what outcome you want, or choose an idea below.`
+                            : "Hand something over, or start with one of these. I'll ask before anything is sent, booked or paid."}
+                    </p>
+                  </div>
+                </div>
                 <div className="hero-cards">
                   {activeGroup ? (
                     <>
                       {activeGroup.outcome ? (
                         <button className="hero-card" onClick={() => send(activeGroup.outcome || "")}>
-                          <span className="mark" />
+                          <span className="mark" aria-hidden>{PAGES.goals.Icon({ size: 20 })}</span>
                           <strong>Start the group’s outcome</strong>
                           <span>{activeGroup.outcome} The kickoff owner can hand work to teammates and coordinate their replies here.</span>
                         </button>
@@ -1107,7 +1117,7 @@ export default function ChatPage() {
                           send("Hi team — please each reply with a one-line hello and what you're best at, so we know the group works.")
                         }
                       >
-                        <span className="mark" />
+                        <span className="mark" aria-hidden>{PAGES.teams.Icon({ size: 20 })}</span>
                         <strong>Introduce the team</strong>
                         <span>Kickoff owner names who created the group and proposed roles. Each bot then says hello as itself.</span>
                       </button>
@@ -1115,7 +1125,7 @@ export default function ChatPage() {
                         className="hero-card"
                         onClick={() => send("@everyone Status from each of you — what you own and what's next.")}
                       >
-                        <span className="mark" />
+                        <span className="mark" aria-hidden>{PAGES.chat.Icon({ size: 20 })}</span>
                         <strong>Ask everyone</strong>
                         <span>Each responsible bot replies in its own bubble. They can hand work to each other.</span>
                       </button>
@@ -1123,33 +1133,33 @@ export default function ChatPage() {
                   ) : activeAgent?.suggested_tasks?.length ? (
                     activeAgent.suggested_tasks.map((task) => (
                       <button key={task.title} className="hero-card" onClick={() => send(task.prompt)}>
-                        <span className="mark" />
+                        <span className="mark" aria-hidden>{PAGES.ideas.Icon({ size: 20 })}</span>
                         <strong>{task.title}</strong>
                         <span>{task.prompt}</span>
                       </button>
                     ))
                   ) : activeAgent?.kind !== "default" && activeAgent ? (
                     <button className="hero-card" onClick={() => send(`Help me choose a useful first task for you as ${activeAgent.title || activeAgent.name}. Ask one or two questions to understand the outcome I want.`)}>
-                      <span className="mark" />
+                      <span className="mark" aria-hidden>{PAGES.ideas.Icon({ size: 20 })}</span>
                       <strong>Choose a useful first task</strong>
                       <span>Start a conversation about the outcomes you want this agent to own.</span>
                     </button>
                   ) : (
                     <>
                       <button className="hero-card" onClick={() => send("What matters today? Give me my chief of staff briefing.")}>
-                        <span className="mark" />
-                        <strong>Summarize emails</strong>
-                        <span>Inbox, calendar, and the decisions that cannot wait.</span>
+                        <span className="mark" aria-hidden>{PAGES.inbox.Icon({ size: 20 })}</span>
+                        <strong>Brief me on today</strong>
+                        <span>Mail, calendar and the decisions that can't wait.</span>
                       </button>
                       <button className="hero-card" onClick={() => send("What am I waiting for, and what did I promise?")}>
-                        <span className="mark" />
-                        <strong>Check connected systems</strong>
-                        <span>Promises, waits, or any tool already linked to this workspace.</span>
+                        <span className="mark" aria-hidden>{PAGES.approvals.Icon({ size: 20 })}</span>
+                        <strong>What did I promise?</strong>
+                        <span>Promises you made, and replies you're owed.</span>
                       </button>
                       <a className="hero-card" href={agentId && !activeGroup ? `/routines?agent=${agentId}` : "/routines"}>
-                        <span className="mark" />
-                        <strong>Schedule a send</strong>
-                        <span>Work that should run at a time you choose, then go out.</span>
+                        <span className="mark" aria-hidden>{PAGES.routines.Icon({ size: 20 })}</span>
+                        <strong>Do something later</strong>
+                        <span>Pick a time, once or every week, and it runs by itself.</span>
                       </a>
                     </>
                   )}

@@ -28,7 +28,7 @@ export default function ResetPassword() {
   }
 
   return (
-    <AuthShell eyebrow="Password help" title="Choose a new password" intro="You'll be signed in, and signed out everywhere else.">
+    <AuthShell title="Choose a new password" intro="You'll be signed in, and signed out everywhere else.">
       <form className="auth-fields" onSubmit={submit}>
         {error ? <p className="err" role="alert">{error}</p> : null}
         <label>

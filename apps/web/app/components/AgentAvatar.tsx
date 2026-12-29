@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { mascotFilter, mascotFor } from "./mascots";
+import { defaultMascot, mascotFilter, mascotFor } from "./mascots";
 
 export function AgentAvatar({
   name,
@@ -15,7 +15,7 @@ export function AgentAvatar({
   working?: boolean;
   className?: string;
 }) {
-  const mascot = mascotFor(avatar);
+  const mascot = avatar ? mascotFor(avatar) : defaultMascot(name);
   if (mascot) {
     // The artwork is the character only. Color tints it; working adds the live mascot motion.
     const style = { "--mascot": color || "#f97316" } as CSSProperties;
@@ -32,7 +32,7 @@ export function AgentAvatar({
   };
   return (
     <span className={className} style={style} aria-hidden="true">
-      {image ? null : avatar || (name || "?").slice(0, 1).toUpperCase()}
+      {image ? null : avatar}
     </span>
   );
 }

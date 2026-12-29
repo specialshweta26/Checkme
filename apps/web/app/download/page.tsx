@@ -37,17 +37,16 @@ export default function Download() {
     <div className="site">
       <SiteNav signedIn={signedIn} />
       <main className="site-download">
-        <p className="site-kicker">Desktop</p>
         <h1>Lumio for Mac and Windows</h1>
         <p className="site-lead">
-          The web app runs on a cloud computer. The desktop app uses this machine — files, apps, Chrome, and teaching — so
-          bookings, logins, and skills stay on your computer.
+          The web app runs on a cloud computer. The desktop app uses this machine: files, apps, Chrome and teaching. So
+          bookings, logins and skills stay on your computer.
         </p>
         <div className="site-install-box" id="mac-install">
             <strong>Install on this Mac</strong>
             <p>
-              Do not open a browser-downloaded disk image first. macOS will say Lumio is damaged and offer Move to Bin —
-              that is Gatekeeper, not a broken file. Paste this in Terminal instead:
+              Do not open a browser-downloaded disk image first. macOS will say Lumio is damaged and offer Move to Bin.
+              That is Gatekeeper, not a broken file. Paste this in Terminal instead:
             </p>
             <pre className="site-install-cmd">{installCmd}</pre>
             <button type="button" className="btn" disabled={!origin} onClick={() => copy("install", installCmd)}>

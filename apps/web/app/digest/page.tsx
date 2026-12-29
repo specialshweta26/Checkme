@@ -136,8 +136,12 @@ export default function DigestPage() {
     <AppShell me={me} current="digest">
       <div className="today">
         <header className={`today-head${digest ? " ready" : ""}`}>
-          <p className="today-date">{digest ? `Daily Digest · ${digest.date_label}` : "Daily Digest"}</p>
-          {digest ? <Greeting greeting={digest.greeting} name={digest.name} /> : <h1 className="today-greeting-placeholder" aria-hidden>&nbsp;</h1>}
+          <div className="today-hello">
+            <p className="today-date">{digest ? digest.date_label : "Daily Digest"}</p>
+            {digest ? <Greeting greeting={digest.greeting} name={digest.name} /> : <h1 className="today-greeting-placeholder" aria-hidden>&nbsp;</h1>}
+            {digest ? <p className="today-sum">{summary(digest.todo.length, events.length)}</p> : null}
+          </div>
+          <img className="today-pal" src={digest && digest.todo.length === 0 ? "/agents/04-cheer.png" : "/agents/01-wave.png"} alt="" />
         </header>
         <GiveTask defaultAgent={digest?.default_agent_id || ""} />
         {error ? <p className="today-error" role="status">{error}</p> : null}
@@ -164,6 +168,15 @@ export default function DigestPage() {
       </div>
     </AppShell>
   );
+}
+
+/** The day in one line, under the greeting. Meetings are left out when there are none or no calendar is connected. */
+function summary(todo: number, meetings: number) {
+  const jobs = todo ? `${todo} ${todo === 1 ? "thing needs" : "things need"} you` : "";
+  const calls = meetings ? `${meetings} ${meetings === 1 ? "meeting" : "meetings"} coming up` : "";
+  if (jobs && calls) return `${jobs}, with ${calls}.`;
+  if (jobs || calls) return `${jobs || calls}.`;
+  return "Nothing is waiting for you. Hand something over and it's off your list.";
 }
 
 function GiveTask({ defaultAgent }: { defaultAgent: string }) {
@@ -396,7 +409,7 @@ function Arrow() {
   );
 }
 
-/** "Good morning, Gaurav": the words rise in one after another and the name settles with a soft shimmer. It plays
+/** "Good morning, Gaurav": the words rise in one after another. It plays
  * once, when the digest opens; its refresh doesn't replay it. Still under prefers-reduced-motion. */
 function Greeting({ greeting, name }: { greeting: string; name: string }) {
   const words = greeting.split(" ");

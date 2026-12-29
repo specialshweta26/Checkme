@@ -5,13 +5,15 @@ Two settings pages, in the profile menu under **Appearance** and on the Profile 
 - **Appearance** (`/appearance`): text size (Small 14, Medium 16, Large 18, Extra large 20, or any size from 12 to
   28px), corner rounding (None, Subtle, Default, Round), border contrast (Subtle, Default, Strong), and switches for
   borders on cards and panels, form controls, row dividers and the window frame.
-- **Theme Studio** (`/theme-studio`): preset themes (Classic, Ocean, Sepia, Forest, Midnight, Blossom), Light, Dark or
+- **Theme Studio** (`/theme-studio`): preset themes (Lumio, Classic blue, Ocean, Sepia, Forest, Midnight, Blossom), Light, Dark or
   Auto mode, every theme colour for the mode on screen, fonts for titles, headings, body, monospace and serif, and the
   background (Mesh, Solid or your own picture). Editing a preset never changes it: the first edit saves a new custom
   theme (renamable, deletable) and further edits change that one.
 
-Classic is Lumio's own look and the default. With Classic and default settings nothing is overridden, so the
-stylesheet's own values apply unchanged.
+Lumio is the default. With it and default settings nothing is overridden, so the stylesheet's own values apply unchanged.
+Classic blue is the look Lumio had before. A saved `classic` theme, the old default, now opens as Lumio; a custom theme
+built on it keeps Classic blue as its base (`normalise` in `appearance.ts`). Other themes derive the fill, sun, tint and
+user-bubble colours from their own accent (`paletteVars`).
 
 ## How it applies
 
