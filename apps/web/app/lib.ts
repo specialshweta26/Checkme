@@ -16,6 +16,7 @@ export type ChatSessionRow = {
   updated_at: string;
   agent_id?: string | null;
   group_id?: string | null;
+  channel?: string; // "main": listed on the Chat page, not under its agent
 };
 
 export type WorkspaceAgent = {
@@ -183,6 +184,7 @@ export type WorkspaceRoster = {
   agents: WorkspaceAgent[];
   groups: AgentGroup[];
   default_agent_id?: string;
+  chat_session_id?: string | null; // the Chat page's latest chat
   connector_assignments?: Record<string, string[]>;
   toolkit_assignments?: Record<string, string[]>;
 };
@@ -534,10 +536,19 @@ export async function deleteGroup(id: string) {
 export const LAST_AGENT_KEY = "assistant.lastAgent";
 export const LAST_GROUP_KEY = "assistant.lastGroup";
 
+/** Stands in for an agent id for the Chat page: its own window beside the agents (docs/CHAT.md). */
+export const MAIN_CHAT = "main";
+
+/** The window a chat is listed in: the Chat page, its agent or its group. */
+export function windowOf(s: { agent_id?: string | null; group_id?: string | null; channel?: string }) {
+  if (s.group_id) return { agent: null, group: s.group_id };
+  return { agent: s.channel === MAIN_CHAT ? MAIN_CHAT : s.agent_id || null, group: null };
+}
+
 export function chatHref(opts: { agent?: string | null; group?: string | null; conversation?: string | null; fresh?: boolean } = {}) {
   const q = new URLSearchParams();
   if (opts.group) q.set("group", opts.group);
-  else if (opts.agent) q.set("agent", opts.agent);
+  else if (opts.agent && opts.agent !== MAIN_CHAT) q.set("agent", opts.agent);
   if (opts.conversation) q.set("c", opts.conversation);
   if (opts.fresh) q.set("new", "1");
   const search = q.toString();

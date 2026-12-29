@@ -27,7 +27,9 @@ import { VoiceButton } from "../components/VoiceButton";
 import { performanceLabel, usageLabel, usageTitle } from "../usageLine";
 import { TalkMode, allowSpeech, canTalk } from "../talk/TalkMode";
 import { GetStarted } from "../components/GetStarted";
-import { announceWorkspaceChanged, chatHref, deleteSession, getMe, isLumioDesktop, listSessions, loadSession, rememberScope, saveDownload, uploadFiles, startTeaching, stopTeaching, type ChatSessionRow, type Me, type UploadedFile, type WorkspaceRoster, sessionRatings } from "../lib";
+import { announceWorkspaceChanged, chatHref, deleteSession, getMe, isLumioDesktop, listSessions, loadSession, MAIN_CHAT, rememberScope, saveDownload, uploadFiles, startTeaching, stopTeaching, type ChatSessionRow, type Me, type UploadedFile, type WorkspaceRoster, sessionRatings, windowOf } from "../lib";
+import { BrandMark } from "../components/BrandMark";
+import { ChatWindowActions } from "../components/ChatWindow";
 
 const STORE = "assistant.session";
 
@@ -55,9 +57,6 @@ function rememberedSession(agentId?: string | null, groupId?: string | null): { 
   const [id, at] = raw.split("@");
   return { id, at: Number(at) || 0 };
 }
-
-/** "New chat" asked for without saying whose: the first agent that loads. */
-const ANY_SCOPE = "*";
 
 /** Which conversation to open: the remembered one, unless a newer one in the scope has had activity since. */
 function chooseSession(scoped: ChatSessionRow[], stored: { id: string; at: number } | null, hinted?: string | null) {
@@ -192,8 +191,7 @@ async function recoverTurn(progressId: string, knownSessionId: string | null, ma
 
 function sessionInScopeRow(row: ChatSessionRow | undefined, agentId?: string | null, groupId?: string | null) {
   if (!row) return false;
-  if (groupId) return row.group_id === groupId;
-  return !row.group_id && !!agentId && row.agent_id === agentId;
+  return !!(agentId || groupId) && scopeKey(windowOf(row).agent, windowOf(row).group) === scopeKey(agentId, groupId);
 }
 
 type Msg = { role: "user" | "assistant"; content: string; meta?: any };
@@ -316,8 +314,8 @@ export default function ChatPage() {
     const data = await loadSession(id);
     if (!data) return false;
     const sess = data.session || {};
-    const nextAgent = sess.group_id ? null : sess.agent_id || roster.default_agent_id || null;
-    const nextGroup = sess.group_id || null;
+    const nextGroup = windowOf(sess).group;
+    const nextAgent = nextGroup ? null : windowOf(sess).agent || roster.default_agent_id || null;
     const nextMessages = (data.messages || [])
       .filter((m: Msg) => m.role === "user" || m.role === "assistant")
       .map((m: Msg) => ({ role: m.role, content: m.content || "", meta: m.meta }));
@@ -362,7 +360,7 @@ export default function ChatPage() {
     }
     window.localStorage.removeItem(scopeStore(agentId, groupId));
     linkedRef.current = null;
-    freshRef.current = key || ANY_SCOPE;
+    freshRef.current = key;
     window.history.replaceState(null, "", chatHref({ agent: agentId, group: groupId, fresh: true }));
     box.current?.focus();
   }
@@ -416,7 +414,7 @@ export default function ChatPage() {
         window.sessionStorage.removeItem(draftKey);
         try {
           const draft = JSON.parse(rawDraft);
-          if (draft.agent === new URLSearchParams(location.search).get("agent") && typeof draft.text === "string") {
+          if (draft.agent === (new URLSearchParams(location.search).get("agent") || MAIN_CHAT) && typeof draft.text === "string") {
             if (draft.send) setAutoSend({ text: draft.text, agent: draft.agent });
             else {
               setText(draft.text);
@@ -436,7 +434,7 @@ export default function ChatPage() {
       setAgentId(null);
     }
     if (q.get("new") === "1") {
-      freshRef.current = scopeKey(q.get("group") ? null : q.get("agent"), q.get("group")) || ANY_SCOPE;
+      freshRef.current = scopeKey(q.get("agent") || MAIN_CHAT, q.get("group"));
       setSessionId(null);
       setMessages([]);
       setPending([]);
@@ -460,7 +458,7 @@ export default function ChatPage() {
   // A page that already has the user's words (Goals: "Plan it with me") starts the new chat with them.
   const [autoSend, setAutoSend] = useState<{ text: string; agent: string } | null>(null);
   useEffect(() => {
-    if (!autoSend || !me || agentId !== autoSend.agent || !roster.agents.some((a) => a.id === autoSend.agent)) return;
+    if (!autoSend || !me || agentId !== autoSend.agent || !roster.agents.some((a) => autoSend.agent === MAIN_CHAT || a.id === autoSend.agent)) return;
     setAutoSend(null);
     void send(autoSend.text, [], { agentId: autoSend.agent, sessionId: null, messages: [] });
   }, [autoSend, me, agentId, roster]);
@@ -564,7 +562,8 @@ export default function ChatPage() {
           session_id: scopedSession,
           confirmations,
           attachments: pendingFiles,
-          agent_id: sendGroup ? null : sendAgent,
+          agent_id: sendGroup || sendAgent === MAIN_CHAT ? null : sendAgent,
+          channel: !sendGroup && sendAgent === MAIN_CHAT ? MAIN_CHAT : "",
           group_id: sendGroup,
           progress_id: progressId,
           spoken: opts.spoken || false,
@@ -689,7 +688,8 @@ export default function ChatPage() {
     const next: Msg[] = loaded.messages
       .filter((m: Msg) => m.role === "user" || m.role === "assistant")
       .map((m: Msg) => ({ role: m.role, content: m.content || "", meta: m.meta }));
-    const key = scopeKey(loaded.session?.agent_id, loaded.session?.group_id);
+    const at = windowOf(loaded.session || {});
+    const key = scopeKey(at.agent, at.group);
     const view = { sessionId: id, messages: next, pending: pendingFor(next) };
     viewsRef.current[key] = view;
     const latestReply = [...next].reverse().find((m) => m.role === "assistant");
@@ -721,7 +721,7 @@ export default function ChatPage() {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ progress_id: turn?.progressId || null, session_id: sid, agent_id: turn?.agentId || null }),
+        body: JSON.stringify({ progress_id: turn?.progressId || null, session_id: sid, agent_id: turn?.agentId && turn.agentId !== MAIN_CHAT ? turn.agentId : null }),
       });
       const data = await res.json().catch(() => ({}));
       if (data?.session_id) stoppedSession = String(data.session_id);
@@ -761,7 +761,7 @@ export default function ChatPage() {
     const active = latest?.meta?.in_progress && latest?.meta?.progress_id ? latest : undefined;
     if (!active || progressStopsRef.current[key]) return;
     const progressId = String(active.meta.progress_id);
-    turnsRef.current[key] = { gen: (turnsRef.current[key]?.gen || 0) + 1, progressId, sessionId: id, agentId: active.meta?.agent_id || null };
+    turnsRef.current[key] = { gen: (turnsRef.current[key]?.gen || 0) + 1, progressId, sessionId: id, agentId: key === scopeKey(MAIN_CHAT) ? MAIN_CHAT : active.meta?.agent_id || null };
     const hint = [...loadedMessages].reverse().find((m) => m.role === "user")?.content || "your request";
     inflightRef.current.add(key);
     setBusyScopes((keys) => (keys.includes(key) ? keys : [...keys, key]));
@@ -827,13 +827,17 @@ export default function ChatPage() {
   scopeRef.current = currentKey;
   const busyHere = busyScopes.includes(currentKey);
 
-  const activeAgent = roster.agents.find((a) => a.id === agentId) || roster.agents[0];
+  // The Chat page is its own window: the main agent answers in it, or, in a workflow step's chat, that step's agent.
+  const onChatPage = !groupId && agentId === MAIN_CHAT;
+  const answering = onChatPage ? sessions.find((s) => s.id === sessionId)?.agent_id || roster.default_agent_id : agentId;
+  const activeAgent = roster.agents.find((a) => a.id === answering) || roster.agents.find((a) => a.id === roster.default_agent_id) || roster.agents[0];
+  const nameOf = (id?: string | null, name?: string) => (onChatPage && (!id || id === roster.default_agent_id) ? "Lumio" : name || "");
   const activeGroup = roster.groups.find((g) => g.id === groupId) || null;
   const board = useBoard(activeGroup ? null : sessionId, messages.length + (busyHere ? 0.5 : 0));
   const boardOpenCount = board.cards.filter((c) => c.status !== "done" && c.status !== "rejected").length;
   const boardLabel = `Task board${board.cards.length ? `, ${boardOpenCount} open` : ""}`;
   const boardAlert = board.cards.some((c) => c.status === "awaiting_approval");
-  const screenName = activeGroup?.name || activeAgent?.name || "Chief";
+  const screenName = onChatPage ? "Chat" : activeGroup?.name || activeAgent?.name || "Chat";
   const screenColor = activeGroup?.members[0]?.color || activeAgent?.color || "#f97316";
   const screenAvatar = activeGroup?.members[0]?.avatar || activeAgent?.avatar || "";
   const ownerName = activeGroup?.owner_id
@@ -843,9 +847,14 @@ export default function ChatPage() {
     ? [activeGroup.outcome, activeGroup.members.map((m) => m.name).join(" · "), ownerName ? `Owner: ${ownerName}` : ""]
         .filter(Boolean)
         .join(" · ")
-    : activeAgent?.title || "";
+    : onChatPage
+      ? activeAgent && activeAgent.id !== roster.default_agent_id
+        ? `With ${activeAgent.name}`
+        : "Your goals, workflow runs and anything else"
+      : activeAgent?.title || "";
   const showFocusCard = Boolean(
     !activeGroup &&
+      !onChatPage &&
       activeAgent &&
       (activeAgent.kind || "custom") !== "default" &&
       !focusHidden[activeAgent.id] &&
@@ -859,6 +868,10 @@ export default function ChatPage() {
 
   const scopedSessions = sessions.filter((s) => sessionInScopeRow(s, agentId, groupId));
   const computer = [...messages].reverse().map((m) => computerFromMeta(m.meta)).find(Boolean) || null;
+
+  const windowActions = (
+    <ChatWindowActions name={screenName} chats={scopedSessions} activeId={sessionId} onNew={newChat} onOpen={(id) => void openSession(id)} onDelete={(id) => void removeChat(id)} />
+  );
 
   function selectAgent(id: string) {
     linkedRef.current = null;
@@ -908,7 +921,6 @@ export default function ChatPage() {
     const wanted = scopeKey(nextAgent, nextGroup);
     const linked = linkedRef.current;
     if (linked && (await linked) && linkedRef.current === linked) return;
-    if (freshRef.current === ANY_SCOPE) freshRef.current = wanted;
     if (inflightRef.current.has(wanted) && viewsRef.current[wanted]) {
       if (scopeRef.current === wanted) showView(viewsRef.current[wanted]);
       return;
@@ -916,7 +928,9 @@ export default function ChatPage() {
     const scoped = rows.filter((s) => sessionInScopeRow(s, nextAgent, nextGroup));
     const hinted = nextGroup
       ? nextRoster.groups.find((g) => g.id === nextGroup)?.session_id
-      : nextRoster.agents.find((a) => a.id === nextAgent)?.session_id;
+      : nextAgent === MAIN_CHAT
+        ? nextRoster.chat_session_id
+        : nextRoster.agents.find((a) => a.id === nextAgent)?.session_id;
     const pick = freshRef.current === wanted ? null : chooseSession(scoped, rememberedSession(nextAgent, nextGroup), hinted);
     const apply = (view: AgentView) => {
       viewsRef.current[wanted] = view;
@@ -957,7 +971,7 @@ export default function ChatPage() {
       busyScopes={busyScopes}
       headline={screenName}
       headlineMeta={screenMeta}
-      headlineColor={screenColor}
+      headlineColor={onChatPage ? undefined : screenColor}
       headlineAvatar={screenAvatar}
       computerOpen={screenOpen}
       computerLive={Boolean(watching || controlling || computer?.live)}
@@ -986,7 +1000,7 @@ export default function ChatPage() {
         const wantAgent = q?.get("agent");
         // AgentsNav calls the first render's copy of this function, so what is open now is read from the refs.
         const open = scopeRef.current;
-        const stillThere = next.agents.some((a) => scopeKey(a.id, null) === open) || next.groups.some((g) => scopeKey(null, g.id) === open);
+        const stillThere = open === scopeKey(MAIN_CHAT) || next.agents.some((a) => scopeKey(a.id, null) === open) || next.groups.some((g) => scopeKey(null, g.id) === open);
         if (startedRef.current && stillThere && !window.sessionStorage.getItem("lumio.pendingTask")) return;
         startedRef.current = true;
         if (wantGroup && next.groups.some((g) => g.id === wantGroup)) {
@@ -1009,12 +1023,9 @@ export default function ChatPage() {
           return;
         }
         if (agentId || groupId) return;
-        const aid = next.default_agent_id || next.agents[0]?.id || null;
-        setAgentId(aid);
-        if (aid) {
-          rememberScope(aid, null);
-          void restoreScope(aid, null, sessions, next);
-        }
+        setAgentId(MAIN_CHAT);
+        rememberScope(MAIN_CHAT, null);
+        void restoreScope(MAIN_CHAT, null, sessions, next);
       }}
     >
       <div className="workspace">
@@ -1026,6 +1037,8 @@ export default function ChatPage() {
                 <AgentAvatar key={m.id} name={m.name} color={m.color} avatar={m.avatar} className="agent-avatar tiny" />
               ))}
             </span>
+          ) : onChatPage ? (
+            <BrandMark size={28} />
           ) : (
             <AgentAvatar name={screenName} color={screenColor} avatar={screenAvatar} className="agent-avatar chat-head-face" />
           )}
@@ -1033,8 +1046,9 @@ export default function ChatPage() {
             <strong>{screenName}</strong>
             {screenMeta ? <span className="muted">{screenMeta}</span> : null}
           </div>
-          <RoutinesButton className="chat-task-btn" agentId={activeGroup ? null : agentId} agentName={screenName} />
-          <AboutButton className="chat-task-btn" agentId={activeGroup ? null : agentId} agentName={screenName} />
+          {windowActions}
+          <RoutinesButton className="chat-task-btn" agentId={activeGroup || onChatPage ? null : agentId} agentName={screenName} />
+          <AboutButton className="chat-task-btn" agentId={activeGroup || onChatPage ? null : agentId} agentName={screenName} />
           {activeGroup ? null : (
             <button
               type="button"
@@ -1059,6 +1073,7 @@ export default function ChatPage() {
           </button>
         </div>
         <div className="chat-goal-slot">
+          <div className="chat-window-bar">{windowActions}</div>
           {activeGroup ? null : <ConversationGoal sessionId={sessionId} refreshKey={messages.length + (busyHere ? 0.5 : 0)} />}
         </div>
         <div className="transcript">
@@ -1085,7 +1100,7 @@ export default function ChatPage() {
                 <p>
                   {activeGroup
                     ? `${firstName(me)} set this group up. The kickoff owner introduces proposed roles, then each bot replies as itself. @ one bot, or @everyone, and they talk to each other in this thread.`
-                    : activeAgent?.suggested_tasks?.length
+                    : !onChatPage && activeAgent?.suggested_tasks?.length
                       ? `${activeAgent.name} is ready to work. Pick a useful first task, or describe a different one below.`
                       : activeAgent?.kind !== "default" && activeAgent
                         ? `${activeAgent.name} is ready to help. Tell it what outcome you want, or choose an idea below.`
@@ -1120,7 +1135,7 @@ export default function ChatPage() {
                         <span>Each responsible bot replies in its own bubble. They can hand work to each other.</span>
                       </button>
                     </>
-                  ) : activeAgent?.suggested_tasks?.length ? (
+                  ) : !onChatPage && activeAgent?.suggested_tasks?.length ? (
                     activeAgent.suggested_tasks.map((task) => (
                       <button key={task.title} className="hero-card" onClick={() => send(task.prompt)}>
                         <span className="mark" />
@@ -1146,7 +1161,7 @@ export default function ChatPage() {
                         <strong>Check connected systems</strong>
                         <span>Promises, waits, or any tool already linked to this workspace.</span>
                       </button>
-                      <a className="hero-card" href={agentId && !activeGroup ? `/routines?agent=${agentId}` : "/routines"}>
+                      <a className="hero-card" href={agentId && !activeGroup && !onChatPage ? `/routines?agent=${agentId}` : "/routines"}>
                         <span className="mark" />
                         <strong>Schedule a send</strong>
                         <span>Work that should run at a time you choose, then go out.</span>
@@ -1196,7 +1211,7 @@ export default function ChatPage() {
                 <div className={`turn assistant${m.meta?.agent_name || !activeGroup ? " speaker" : ""}`}>
                   {(() => {
                     const responseColor = String(m.meta?.agent_color || activeAgent?.color || screenColor || "#f97316");
-                    const responseName = String(m.meta?.agent_name || (activeGroup ? "" : screenName));
+                    const responseName = nameOf(m.meta?.agent_id || answering, m.meta?.agent_name || (activeGroup ? "" : activeAgent?.name));
                     const responseAvatar = String(m.meta?.agent_avatar || (activeGroup ? "" : screenAvatar));
                     const tileStyle = { "--agent-response-color": responseColor } as CSSProperties;
                     return (
@@ -1215,7 +1230,7 @@ export default function ChatPage() {
                   })()}
                   <ConnectCards
                     meta={m.meta}
-                    agentId={m.meta?.agent_id || agentId}
+                    agentId={m.meta?.agent_id || answering}
                     agentName={m.meta?.agent_name}
                   />
                   {m.meta?.task_state?.skill_name ? (
@@ -1263,8 +1278,8 @@ export default function ChatPage() {
                       sessionId={sessionId}
                       requestId={String(m.meta.request_id)}
                       agentId={m.meta.agent_id || null}
-                      rating={ratings[`${m.meta.request_id}:${m.meta.agent_id || agentId || ""}`] || 0}
-                      onRated={(r) => setRatings((cur) => ({ ...cur, [`${m.meta.request_id}:${m.meta.agent_id || agentId || ""}`]: r }))}
+                      rating={ratings[`${m.meta.request_id}:${m.meta.agent_id || answering || ""}`] || 0}
+                      onRated={(r) => setRatings((cur) => ({ ...cur, [`${m.meta.request_id}:${m.meta.agent_id || answering || ""}`]: r }))}
                     />
                   ) : null}
                   {chatAttachments(m.meta?.attachments).length ? <AttachmentWidget items={chatAttachments(m.meta.attachments)} /> : null}
@@ -1497,7 +1512,7 @@ export default function ChatPage() {
             teaching={teaching}
             onTeachStart={async (page) => {
               const group = roster.groups.find((row) => row.id === groupId);
-              const skillAgentId = agentId || group?.owner_id || group?.members[0]?.id;
+              const skillAgentId = answering || group?.owner_id || group?.members[0]?.id;
               const started = await startTeaching(skillAgentId || undefined, page);
               setTeaching(true);
               if (!isLumioDesktop()) setControlling(true);

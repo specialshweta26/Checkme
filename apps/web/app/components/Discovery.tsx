@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { Modal } from "./Modal";
 import { AppShell } from "./AppShell";
-import { chatHref, getMe, loadWorkspace, type Me } from "../lib";
+import { chatHref, getMe, loadWorkspace, MAIN_CHAT, type Me } from "../lib";
 import type { Goal } from "../digest/GoalsPanel";
 import s from "./Discovery.module.css";
 import { PageHead, Tabs } from "./PageHead";
@@ -168,10 +168,10 @@ export function Discovery() {
       [i.title, i.topic, i.prompt].join(" ").toLowerCase().includes(search.trim().toLowerCase()),
   );
   function prepare(text: string) {
-    if (!agent || !me) return;
+    if (!me) return;
     try {
-      sessionStorage.setItem("checkme.draft." + me.user_id, JSON.stringify({ text, agent }));
-      location.assign(chatHref({ agent, fresh: true }));
+      sessionStorage.setItem("checkme.draft." + me.user_id, JSON.stringify({ text, agent: MAIN_CHAT }));
+      location.assign(chatHref({ fresh: true }));
     } catch {
       setError("Couldn’t open chat. Copy your draft to continue.");
     }

@@ -168,6 +168,7 @@ def make_step_runner(user_id, wf_name: str, run_id=None):
                     raise RuntimeError(budgets.over_text(agent, st) + " Raise the budget in its About panel, under Limits.")
             helpers = await _helpers(db, user, agent, step)
             from app import llm_gateway
+            from app.agents.service import MAIN
             from app.model_keys.service import step_spec
 
             picked = await step_spec(db, user.id, step.get("model"))
@@ -179,6 +180,7 @@ def make_step_runner(user_id, wf_name: str, run_id=None):
                 title=f"Workflow · {wf_name} · {step.get('name') or 'Step'}"[:200],
                 state={"workflow": True},
                 agent_id=agent.id,
+                channel=MAIN,  # runs are read and tried on the Chat page
             )
             db.add(sess)
             await db.flush()
@@ -225,7 +227,7 @@ def make_step_runner(user_id, wf_name: str, run_id=None):
                 await db.rollback()
                 why = (str(exc) or type(exc).__name__)[:800]
                 async with SessionLocal() as keep:
-                    keep.add(ChatSession(id=sess_id, user_id=uid, title=sess_title, state={"workflow": True}, agent_id=agent_id))
+                    keep.add(ChatSession(id=sess_id, user_id=uid, title=sess_title, state={"workflow": True}, agent_id=agent_id, channel=MAIN))
                     await keep.flush()
                     keep.add(ChatMessage(session_id=sess_id, user_id=uid, role="user", content=prompt, request_id=request_id, meta=ref))
                     keep.add(ChatMessage(session_id=sess_id, user_id=uid, role="assistant", content=f"This workflow step failed: {why}",
