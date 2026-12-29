@@ -7,6 +7,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException
 from typing import Literal
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
@@ -76,7 +77,15 @@ async def list_goals(all: bool = False, user: User = Depends(current_user), db: 
     statuses = None if all else ("active", "proposed")
     goals = await service.list_goals(db, user.id, statuses)
     days = await coach.active_days(db, user.id, user.timezone or "")
-    return {"goals": [{**service.serialize(g), "active_days": days.get(g.short_id, [])} for g in goals], "max_active": service.MAX_ACTIVE}
+    from app.agents.service import MAIN
+    from app.models import ChatSession
+
+    # The goals whose conversation is on the Chat page; the others were planned in an agent's own chat.
+    on_chat = {
+        str(i) for i in (await db.execute(select(ChatSession.id).where(ChatSession.user_id == user.id, ChatSession.channel == MAIN))).scalars()
+    }
+    return {"goals": [{**(row := service.serialize(g)), "active_days": days.get(g.short_id, []), "on_chat_page": row["session_id"] in on_chat} for g in goals],
+            "max_active": service.MAX_ACTIVE}  # fmt: skip
 
 
 @router.post("")

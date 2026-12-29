@@ -138,7 +138,7 @@ async def save_plan(db: AsyncSession, user: User, short_id: str, *, about: str |
         coach["icon"] = as_icon(icon)
     if uses_health is not None:
         coach["uses_health"] = bool(uses_health)
-    if session_id and not coach.get("session_id"):
+    if session_id and (not coach.get("session_id") or await _on_chat_page(db, session_id)):
         coach["session_id"], coach["agent_id"] = str(session_id), str(agent_id) if agent_id else None
     if at is not None:
         goal.checkin_at = at
@@ -339,6 +339,14 @@ async def detail(db: AsyncSession, user: User, goal: Goal) -> dict:
 # ---------------------------------------------------------------- in chat
 
 
+async def _on_chat_page(db: AsyncSession, session_id) -> bool:
+    """A goal planned again on the Chat page is followed up there from then on."""
+    from app.agents.service import MAIN
+
+    sess = await db.get(ChatSession, uuid.UUID(str(session_id)))
+    return sess is not None and sess.channel == MAIN
+
+
 async def turn_note(db: AsyncSession, user: User, session_id, goals: list[Goal], now: datetime | None = None) -> str:
     """For the turn's context: the goal this chat is about, in full, and check-ins the user may be answering here."""
     now = now or nudges.now_utc()
@@ -521,8 +529,8 @@ async def ask_model(prompt: str) -> str:
 
 
 async def chat_of(db: AsyncSession, user: User, goal: Goal) -> tuple[ChatSession, WorkspaceAgent]:
-    """The chat this goal is followed in: where it was planned, else a new one with the user's main agent."""
-    from app.agents.service import ensure_default_agent
+    """The chat this goal is followed in: where it was planned, else a new one on the Chat page."""
+    from app.agents.service import MAIN, ensure_default_agent
 
     coach = goal.coach or {}
     sess = None
@@ -534,7 +542,7 @@ async def chat_of(db: AsyncSession, user: User, goal: Goal) -> tuple[ChatSession
     if agent is None or agent.user_id != user.id:
         agent, sess = await ensure_default_agent(db, user), None
     if sess is None:
-        sess = ChatSession(user_id=user.id, title=_clip(goal.text, 120), state={"goal_id": goal.short_id}, agent_id=agent.id)
+        sess = ChatSession(user_id=user.id, title=_clip(goal.text, 120), state={"goal_id": goal.short_id}, agent_id=agent.id, channel=MAIN)
         db.add(sess)
         await db.flush()
     return sess, agent
@@ -682,7 +690,7 @@ async def check_in(session_factory: Callable, goal_id: int, now: datetime, *, mo
             await db.execute(update(ChatSession).where(ChatSession.id == sess_id).values(updated_at=now))
             await db.execute(update(WorkspaceAgent).where(WorkspaceAgent.id == agent_id).values(unread=True))
             await nudges.add(db, goal.user_id, kind="goal", key=f"goal:{goal.id}:checkin:{now:%Y%m%dT%H%M%S}", title=goal.text, body=answer["notification"],
-                             href=f"/chat?agent={agent_id}&c={sess_id}", action="Reply",
+                             href=f"/chat?c={sess_id}", action="Reply",
                              source={"goal_id": goal.short_id, "checkin": True, "any_hour": agreed or bool(coach.get("any_hour"))})  # fmt: skip
             coach.update(last_at=now.isoformat(), last_message=answer["message"], unanswered=unanswered)
         if unanswered >= REST_AFTER:

@@ -207,6 +207,7 @@ async def _migrate() -> None:
         await _migrate_github(conn)
         await _migrate_jobs(conn)
         await _migrate_agent_scope(conn)
+        await _migrate_chat_channel(conn)
         await _migrate_memory(conn)
         await _migrate_tool_policy(conn)
         await _migrate_user_memory(conn)
@@ -334,6 +335,25 @@ async def _add_agent_fk(conn, table: str, name: str) -> None:
             f"FOREIGN KEY (agent_id) REFERENCES workspace_agents(id) ON DELETE CASCADE"
         )
     )
+
+
+async def _migrate_chat_channel(conn) -> None:
+    """The Chat page is its own window: workflow runs and goal chats move there from their agents' windows. Runs again
+    on every start, so a run saved by the previous release while this one started is moved too."""
+    known = (
+        await conn.execute(text("SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'chat_sessions' AND column_name = 'channel'"))
+    ).scalar()
+    await conn.execute(text("ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS channel VARCHAR(20) NOT NULL DEFAULT ''"))
+    await conn.execute(text(
+        "UPDATE chat_sessions SET channel = 'main' WHERE channel = '' AND group_id IS NULL "
+        "AND (state->>'workflow' = 'true' OR state->>'goal_id' IS NOT NULL)"
+    ))
+    if not known:
+        # Once: chats the Goals page started. Their titles are the message that page sends (components/Goals.tsx).
+        await conn.execute(text(
+            "UPDATE chat_sessions SET channel = 'main' WHERE channel = '' AND group_id IS NULL "
+            "AND (starts_with(title, 'I have a new goal: ') OR starts_with(title, 'Let''s work on my goal: '))"
+        ))
 
 
 async def _migrate_agent_scope(conn) -> None:

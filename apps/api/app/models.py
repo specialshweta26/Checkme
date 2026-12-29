@@ -576,6 +576,8 @@ class ChatSession(Base):
     state: Mapped[dict] = mapped_column(JSONB, default=dict)  # working memory
     agent_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
     group_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
+    # Which window lists it: "main" is the Chat page (also workflow runs and goals), "" is its agent's or group's own.
+    channel: Mapped[str] = mapped_column(String(20), default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 

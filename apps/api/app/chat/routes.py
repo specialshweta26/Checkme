@@ -16,7 +16,7 @@ from fastapi.responses import StreamingResponse
 log = logging.getLogger(__name__)
 from pydantic import BaseModel
 from sqlalchemy import inspect as sa_inspect
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent import cancel as run_cancel
@@ -45,6 +45,8 @@ class ChatIn(BaseModel):
     attachments: list[dict] = []
     agent_id: uuid.UUID | None = None
     group_id: uuid.UUID | None = None
+    # "main": sent from the Chat page, which is its own window beside the agents (docs/CHAT.md).
+    channel: str = ""
     progress_id: str | None = None
     # While a turn runs in this chat: "interrupt" (stop it and handle this message, the default) or "queue" (wait).
     mode: str | None = None
@@ -208,14 +210,27 @@ async def _settle_dead_turns(user, rows: list) -> int:
     return n
 
 
+SESSIONS_PER_WINDOW = 40
+
+
 @router.get("/sessions")
 async def sessions(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     from app.agents.service import purge_deleted_agent_history
 
     await purge_deleted_agent_history(db, user)
+    # The newest of every window (Chat, each agent, each group), so a busy one never hides another's past chats.
+    main = ChatSession.channel == agents_service.MAIN
+    place = func.row_number().over(
+        partition_by=(main, ChatSession.group_id, case((main, None), else_=ChatSession.agent_id)),
+        order_by=ChatSession.updated_at.desc(),
+    )
+    ranked = select(ChatSession.id, place.label("place")).where(ChatSession.user_id == user.id).subquery()
     rows = (
         await db.execute(
-            select(ChatSession).where(ChatSession.user_id == user.id).order_by(ChatSession.updated_at.desc()).limit(30)
+            select(ChatSession)
+            .join(ranked, ranked.c.id == ChatSession.id)
+            .where(ranked.c.place <= SESSIONS_PER_WINDOW)
+            .order_by(ChatSession.updated_at.desc())
         )
     ).scalars().all()
     return {
@@ -226,6 +241,7 @@ async def sessions(user: User = Depends(current_user), db: AsyncSession = Depend
                 "updated_at": s.updated_at.isoformat(),
                 "agent_id": str(s.agent_id) if s.agent_id else None,
                 "group_id": str(s.group_id) if s.group_id else None,
+                "channel": s.channel or "",
             }
             for s in rows
         ]
@@ -266,6 +282,7 @@ async def session_messages(session_id: uuid.UUID, user: User = Depends(current_u
             "title": sess.title,
             "agent_id": str(sess.agent_id) if sess.agent_id else None,
             "group_id": str(sess.group_id) if sess.group_id else None,
+            "channel": sess.channel or "",
         },
         # Every reply carries its turn id, so it can be rated (app/quality) even when it was saved without one in meta.
         "messages": [
@@ -336,8 +353,15 @@ async def chat(
             + "\n".join(bits)
         )
 
+    channel = agents_service.MAIN if body.channel == agents_service.MAIN and not body.group_id else ""
+    agent_id = body.agent_id
+    if channel and body.session_id:
+        # A chat on the Chat page keeps the agent that has been answering in it (a workflow step's agent, say).
+        earlier = await db.get(ChatSession, body.session_id)
+        if earlier is not None and earlier.user_id == user.id and earlier.channel == channel:
+            agent_id = earlier.agent_id
     try:
-        workspace_agent, group, teammates = await _resolve_roster(db, user, body.agent_id, body.group_id)
+        workspace_agent, group, teammates = await _resolve_roster(db, user, agent_id, body.group_id)
     except agents_service.AgentError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -349,7 +373,7 @@ async def chat(
         found = await db.get(ChatSession, body.session_id)
         if found is None or found.user_id != user.id:
             raise HTTPException(404, "Unknown session")
-        if agents_service.session_belongs(found, agent_id=want_agent, group_id=want_group):
+        if agents_service.session_belongs(found, agent_id=want_agent, group_id=want_group, channel=channel):
             sess = found
     if sess is None:
         sess = ChatSession(
@@ -358,6 +382,7 @@ async def chat(
             state={},
             agent_id=want_agent,
             group_id=want_group,
+            channel=channel,
         )
         db.add(sess)
         await db.flush()
