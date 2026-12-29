@@ -91,7 +91,7 @@ export default function NeedsPage() {
             <a className="btn secondary" href="/inbox">Open inbox</a>
           </PageHead>
           <div className="needs-bar">
-            <Tabs filter label="Show" value={show} onChange={(id) => { setShow(id); setSeveral(false); }} options={FILTERS.map(([id, label]) => ({ id, label, icon: id === "all" ? null : <Topic name={GROUP_TOPIC[id]} size="xs" />, count: id === "all" ? items.length : items.filter((i) => i.group === id).length }))} />
+            <Tabs filter label="Show" value={show} onChange={(id) => { setShow(id); setSeveral(false); }} options={FILTERS.map(([id, label]) => ({ id, label, icon: id === "all" ? null : <Topic name={GROUP_TOPIC[id]} size="xs" />, count: items.filter((i) => !i.expired && (id === "all" || i.group === id)).length }))} />
             {pickable.length > 1 ? (
               <button type="button" className="btn secondary small" aria-pressed={several} onClick={() => { setSeveral((v) => !v); setPicked(new Set()); }}>
                 {several ? "Cancel" : "Decide several"}

@@ -124,3 +124,27 @@ def test_what_ran_out_comes_after_everything_that_can_still_be_done():
     old, older = ({"tier": 9, "expired": True, "expires_at": t, "id": n} for t, n in ((200, "old"), (100, "older")))
     news = {"tier": 5, "since": "2026-12-28", "id": "mail"}
     assert [i["id"] for i in sorted([older, old, news], key=order)] == ["mail", "old", "older"]
+
+
+def test_what_ran_out_is_not_counted():
+    from app.needs.service import waiting
+
+    assert waiting([{"id": "a"}, {"id": "b", "expired": True}, {"id": "c", "expired": False}]) == 2
+
+
+@pytest.mark.asyncio
+async def test_mail_from_the_users_own_address_asks_for_no_reply(factory):  # noqa: F811
+    from app.digest.service import _counts
+    from app.inbox.alerts import OWN_MAIL
+    from app.models import InboxItem
+    from app.needs import service
+
+    now = datetime.now(timezone.utc)
+    user, _ = await _user_with_agents(factory)
+    async with factory() as db:
+        for n, draft in (("own", OWN_MAIL), ("other", "Hi Ana"), ("empty", "")):
+            db.add(InboxItem(user_id=user.id, connector_id=uuid.uuid4(), message_id=n, subject=n, sender="A <a@b.co>", classification="respond",
+                             draft=draft, ai_draft=draft))  # fmt: skip
+        await db.commit()
+        assert {i["title"] for i in await service.items(db, user, now)} == {"other", "empty"}
+        assert (await _counts(db, user.id, now, ""))["mail"] == 2

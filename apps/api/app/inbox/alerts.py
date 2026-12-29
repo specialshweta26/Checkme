@@ -16,6 +16,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import InboxItem
 
 NEEDS_USER = ("reply", "respond")
+# Mail from one of the user's own addresses carries this in place of a draft (inbox/service.py _apply_ctx). It stays in the
+# inbox as something to read, but nobody is waiting for an answer to it.
+OWN_MAIL = "This came from one of your own addresses, so no reply is needed."
+NOT_OWN = InboxItem.ai_draft.is_distinct_from(OWN_MAIL)
 MUTE_AFTER = 3
 MUTE_WINDOW = timedelta(days=30)
 MAX_CARDS = 10
@@ -94,7 +98,7 @@ async def other_replies(db: AsyncSession, user_id, shown: set, limit: int = 20) 
     since = datetime.now(timezone.utc) - timedelta(days=7)
     rows = (await db.execute(
         select(InboxItem).where(InboxItem.user_id == user_id, InboxItem.status == "pending", InboxItem.classification.in_(NEEDS_USER),
-                                InboxItem.alert_state != "dismissed", InboxItem.created_at >= since)
+                                InboxItem.alert_state != "dismissed", InboxItem.created_at >= since, NOT_OWN)
         .order_by(InboxItem.created_at.desc()).limit(limit + len(shown))
     )).scalars().all()
     return [r for r in rows if r.id not in shown][:limit]

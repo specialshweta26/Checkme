@@ -17,7 +17,8 @@ export const STARTERS: [string, string][] = [
 ];
 
 export function ChatHome({ hello, connected }: { hello: string; connected: boolean }) {
-  const { items, ready, error, notice, busy, act } = useNeeds();
+  const { items: all, ready, error, notice, busy, act } = useNeeds();
+  const items = all.filter((i) => !i.expired); // what has run out is on the Needs you page
   const [chosen, setChosen] = useState("");
   const [working, setWorking] = useState<WorkingRow[]>([]);
   useEffect(() => {

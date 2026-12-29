@@ -215,7 +215,12 @@ async def items(db: AsyncSession, user: User, now: datetime | None = None) -> li
 
 async def listing(db: AsyncSession, user: User, now: datetime | None = None) -> dict:
     rows = await items(db, user, now)
-    return {"items": rows, "count": len(rows), "counts": {g: sum(1 for i in rows if i["group"] == g) for g in GROUPS}}
+    return {"items": rows, "count": waiting(rows), "counts": {g: waiting([i for i in rows if i["group"] == g]) for g in GROUPS}}
+
+
+def waiting(rows: list[dict]) -> int:
+    """How many still need the user. What has run out stays on the list, but nothing can be decided about it any more."""
+    return sum(1 for i in rows if not i.get("expired"))
 
 
 async def later(db: AsyncSession, user: User, item_id: str, now: datetime | None = None) -> datetime:

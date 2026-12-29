@@ -25,7 +25,7 @@ async def needs(user: User = Depends(current_user), db: AsyncSession = Depends(g
 
 @router.get("/count")
 async def count(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
-    return {"count": len(await service.items(db, user))}
+    return {"count": service.waiting(await service.items(db, user))}
 
 
 @router.post("/later")

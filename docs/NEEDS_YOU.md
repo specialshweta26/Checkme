@@ -11,6 +11,8 @@
 | Goals | Goal check-ins, suggested goals, suggested changes to a goal | Answer, add, accept or decline |
 
 - **Order:** what runs out in minutes, then work that is stopped, what is due, plans, goals, and last what has expired.
+- **Count:** what has expired stays on the page under "Ran out", but isn't counted and isn't on the chat home.
+- Mail from one of the user's own addresses isn't listed: it waits for no answer (`OWN_MAIL` in `app/inbox/alerts.py`).
 - **Remind me tomorrow** hides an item until the next morning and leaves a reminder ([NUDGES.md](NUDGES.md)). It isn't offered
   for an approval that runs out in minutes.
 - **Decide several** ticks plans and actions and approves or declines them together.

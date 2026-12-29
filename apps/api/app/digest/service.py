@@ -16,6 +16,7 @@ from typing import Any, Callable
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.inbox.alerts import NOT_OWN
 from app.models import AdminItem, AgentJob, Commitment, InboxItem, LoopState, Nudge, User, Workflow, WorkflowRun
 from app.nudges.service import clip, zone
 
@@ -219,7 +220,7 @@ async def _counts(db: AsyncSession, user_id, now: datetime, tz: str) -> dict[str
         "waiting": await n(select(AgentJob.id).where(AgentJob.user_id == user_id, AgentJob.parent_id.is_(None), AgentJob.status.in_(WAITING_JOBS)))
         + await n(_open_commitments(user_id, now)) + await n(_open_bills(user_id, now)),
         "mail": await n(select(InboxItem.id).where(InboxItem.user_id == user_id, InboxItem.status == "pending", InboxItem.classification.in_(("reply", "respond")),
-                                                   InboxItem.alert_state != "dismissed", InboxItem.created_at > now - timedelta(days=7))),
+                                                   InboxItem.alert_state != "dismissed", InboxItem.created_at > now - timedelta(days=7), NOT_OWN)),
         "done": await n(select(AgentJob.id).where(AgentJob.user_id == user_id, AgentJob.parent_id.is_(None), AgentJob.status == "done", AgentJob.finished_at >= since))
         + await n(select(WorkflowRun.id).where(WorkflowRun.user_id == user_id, WorkflowRun.status == "succeeded", WorkflowRun.finished_at >= since)),
     }  # fmt: skip

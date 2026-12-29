@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.connectors.runtime import RuntimeConnector
 from app.llm import chat_complete
+from app.inbox.alerts import OWN_MAIL
 from app.models import Connector, InboxItem, User
 from connector_core.text import clip
 
@@ -889,7 +890,7 @@ def _apply_ctx(item: InboxItem, ctx=None) -> None:
             # Mail from one of the user's own addresses: never draft a reply to themselves (the model doesn't
             # always follow the prompt on this, so it is enforced here).
             item.classification = "respond"
-            item.draft = item.ai_draft = "This came from one of your own addresses, so no reply is needed."
+            item.draft = item.ai_draft = OWN_MAIL
 
 
 async def _voice(db: AsyncSession, user: User) -> str:
