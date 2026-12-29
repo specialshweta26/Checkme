@@ -747,7 +747,7 @@ def _assemble_memory_text(blocks: list, facts: list, history: list[str] | None =
     standing_blocks = [b for b in blocks if b.label in STANDING_LABELS and (b.value or "").strip()]
     other = [b for b in blocks if b.label not in PERSONA_LABELS + STANDING_LABELS and (b.value or "").strip()]
     if persona:
-        parts.append("Persona (how the user writes and likes answers; shapes wording only, never a task to do or something to add)")
+        parts.append("Persona (prefs: follow in every reply; voice: follow whenever you write something in the user's name)")
         parts.extend(f"{b.label}: {b.value.strip()}" for b in persona)
     if standing_blocks or facts:
         parts.append("Standing facts")
@@ -765,6 +765,19 @@ def _assemble_memory_text(blocks: list, facts: list, history: list[str] | None =
         parts.append("From earlier chats")
         parts.extend(f"- {line}" for line in history)
     return "\n".join(parts).strip()
+
+
+async def _always_on(blocks: list, asked: list) -> tuple[list, list]:
+    """The blocks and pinned facts every turn may read, without lines that are one task's instruction."""
+    from types import SimpleNamespace
+
+    from app.memory_engine import always_on
+
+    judged = [b for b in blocks if b.label in PERSONA_LABELS + STANDING_LABELS and (b.value or "").strip()]
+    texts = await always_on.keep([b.value for b in judged] + [row.text or "" for row in asked])
+    values = {id(b): text for b, text in zip(judged, texts, strict=False)}
+    kept = [SimpleNamespace(label=b.label, value=values.get(id(b), b.value)) for b in blocks]
+    return kept, [row for row, text in zip(asked, texts[len(judged):], strict=True) if text.strip()]
 
 
 async def load_memory(db: AsyncSession, user: User, query: str, agent=None, task_key: str = "", light: bool = False) -> str:
@@ -787,6 +800,7 @@ async def load_memory(db: AsyncSession, user: User, query: str, agent=None, task
     except Exception as exc:  # noqa: BLE001
         log.warning("pinned memory load failed: %s", exc)
         asked = []
+    blocks, asked = await _always_on(list(blocks), asked)
     if light:
         return _assemble_memory(list(blocks), asked, [])
     try:
