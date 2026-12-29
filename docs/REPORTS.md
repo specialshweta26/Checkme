@@ -16,6 +16,10 @@
 
 **A second reading.** Before a decision report is attached, a model reads the draft once as a senior partner would (made-up scores in charts, trends with only two points, titles the page doesn't support, contradictions, vague actions) and its points come back as `fix` too.
 
+**Corrections.** `create_report` keeps the last brief, so a correction sends only the changed pages (`replace`), not all of them again.
+
+**Searching.** The agent runs at most `SEARCH_PER_STEP` (8) searches at once and `SEARCH_PER_TURN` (30) in one reply.
+
 **Preview.** Browsers can't show slides, so a deck's preview in the chat is the same content as a page.
 
 **When a report is offered.** After an answer, the model says whether the question was analytical, and a small model checks that by meaning (`followups.worth_a_report`). There is no rule on words or tables. "Report" and "Slides" under an answer, and the same two in the + menu, start a new analysis in the chat; they don't reformat the answer.

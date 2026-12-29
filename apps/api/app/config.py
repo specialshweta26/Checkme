@@ -207,6 +207,8 @@ class Settings(BaseSettings):
     tavily_search_timeout_s: float = 10.0
     search_inline_pages: int = 3  # top web_search results that carry their page text
     search_inline_chars: int = 2500
+    search_per_step: int = 8  # searches the agent may run at the same time; the rest wait until it has read these
+    search_per_turn: int = 30  # searches in one reply; after that it answers from what it has
     search_cache_ttl_s: float = 120.0  # identical searches within this window reuse the result
     web_fetch_on_screen: bool = False  # true: paint every web_fetch on the live computer screen (old, slow)
     web_fetch_browser_fallback: str = "warm"  # warm | always | never: blocked pages in the computer browser

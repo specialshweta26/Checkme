@@ -181,3 +181,27 @@ async def test_a_reviewer_that_fails_does_not_stop_the_report(monkeypatch):
 
     monkeypatch.setattr(llm, "chat_complete", broken)
     assert await service.review(briefs.load(BRIEF)) == []
+
+
+async def test_a_correction_sends_only_the_pages_it_changes(stored):
+    c = ctx()
+    broken = copy.deepcopy(BRIEF)
+    page = broken["pages"][1]
+    source = page.pop("source")
+    first = await make(c, broken, "deck")
+    assert not first["ok"] and "source" in " ".join(first["fix"]) and not c.attachments
+    out = await service.create(c, replace={"2": {**page, "source": source}, "9": {"kind": "cards", "title": "Two ways to run it", "cards": [{"head": "Now", "text": "a"}, {"head": "Later", "text": "b"}]}})
+    assert out["ok"] and out["pages"] == len(BRIEF["pages"]) + 2  # the cover and the added page
+    assert [n.rsplit(".", 1)[1] for n in stored if n.endswith("pptx")] == ["pptx"] and not any(n.endswith("pdf") for n in stored)
+
+
+def test_a_phrase_is_not_shown_as_a_big_figure():
+    b = briefs.Branch(head="Price", value="Pack prices fell nearly a third", items=["More supply"])
+    assert b.value == "" and b.items == ["Pack prices fell nearly a third", "More supply"]
+    assert briefs.Branch(head="Price", value="-30%").value == "-30%"
+
+
+def test_a_source_address_is_shown_as_its_site():
+    line = "Grid report: https://www.example.org/a/long/path_2025.pdf ; own meters"
+    assert briefs.sites(line) == "Grid report: example.org ; own meters"
+    assert document._source(line).count("example.org") == 2 and ">example.org</a> ; own meters" in document._source(line)

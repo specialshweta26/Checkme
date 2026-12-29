@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 PROGRESS_TTL_S = 900
 DRAFT_EVERY_S = 0.25
 DRAFT_MAX_CHARS = 20000
-MAX_STEPS = 60
+MAX_STEPS = 400  # lines kept for one reply: enough for a long report, and still small to poll
 PROGRESS_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 # Words that add nothing to a humanized tool name.
@@ -456,7 +456,7 @@ class ProgressReporter:
             return
         step = {"text": line, "kind": kind, "tool": tool, "at": round(time.time(), 2)}
         self.steps.append(step)
-        if not self.enabled or len(self.steps) > MAX_STEPS:
+        if not self.enabled or (len(self.steps) > MAX_STEPS and kind != "done"):  # the end is always told
             return
         try:
             r = self._client()

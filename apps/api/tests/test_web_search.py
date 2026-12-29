@@ -207,3 +207,22 @@ async def test_default_order_is_tavily_first_and_raw_content_is_cached(http, mon
     before = len(http.seen)
     fetched = await web_tools.web_fetch(SimpleNamespace(), "https://www.bikewale.com/re/classic-350/")
     assert fetched["ok"] and fetched["fetched_via"] == "tavily_cache" and len(http.seen) == before
+
+
+async def test_the_agent_searches_within_a_limit_per_step_and_per_reply(monkeypatch):
+    import asyncio
+
+    asked = []
+
+    async def search(q, count, ctx, recency="auto"):
+        asked.append(q)
+        await asyncio.sleep(0)
+        return {"query": q, "results": [{"url": "https://example.com"}]}
+
+    monkeypatch.setattr(web_tools, "web_search", search)
+    monkeypatch.setattr(web_tools, "_cfg", lambda name, default: {"search_per_step": 3, "search_per_turn": 5}.get(name, default))
+    ctx = SimpleNamespace(routing={})
+    step = await asyncio.gather(*(web_tools.agent_search(ctx, f"q{i}") for i in range(10)))
+    assert len(asked) == 3 and sum(bool(x.get("not_run")) for x in step) == 7
+    await asyncio.gather(*(web_tools.agent_search(ctx, f"r{i}") for i in range(3)))
+    assert len(asked) == 5 and "used its 5 searches" in (await web_tools.agent_search(ctx, "one more"))["error"]

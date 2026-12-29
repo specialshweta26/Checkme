@@ -508,6 +508,24 @@ def _inline_pages(out: dict, pages: int, chars: int) -> dict:
     return out
 
 
+async def agent_search(ctx, query: str, count: int = 8, recency: str | None = "auto") -> dict:
+    """The agent's own searches, within a limit per step and per reply. A model asked for depth can otherwise fire
+    hundreds of near-identical searches: minutes of waiting, a search bill, and a queue on the user's own computer."""
+    use = ctx.routing.setdefault("searches", {"done": 0, "running": 0})
+    if use["done"] >= int(_cfg("search_per_turn", 30)):
+        return {"error": f"Not run: this reply has used its {use['done']} searches. Work with what you have read, open a known page "
+                "with web_read if one figure is missing, and say plainly what you couldn't find.", "not_run": True, "results": []}  # fmt: skip
+    if use["running"] >= int(_cfg("search_per_step", 8)):
+        return {"error": f"Not run: {use['running']} searches are already running. Read their results first, then search only for what "
+                "is still missing.", "not_run": True, "results": []}  # fmt: skip
+    use["done"] += 1
+    use["running"] += 1
+    try:
+        return await web_search(query, count, ctx, recency=recency)
+    finally:
+        use["running"] -= 1
+
+
 async def web_search(query: str, count: int = 8, ctx=None, recency: str | None = "auto", pages: int | None = None) -> dict:
     """Real results from the first stage that answers, or a clear error. Never invents results.
 

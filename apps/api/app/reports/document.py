@@ -7,10 +7,11 @@ import asyncio
 import logging
 import math
 import sys
+import re
 from html import escape
 
 from app.reports import figures, theme
-from app.reports.brief import Brief, Chart, Page, Point, Table
+from app.reports.brief import Brief, Chart, Page, Point, Table, sites
 from app.reports.deck import numeric_columns
 from app.reports.measure import width
 
@@ -383,6 +384,15 @@ def _e(text: str) -> str:
     return escape(text or "")
 
 
+def _source(text: str) -> str:
+    """The source line, with each web address as a link that shows only its site."""
+    out, at = "", 0
+    for m in re.finditer(r"https?://[^\s;,)<>\"']+", text):
+        out += f'{_e(text[at:m.start()])}<a href="{_e(m.group())}" rel="noreferrer noopener" target="_blank">{_e(sites(m.group()))}</a>'
+        at = m.end()
+    return out + _e(text[at:])
+
+
 def _figure(c: Chart, accent: str, half: bool) -> str:
     keys = "".join(f'<span><i style="background:#{color}"></i>{_e(name)}</span>' for name, color in figures.legend(c, accent))
     wide = chart_svg(c, 350, 250, accent) if half else chart_svg(c, 720, 270, accent)
@@ -498,7 +508,7 @@ def build(brief: Brief, made: str = "") -> str:
         kick = f'<p class="kick">{_e(p.section)}</p>' if p.section and p.section != last else ""
         last = p.section
         out.append(f"<section>{kick}<h2>{_e(p.title)}</h2>{_body(p, brief.accent)}{_notes(p.insights)}"
-                   f'{f"<p class=so>{_e(p.so_what)}</p>" if p.so_what else ""}{f"<p class=src>Source: {_e(p.source)}</p>" if p.source else ""}</section>')  # fmt: skip
+                   f'{f"<p class=so>{_e(p.so_what)}</p>" if p.so_what else ""}{f"<p class=src>Source: {_source(p.source)}</p>" if p.source else ""}</section>')  # fmt: skip
     foot = _wrap(brief.title.replace("\\", "").replace('"', "'").replace("<", ""), 11, 520, 1)[0]
     css = CSS.replace("%ACCENT%", f"#{accent}").replace("%WASH%", f"#{theme.mix(accent, 0.1)}").replace("%FOOT%", foot)
     return (f'<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{_e(brief.title)}</title>'
