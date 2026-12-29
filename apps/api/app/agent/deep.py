@@ -6428,6 +6428,10 @@ async def _run_deep_agent(
     # Fixed rules stay in the system prompt (cached by the provider across turns); time, memory, skills, connectors
     # and hints for this turn go in a context message beside the user's message (app/agent/turn_context.py).
     prompt, ctx.turn_context = split_prompt(prompt)
+    if ctx.task_key and not simple_turn:
+        from app.memory_engine.working import last_page
+
+        ctx.turn_context += await last_page(user.id, ctx.task_key)
     original_rules = prompt
     if style == "detailed":
         prompt += (
