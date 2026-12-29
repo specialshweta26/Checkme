@@ -338,9 +338,8 @@ async def test_knowledge_recall_skips_legacy_fact_copies(monkeypatch):
             return _Rows([])
 
     await semantic.search_documents(DB(), uuid.uuid4(), uuid.uuid4(), "dentist")
-    assert "source <> 'fact'" in seen[0]
-    documents = next(sql for sql in seen if "FROM semantic_documents" in sql and "semantic_chunks" not in sql)
-    assert "semantic_documents.source !=" in documents
+    assert len(seen) == 2  # by meaning, then by words
+    assert all("semantic_documents.source !=" in sql for sql in seen)
 
 
 @pytest.mark.asyncio
