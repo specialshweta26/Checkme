@@ -30,6 +30,7 @@ WAITING = ("planned", "waiting_approval", "waiting_input")
 BATCHABLE = ("plan", "action")
 MAX_BATCH = 50
 _PREVIEW_KEYS = ("summary", "to", "recipient", "subject", "repo", "branch", "pr", "amount", "url", "command", "title")
+_TEXT_KEYS = ("body", "text", "message", "content")
 
 
 def _iso(dt) -> str | None:
@@ -54,6 +55,13 @@ def preview_lines(preview: Any, limit: int = 4) -> list[str]:
     return out
 
 
+def preview_text(preview: Any) -> str:
+    """The words an action would send, so they can be read before saying yes."""
+    if not isinstance(preview, dict):
+        return ""
+    return next((str(preview[k]).strip()[:4000] for k in _TEXT_KEYS if isinstance(preview.get(k), str) and preview[k].strip()), "")
+
+
 def _is_handoff(card: dict) -> bool:
     return card.get("kind") == "handoff" or (card.get("preview") or {}).get("kind") == "handoff"
 
@@ -76,7 +84,7 @@ def job_items(job: AgentJob, agent: dict) -> list[dict]:
         kind = "handoff" if _is_handoff(card) else "action"
         data = read_confirm(token) if token else None
         out.append({**base, "id": f"{kind}:{job.id}:{token[:16]}", "kind": kind, "token": token, "title": str(card.get("title") or "An action"),
-                    "lines": preview_lines(card.get("preview")), "expired": kind == "action" and not data,
+                    "lines": preview_lines(card.get("preview")), "text": preview_text(card.get("preview")), "expired": kind == "action" and not data,
                     "expires_at": int(data["exp"]) if data else None})  # fmt: skip
     return out
 
@@ -116,7 +124,7 @@ async def chat_items(db: AsyncSession, user: User, agents: dict[str, dict]) -> l
             agent = agents.get(str(sess.agent_id), {"agent_id": str(sess.agent_id), "agent_name": "", "agent_color": "", "agent_avatar": ""})
             kind = "handoff" if _is_handoff(card) else "chat"
             out.append({**agent, "id": f"{kind}:{msg.id}:{token[:16]}", "kind": kind, "token": token, "session_id": str(msg.session_id),
-                        "message_id": msg.id, "title": str(card.get("title") or "An action"), "lines": preview_lines(card.get("preview")),
+                        "message_id": msg.id, "title": str(card.get("title") or "An action"), "lines": preview_lines(card.get("preview")), "text": preview_text(card.get("preview")),
                         "since": _iso(msg.created_at), "expires_at": int(data["exp"]), "job_id": None})  # fmt: skip
     return out
 

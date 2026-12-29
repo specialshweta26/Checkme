@@ -322,6 +322,9 @@ export function ScreenRail({
   agentName = "Chief",
   status = "",
   teaching = false,
+  docked = false,
+  paused = false,
+  onDock,
   onTakeControl,
   onRelease,
   onTeachStart,
@@ -335,6 +338,11 @@ export function ScreenRail({
   agentName?: string;
   status?: string;
   teaching?: boolean;
+  /** Beside the chat instead of over it (wide windows). */
+  docked?: boolean;
+  /** The agent stopped here and waits for the user's yes. */
+  paused?: boolean;
+  onDock?: () => void;
   onTakeControl?: () => void;
   onRelease?: () => void;
   onTeachStart?: (page?: { url?: string; title?: string }) => Promise<TeachStart | void>;
@@ -703,11 +711,11 @@ export function ScreenRail({
   }
 
   return (
-    <aside className="screen-rail overlay fullscreen" role="dialog" aria-modal="true" aria-label={teaching ? "Teaching" : `${screenAgent || agentName}'s screen`}>
+    <aside className={`screen-rail ${docked ? "docked" : "overlay fullscreen"}`} {...(docked ? { role: "region" } : { role: "dialog", "aria-modal": true })} aria-label={teaching ? "Teaching" : `${screenAgent || agentName}'s screen`}>
       <div className="screen-rail-head">
         <div className="screen-rail-copy">
           <span className="screen-bot">{teaching ? "Recording this computer" : `${screenAgent || agentName}'s screen`}</span>
-          <span className={`screen-state${controlling || teaching ? " control" : watching ? " live" : asleep ? " asleep" : ""}`}>{label}</span>
+          <span className={`screen-state${controlling || teaching ? " control" : watching ? " live" : asleep ? " asleep" : ""}`}>{paused && !controlling && !teaching ? "Paused for you" : label}</span>
         </div>
         <div className="screen-rail-actions">
         {onTeachStart && !teaching ? (
@@ -738,13 +746,18 @@ export function ScreenRail({
           </button>
         ) : null}
         {onTakeControl && !interactive && !teaching && (Boolean(frame) || streaming || machine === "running") ? (
-          <button type="button" className="screen-control-btn" onClick={onTakeControl}>
-            Take control
+          <button type="button" className="screen-control-btn primary" onClick={onTakeControl}>
+            Take over
           </button>
         ) : null}
         {controlling && onRelease && !teaching ? (
           <button type="button" className="screen-control-btn primary" onClick={onRelease}>
-            Done
+            Hand it back
+          </button>
+        ) : null}
+        {onDock && !teaching ? (
+          <button type="button" className="screen-control-btn" onClick={onDock}>
+            {docked ? "Full screen" : "Beside the chat"}
           </button>
         ) : null}
         {onClose && !teaching ? (
@@ -789,7 +802,7 @@ export function ScreenRail({
         </p>
       ) : <div
         ref={previewRef}
-        className={`screen-preview fullscreen${asleep ? " asleep" : ""}${controlling ? " controlling" : ""}${streaming ? " streaming" : ""}`}
+        className={`screen-preview${docked ? "" : " fullscreen"}${asleep ? " asleep" : ""}${controlling ? " controlling" : ""}${streaming ? " streaming" : ""}`}
         tabIndex={controlling && !streaming ? 0 : -1}
         onWheel={
           controlling && !streaming
@@ -881,7 +894,7 @@ export function ScreenRail({
           : controlling
             ? session?.handoff_reason || "Click, type, and scroll on this screen."
             : streaming
-              ? `${agentName}'s screen (live, view only). Take control to use it.`
+              ? `${agentName}'s screen (live, view only). Take over to use it yourself.`
             : `${agentName}'s screen`}
       </p> : null}
       {teaching && narration.error ? <p className="screen-notice">{narration.error}</p> : null}

@@ -141,7 +141,7 @@ async def gather(db: AsyncSession, user: User, since: datetime, now: datetime, c
     actions = []
     for j in waiting:
         what = {"planned": "Plan waiting for your OK", "waiting_approval": "Needs your approval", "waiting_input": "Has a question"}[j.status]
-        actions.append(_line(f"{what}: {_clip(j.title, 120)}", "/approvals"))
+        actions.append(_line(f"{what}: {_clip(j.title, 120)}", "/needs?show=approvals"))
     mentions_ids = set()
     mentions = []
     for m in mail:

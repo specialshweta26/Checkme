@@ -1,6 +1,6 @@
 # Approvals: one queue for everything waiting on you
 
-Every agent's requests for your decision appear on one page, **Approvals** in the sidebar. The sidebar link shows a count and refreshes every 30 s and when the window regains focus.
+Every agent's requests for your decision are in **Needs you** ([NEEDS_YOU.md](NEEDS_YOU.md)), under Approvals, with emails to answer, bills and goals. `/approvals` leads there. This page is about the approvals themselves.
 
 | Kind | What it is | From the queue |
 | --- | --- | --- |
@@ -23,4 +23,4 @@ Every agent's requests for your decision appear on one page, **Approvals** in th
 - `POST /api/approvals/answer` takes `{job_id, text}`.
 - `POST /api/approvals/dismiss` takes `{message_id, token}` and declines a chat approval.
 
-Code: `apps/api/app/approvals/`, `apps/web/app/approvals/page.tsx`. Tests: `apps/api/tests/test_approvals.py`.
+Code: `apps/api/app/approvals/`, `apps/web/app/needs/page.tsx`. Tests: `apps/api/tests/test_approvals.py`.

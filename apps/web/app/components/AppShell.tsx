@@ -9,7 +9,8 @@ import {
   listSessions,
   loadWorkspace,
   markInboxSeen,
-  approvalsCount,
+  needsCount,
+  NEEDS_EVENT,
   rememberScope,
   rememberedScope,
   MAIN_CHAT,
@@ -24,11 +25,12 @@ import {
 } from "../lib";
 import { setThemeMode, syncAppearance, THEME_EVENT } from "../appearance";
 import { AgentsNav } from "./AgentsNav";
+import { IconPlus } from "./ProfileIcons";
 import { AgentRoutinesPanel, PanelContext, type PanelKind } from "./Routines";
 import { AgentAboutPanel } from "./AgentAbout";
 import { BrandMark } from "./BrandMark";
 import { syncPush } from "../push";
-import { PAGES, PROFILE_GROUPS, type Nav } from "./pages";
+import { AUTOMATIONS, IconAuto, PAGES, PROFILE_GROUPS, type Nav } from "./pages";
 import { BoardIcon } from "./TaskBoard";
 import { AgentAvatar } from "./AgentAvatar";
 import { BellNudges, markNudgesSeen, useNudges, type Nudge } from "./Nudges";
@@ -41,6 +43,14 @@ function IconSidebar() {
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden>
       <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
       <path d="M9.5 4.5v15" />
+    </svg>
+  );
+}
+
+function IconMore() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden>
+      <path d="M4 7h16M4 12h16M4 17h10" />
     </svg>
   );
 }
@@ -59,15 +69,6 @@ function IconClock() {
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
       <circle cx="12" cy="12" r="8" stroke="currentColor" strokeWidth="1.8" />
       <path d="M12 8v4.5l3 2" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function IconPlug() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
-      <path d="M9 7v4M15 7v4M8 11h8v3a4 4 0 0 1-8 0v-3Z" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M12 18v2" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
     </svg>
   );
 }
@@ -239,19 +240,20 @@ export function AppShell({
   const [scope, setScope] = useState({ agent: "", group: "" });
   const [own, setOwn] = useState<ChatSessionRow[]>([]);
   const [badge, setBadge] = useState(0);
-  const [pending, setPending] = useState(0);
   const [waitingOnYou, setWaitingOnYou] = useState(0);
   useEffect(() => {
-    // Approvals waiting across all agents (docs/APPROVALS.md): a light count, refreshed every 30s and on focus.
+    // Everything waiting for the user (docs/NEEDS_YOU.md): a light count, refreshed every 30s and on focus.
     let stopped = false;
-    const load = () => approvalsCount().then((r) => !stopped && setWaitingOnYou(r.count || 0)).catch(() => {});
+    const load = () => document.visibilityState === "visible" && void needsCount().then((r) => !stopped && setWaitingOnYou(r.count || 0)).catch(() => {});
     load();
     const t = window.setInterval(load, 30000);
     window.addEventListener("focus", load);
+    window.addEventListener(NEEDS_EVENT, load);
     return () => {
       stopped = true;
       window.clearInterval(t);
       window.removeEventListener("focus", load);
+      window.removeEventListener(NEEDS_EVENT, load);
     };
   }, [current]);
   const [alerts, setAlerts] = useState<InboxAlert[]>([]);
@@ -370,7 +372,6 @@ export function AppShell({
       }
       last.current = next.count;
       setBadge(next.count);
-      setPending(next.pending);
       if (next.items.length || !alertsOpenRef.current) setAlerts(next.items);
       window.dispatchEvent(new CustomEvent("inbox-live", { detail: next }));
     });
@@ -427,8 +428,7 @@ export function AppShell({
         markInboxSeen().then((next) => {
           if (gen !== seenGen.current) return;
           setBadge(next.count);
-          setPending(next.pending);
-          if (next.items.length) setAlerts(next.items);
+              if (next.items.length) setAlerts(next.items);
         });
       }
       return nextOpen;
@@ -507,6 +507,27 @@ export function AppShell({
     setOwn((rows) => rows.filter((r) => r.id !== id));
   }
 
+  /** New chat always starts on the Chat page; an agent's own window has its own button (components/ChatWindow.tsx). */
+  function goNew() {
+    if (onChatPage && onNewChat) {
+      onNewChat();
+      closeMenu();
+      return;
+    }
+    rememberScope(MAIN_CHAT, null);
+    visit(chatHref({ fresh: true }));
+  }
+
+  const count = waitingOnYou > 9 ? "9+" : String(waitingOnYou);
+  const menu: { title: string; href: string; Icon: (typeof PAGES)["chat"]["Icon"]; on: boolean; go?: (e: { preventDefault: () => void }) => void; count?: number }[] = [
+    { ...PAGES.chat, on: onChatPage, go: goChat },
+    { ...PAGES.needs, on: current === "needs" || current === "inbox", count: waitingOnYou },
+    { ...PAGES.digest, on: current === "digest" },
+    { ...PAGES.goals, on: current === "goals" },
+    { ...PAGES.meetings, on: current === "meetings" },
+    { title: "Automations", href: PAGES.workflows.href, Icon: IconAuto, on: AUTOMATIONS.includes(current) || current === "tasks" },
+  ];
+
   return (
     <div className={`shell today-mode${panel ? " with-panel" : ""}${collapsed ? " collapsed" : ""}`}>
       {collapsed ? (
@@ -514,24 +535,15 @@ export function AppShell({
           <button type="button" className="rail-btn" aria-label="Expand sidebar" title="Expand sidebar" onClick={toggleSidebar}>
             <IconSidebar />
           </button>
-          <a className={`rail-btn${current === "digest" ? " on" : ""}`} href="/digest" aria-label="Daily Digest" title="Daily Digest">
-            {PAGES.digest.Icon({ size: 16 })}
-          </a>
-          <a className={`rail-btn${onChatPage ? " on" : ""}`} href="/chat" aria-label="Chat" title="Chat" onClick={goChat}>
-            {PAGES.chat.Icon({ size: 16 })}
-          </a>
-          {(["ideas","goals"] as const).map(k=><a key={k} className={`rail-btn${current===k?" on":""}`} href={"/"+k} aria-label={PAGES[k].title} title={PAGES[k].title}>{PAGES[k].Icon({ size: 16 })}</a>)}
-          <a className={`rail-btn${current === "inbox" ? " on" : ""}`} href="/inbox" aria-label="Inbox" title="Inbox">
-            {PAGES.inbox.Icon({ size: 16 })}
-            {pending > 0 ? <span className="rail-dot" aria-hidden /> : null}
-          </a>
-          <a className={`rail-btn${current === "approvals" ? " on" : ""}`} href="/approvals" aria-label={waitingOnYou ? `Approvals, ${waitingOnYou} waiting` : "Approvals"} title="Approvals">
-            {PAGES.approvals.Icon({ size: 16 })}
-            {waitingOnYou > 0 ? <span className="rail-dot" aria-hidden /> : null}
-          </a>
-          <a className={`rail-btn${current === "meetings" ? " on" : ""}`} href="/meetings" aria-label="Meetings" title="Meetings">
-            {PAGES.meetings.Icon({ size: 16 })}
-          </a>
+          <button type="button" className="rail-btn rail-new" aria-label="New chat" title="New chat" onClick={goNew}>
+            <IconPlus size={18} />
+          </button>
+          {menu.map((m) => (
+            <a key={m.href} className={`rail-btn${m.on ? " on" : ""}`} href={m.href} aria-label={m.count ? `${m.title}, ${m.count} waiting` : m.title} title={m.title} aria-current={m.on ? "page" : undefined} onClick={m.go}>
+              <m.Icon size={18} />
+              {m.count ? <span className="rail-dot" aria-hidden /> : null}
+            </a>
+          ))}
           <span className="rail-sep" aria-hidden />
           <div className="rail-agents">
             {roster.agents.filter((a) => !a.archived).map((a) => (
@@ -573,25 +585,16 @@ export function AppShell({
             <NotifyBell count={badge} items={alerts} toast={toast} open={alertsOpen} onToggle={toggleAlerts} nudges={nudgeData.nudges} unseenNudges={nudgeData.unseen} />
           </div>
         </div>
-        <nav className="side-nav">
-          <a className={`side-link${current === "digest" ? " on" : ""}`} href="/digest" onClick={(e) => { e.preventDefault(); visit("/digest"); }}>
-            {PAGES.digest.Icon({ size: 16 })} Daily Digest
-          </a>
-          <a className={`side-link${onChatPage ? " on" : ""}`} href="/chat" aria-current={onChatPage ? "page" : undefined} onClick={goChat}>
-            {PAGES.chat.Icon({ size: 16 })} Chat
-          </a>
-          {(["ideas","goals"] as const).map(k=><a key={k} className={`side-link${current===k?" on":""}`} href={"/"+k} aria-current={current===k?"page":undefined} onClick={e=>{e.preventDefault();visit("/"+k)}}>{PAGES[k].Icon({ size: 16 })} {PAGES[k].title}</a>)}
-          <a className={`side-link${current === "inbox" ? " on" : ""}`} href="/inbox" onClick={(e) => { e.preventDefault(); visit("/inbox"); }}>
-            {PAGES.inbox.Icon({ size: 16 })} Inbox
-            {pending > 0 ? <span className="nav-count">{pending > 9 ? "9+" : pending}</span> : null}
-          </a>
-          <a className={`side-link${current === "approvals" ? " on" : ""}`} href="/approvals" onClick={(e) => { e.preventDefault(); visit("/approvals"); }}>
-            {PAGES.approvals.Icon({ size: 16 })} Approvals
-            {waitingOnYou > 0 ? <span className="nav-count">{waitingOnYou > 9 ? "9+" : waitingOnYou}</span> : null}
-          </a>
-          <a className={`side-link${current === "meetings" ? " on" : ""}`} href="/meetings" onClick={(e) => { e.preventDefault(); visit("/meetings"); }}>
-            {PAGES.meetings.Icon({ size: 16 })} Meetings
-          </a>
+        <button type="button" className="side-new" onClick={goNew}>
+          <IconPlus size={18} /> New chat
+        </button>
+        <nav className="side-nav" aria-label="Pages">
+          {menu.map((m) => (
+            <a key={m.href} className={`side-link${m.on ? " on" : ""}`} href={m.href} aria-current={m.on ? "page" : undefined} onClick={m.go || ((e) => { e.preventDefault(); visit(m.href); })}>
+              <m.Icon size={18} /> {m.title}
+              {m.count ? <span className="nav-count" aria-label={`${m.count} waiting`}>{count}</span> : null}
+            </a>
+          ))}
         </nav>
         <AgentsNav
           activeAgentId={agentId}
@@ -610,8 +613,8 @@ export function AppShell({
           onConversationCleared={onConversationCleared}
         />
         <div className="side-label-row">
-          <div className="side-label">{conversations && headline ? `Past chats · ${headline}` : "Recent chats"}</div>
-          {onNewChat && current === "chat" ? (
+          <div className="side-label">{conversations && headline && !onChatPage ? `Past chats · ${headline}` : "Past chats"}</div>
+          {onNewChat && current === "chat" && !onChatPage ? (
             <button type="button" className="agents-plus" aria-label={`New chat${headline ? ` in ${headline}` : ""}`} title="New chat" onClick={() => { onNewChat(); closeMenu(); }}>
               +
             </button>
@@ -636,20 +639,20 @@ export function AppShell({
           ))}
         </div>
         <div className="side-user">
-          <a className={`side-bottom-link${current === "connectors" ? " on" : ""}`} href="/connectors" onClick={(e) => { e.preventDefault(); visit("/connectors"); }}>
-            <IconPlug /> Connectors
-          </a>
           <div className="profile-wrap">
             <button
               className={`profile-button${profileOpen || PROFILE_PAGES.includes(current) ? " on" : ""}`}
               type="button"
-              aria-label="Profile"
+              aria-label="Settings and apps"
               aria-haspopup="menu"
               aria-expanded={profileOpen}
               onClick={() => setProfileOpen((value) => !value)}
             >
               <span className="avatar">{me ? initials(me.name, me.email) : "…"}</span>
-              <span>Profile</span>
+              <span className="profile-name">
+                <strong>{(me?.name || "").split(" ")[0] || "You"}</strong>
+                <small>Settings and apps</small>
+              </span>
             </button>
             {profileOpen ? (
               <div className="profile-menu" role="menu">
@@ -742,6 +745,18 @@ export function AppShell({
           </div>
         </header>
         <PanelContext.Provider value={{ open: openPanel, current: panel }}>{children}</PanelContext.Provider>
+        <nav className="phone-tabs" aria-label="Lumio">
+          {menu.slice(0, 3).map((m) => (
+            <a key={m.href} href={m.href} className={m.on ? "on" : ""} aria-label={m.count ? `${m.title}, ${m.count} waiting` : undefined} aria-current={m.on ? "page" : undefined} onClick={m.go}>
+              <span><m.Icon size={22} />{m.count ? <b>{count}</b> : null}</span>
+              {m.title === "Daily Digest" ? "Digest" : m.title}
+            </a>
+          ))}
+          <button type="button" onClick={() => setOpen(true)}>
+            <span><IconMore /></span>
+            More
+          </button>
+        </nav>
       </div>
       {panel ? (
         <>

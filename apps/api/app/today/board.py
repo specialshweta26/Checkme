@@ -198,7 +198,7 @@ def assemble(
                 "detail": detail,
                 "at": job.get("created_at") or job.get("finished_at"),
                 "when": "",
-                "href": "/approvals" if job.get("status") == "planned" and not job.get("session_id") else _href(who["agent_id"], job.get("session_id")),
+                "href": "/needs?show=approvals" if job.get("status") == "planned" and not job.get("session_id") else _href(who["agent_id"], job.get("session_id")),
             },
         )
 

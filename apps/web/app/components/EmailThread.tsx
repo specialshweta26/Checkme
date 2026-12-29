@@ -1,6 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import type { Attachment } from "../AttachmentWidget";
+import { MailFiles } from "./MailFiles";
+import { IconMail } from "./Markdown";
 
 export type MailThreadRef = {
   connector_slug?: string;
@@ -8,9 +11,14 @@ export type MailThreadRef = {
   message_id?: string;
   subject?: string;
   item_id?: string;
+  from?: string;
+  date?: string;
+  /** null or missing: the mailbox didn't say. */
+  has_attachments?: boolean | null;
 };
 
 type ThreadMsg = {
+  has_attachments?: boolean;
   message_id?: string;
   from?: string;
   to?: string;
@@ -32,24 +40,30 @@ export function mailRefsFromMeta(meta?: any): MailThreadRef[] {
   return [];
 }
 
-export function EmailThreadButton({ refs, label = "See full email" }: { refs: MailThreadRef[]; label?: string }) {
+/** The emails behind an answer: one row each, saying which email it is, with a button that opens it right there. */
+export function EmailThreadButton({ refs, label = "Read full email", files = [] }: { refs: MailThreadRef[]; label?: string; files?: Attachment[] }) {
   const usable = refs.filter((row) => row.item_id || row.thread_id || row.message_id);
   if (!usable.length) return null;
   return (
     <div className="email-thread-actions">
       {usable.map((row, i) => (
-        <EmailThreadPanel key={`${row.item_id || row.thread_id || row.message_id}-${i}`} refData={row} label={usable.length > 1 && row.subject ? `See full email: ${row.subject}` : label} />
+        <EmailThreadPanel key={`${row.item_id || row.thread_id || row.message_id}-${i}`} refData={row} label={label} files={files.filter((f) => f.message_id && f.message_id === row.message_id)} />
       ))}
     </div>
   );
 }
 
-function EmailThreadPanel({ refData, label }: { refData: MailThreadRef; label: string }) {
+function senderName(from?: string) {
+  return (from || "").split("<")[0].replace(/"/g, "").trim() || (from || "").replace(/[<>]/g, "");
+}
+
+function EmailThreadPanel({ refData, label, files }: { refData: MailThreadRef; label: string; files: Attachment[] }) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [messages, setMessages] = useState<ThreadMsg[] | null>(null);
   const [subject, setSubject] = useState(refData.subject || "");
+  const [slug, setSlug] = useState(refData.connector_slug || "");
 
   async function toggle() {
     if (open) {
@@ -75,6 +89,7 @@ function EmailThreadPanel({ refData, label }: { refData: MailThreadRef; label: s
         throw new Error(detail || "Could not load the full email");
       }
       setSubject(data.subject || refData.subject || "");
+      setSlug(data.connector_slug || refData.connector_slug || "");
       setMessages(data.messages || []);
     } catch (err: any) {
       setError(err.message || "Could not load the full email");
@@ -85,12 +100,17 @@ function EmailThreadPanel({ refData, label }: { refData: MailThreadRef; label: s
 
   return (
     <div className="email-thread">
-      <button className="btn secondary small" type="button" onClick={toggle}>
-        {open ? "Hide full email" : label}
+      <button className="email-row" type="button" aria-expanded={open} onClick={toggle}>
+        <span className="email-row-icon"><IconMail size={18} /></span>
+        <span className="email-row-copy">
+          <strong>{subject || "The email behind this answer"}</strong>
+          {refData.from || refData.date ? <small>{[senderName(refData.from), refData.date].filter(Boolean).join(" · ")}</small> : null}
+        </span>
+        <span className="email-row-go">{open ? "Close" : label}</span>
       </button>
+      {refData.has_attachments === false && !files.length ? null : <MailFiles slug={refData.connector_slug} messageId={refData.message_id} known={files} />}
       {open ? (
         <div className="email-full">
-          {subject ? <h3 className="email-full-subject">{subject}</h3> : null}
           {loading ? <p className="muted">Loading the full thread…</p> : null}
           {error ? <p className="err">{error}</p> : null}
           {(messages || []).map((msg, i) => (
@@ -101,6 +121,7 @@ function EmailThreadPanel({ refData, label }: { refData: MailThreadRef; label: s
                 {msg.to ? ` · To ${msg.to}` : ""}
               </p>
               <pre className="email-msg-body">{msg.body || "(no body)"}</pre>
+              {msg.has_attachments && msg.message_id !== refData.message_id ? <MailFiles slug={slug} messageId={msg.message_id} /> : null}
             </article>
           ))}
           {!loading && !error && messages && messages.length === 0 ? <p className="muted">No messages in this thread.</p> : null}

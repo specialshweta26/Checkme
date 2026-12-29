@@ -9,9 +9,9 @@ import { AttachmentWidget } from "../AttachmentWidget";
 import { AppShell } from "../components/AppShell";
 import { chatAttachments, ComputerIcon, computerFromMeta, ScreenRail } from "../components/ComputerPanel";
 import { cardsFromMeta, ConnectCards } from "../components/ConnectCard";
-import { EmailThreadButton, mailRefsFromMeta } from "../components/EmailThread";
+import { mailRefsFromMeta } from "../components/EmailThread";
+import { MailAnswer, ownFiles } from "../components/MailAnswer";
 import { Followups } from "../components/Followups";
-import { Markdown } from "../components/Markdown";
 import { dismissFocusCard, focusCardDismissed, FocusOnboarding } from "../components/FocusCard";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { AboutButton, RoutinesButton } from "../components/Routines";
@@ -26,13 +26,22 @@ import { ModelPicker } from "../components/ModelPicker";
 import { VoiceButton } from "../components/VoiceButton";
 import { performanceLabel, usageLabel, usageTitle } from "../usageLine";
 import { TalkMode, allowSpeech, canTalk } from "../talk/TalkMode";
-import { GetStarted } from "../components/GetStarted";
+import { GetStarted, hasMailbox } from "../components/GetStarted";
 import { PAGES } from "../components/pages";
 import { announceWorkspaceChanged, chatHref, deleteSession, getMe, isLumioDesktop, listSessions, loadSession, MAIN_CHAT, rememberScope, saveDownload, uploadFiles, startTeaching, stopTeaching, type ChatSessionRow, type Me, type UploadedFile, type WorkspaceRoster, sessionRatings, windowOf } from "../lib";
 import { BrandMark } from "../components/BrandMark";
 import { ChatWindowActions } from "../components/ChatWindow";
+import { ApprovalCard } from "../components/ApprovalCard";
+import { ChatHome, STARTERS } from "../components/ChatHome";
 
 const STORE = "assistant.session";
+
+/** An answer's files that don't belong to one of its emails (those are shown under their email). */
+function looseFiles(meta: any) {
+  const files = chatAttachments(meta?.attachments);
+  const own = ownFiles(files, mailRefsFromMeta(meta));
+  return files.filter((f) => !own.includes(f));
+}
 
 function scopeKey(agentId?: string | null, groupId?: string | null) {
   if (groupId) return `g.${groupId}`;
@@ -198,6 +207,8 @@ function sessionInScopeRow(row: ChatSessionRow | undefined, agentId?: string | n
 type Msg = { role: "user" | "assistant"; content: string; meta?: any };
 type RunningTurn = { gen: number; abort?: AbortController; progressId?: string; sessionId?: string | null; agentId?: string | null };
 
+/** The Chat page carries on with its last chat for this long; after that it opens on its home. */
+const HOME_AFTER_MS = 30 * 60_000;
 /** No status line or draft for this long: the status row says so and points at Stop / redirect. */
 const STALL_MS = 120_000;
 
@@ -278,6 +289,15 @@ export default function ChatPage() {
   const [controlling, setControlling] = useState(false);
   const [teaching, setTeaching] = useState(false);
   const [screenOpen, setScreenOpen] = useState(false);
+  const [screenFull, setScreenFull] = useState(false);
+  const [wide, setWide] = useState(false); // room for the live screen beside the chat
+  useEffect(() => {
+    const at = window.matchMedia("(min-width: 1180px)");
+    const read = () => setWide(at.matches && !isLumioDesktop());
+    read();
+    at.addEventListener("change", read);
+    return () => at.removeEventListener("change", read);
+  }, []);
   const [boardOpen, setBoardOpen] = useState(false);
   const [talking, setTalking] = useState(false);
   const [talkable, setTalkable] = useState(false);
@@ -447,6 +467,7 @@ export default function ChatPage() {
   }, []);
 
   useEffect(() => {
+    if (!messages.length) return; // the home starts at its top
     const cards = document.querySelectorAll(".connect-card");
     const card = cards[cards.length - 1];
     if (card) {
@@ -834,6 +855,9 @@ export default function ChatPage() {
   const activeAgent = roster.agents.find((a) => a.id === answering) || roster.agents.find((a) => a.id === roster.default_agent_id) || roster.agents[0];
   const nameOf = (id?: string | null, name?: string) => (onChatPage && (!id || id === roster.default_agent_id) ? "Lumio" : name || "");
   const activeGroup = roster.groups.find((g) => g.id === groupId) || null;
+  const home = onChatPage && messages.length === 0 && !busyHere;
+  const docked = screenOpen && wide && !screenFull && !teaching;
+  const approvals = pending.filter((p) => !isWorkflowProposal(p));
   const board = useBoard(activeGroup ? null : sessionId, messages.length + (busyHere ? 0.5 : 0));
   const boardOpenCount = board.cards.filter((c) => c.status !== "done" && c.status !== "rejected").length;
   const boardLabel = `Task board${board.cards.length ? `, ${boardOpenCount} open` : ""}`;
@@ -932,7 +956,10 @@ export default function ChatPage() {
       : nextAgent === MAIN_CHAT
         ? nextRoster.chat_session_id
         : nextRoster.agents.find((a) => a.id === nextAgent)?.session_id;
-    const pick = freshRef.current === wanted ? null : chooseSession(scoped, rememberedSession(nextAgent, nextGroup), hinted);
+    let pick = freshRef.current === wanted ? null : chooseSession(scoped, rememberedSession(nextAgent, nextGroup), hinted);
+    // Coming back to the Chat page after a while opens its home, not the end of an old chat; that chat is under Past chats.
+    const chosen = scoped.find((s) => s.id === pick);
+    if (nextAgent === MAIN_CHAT && chosen && Date.now() - Date.parse(chosen.updated_at) > HOME_AFTER_MS && !window.sessionStorage.getItem("lumio.pendingTask")) pick = null;
     const apply = (view: AgentView) => {
       viewsRef.current[wanted] = view;
       if (scopeRef.current === wanted) showView(view);
@@ -1029,8 +1056,8 @@ export default function ChatPage() {
         void restoreScope(MAIN_CHAT, null, sessions, next);
       }}
     >
-      <div className="workspace">
-      <div className="chat">
+      <div className={`workspace${docked ? " with-screen" : ""}`}>
+      <div className={`chat${home ? " at-home" : ""}`}>
         <div className="chat-head">
           {activeGroup ? (
             <span className="group-stack chat-head-face" aria-hidden>
@@ -1081,6 +1108,7 @@ export default function ChatPage() {
           <div className="thread">
             {reconnecting && <p role="status">Reconnecting to Checkme…</p>}
             {notice ? <p className="notice">{notice}</p> : null}
+            {home ? <ChatHome hello={hello} connected={hasMailbox(me)} /> : null}
             {messages.length === 0 && !busyHere && !activeGroup ? <GetStarted me={me} onPick={(p) => setText(p)} /> : null}
             {messages.length === 0 && !busyHere && showFocusCard && activeAgent ? (
               <FocusOnboarding
@@ -1095,12 +1123,12 @@ export default function ChatPage() {
                 onDismiss={() => hideFocusCard(activeAgent.id)}
               />
             ) : null}
-            {messages.length === 0 && !busyHere && !showFocusCard ? (
+            {messages.length === 0 && !busyHere && !showFocusCard && !onChatPage ? (
               <div className="welcome">
                 <div className="welcome-head">
                   {activeGroup ? null : (
                     <span className="welcome-face">
-                      {onChatPage ? <AgentAvatar name="Chief" /> : <AgentAvatar name={activeAgent?.name || "Chief"} color={activeAgent?.color} avatar={activeAgent?.avatar} />}
+                      <AgentAvatar name={activeAgent?.name || "Chief"} color={activeAgent?.color} avatar={activeAgent?.avatar} />
                     </span>
                   )}
                   <div>
@@ -1108,7 +1136,7 @@ export default function ChatPage() {
                     <p>
                       {activeGroup
                         ? `${firstName(me)} set this group up. The kickoff owner introduces proposed roles, then each bot replies as itself. @ one bot, or @everyone, and they talk to each other in this thread.`
-                        : !onChatPage && activeAgent?.suggested_tasks?.length
+                        : activeAgent?.suggested_tasks?.length
                           ? `${activeAgent.name} is ready to work. Pick a useful first task, or describe a different one below.`
                           : activeAgent?.kind !== "default" && activeAgent
                             ? `${activeAgent.name} is ready to help. Tell it what outcome you want, or choose an idea below.`
@@ -1145,7 +1173,7 @@ export default function ChatPage() {
                         <span>Each responsible bot replies in its own bubble. They can hand work to each other.</span>
                       </button>
                     </>
-                  ) : !onChatPage && activeAgent?.suggested_tasks?.length ? (
+                  ) : activeAgent?.suggested_tasks?.length ? (
                     activeAgent.suggested_tasks.map((task) => (
                       <button key={task.title} className="hero-card" onClick={() => send(task.prompt)}>
                         <span className="mark" aria-hidden>{PAGES.ideas.Icon({ size: 20 })}</span>
@@ -1161,17 +1189,17 @@ export default function ChatPage() {
                     </button>
                   ) : (
                     <>
-                      <button className="hero-card" onClick={() => send("What matters today? Give me my chief of staff briefing.")}>
+                      <button className="hero-card" onClick={() => send(STARTERS[0][1])}>
                         <span className="mark" aria-hidden>{PAGES.inbox.Icon({ size: 20 })}</span>
                         <strong>Brief me on today</strong>
                         <span>Mail, calendar and the decisions that can't wait.</span>
                       </button>
-                      <button className="hero-card" onClick={() => send("What am I waiting for, and what did I promise?")}>
-                        <span className="mark" aria-hidden>{PAGES.approvals.Icon({ size: 20 })}</span>
+                      <button className="hero-card" onClick={() => send(STARTERS[1][1])}>
+                        <span className="mark" aria-hidden>{PAGES.needs.Icon({ size: 20 })}</span>
                         <strong>What did I promise?</strong>
                         <span>Promises you made, and replies you're owed.</span>
                       </button>
-                      <a className="hero-card" href={agentId && !activeGroup && !onChatPage ? `/routines?agent=${agentId}` : "/routines"}>
+                      <a className="hero-card" href={agentId && !activeGroup ? `/routines?agent=${agentId}` : "/routines"}>
                         <span className="mark" aria-hidden>{PAGES.routines.Icon({ size: 20 })}</span>
                         <strong>Do something later</strong>
                         <span>Pick a time, once or every week, and it runs by itself.</span>
@@ -1233,7 +1261,7 @@ export default function ChatPage() {
                     </div>
                   ) : null}
                     <div className="group-bubble" style={tileStyle}>
-                      {m.meta?.workflow && jsonOf(m.content) !== undefined ? <ReadableValue value={jsonOf(m.content)} /> : <Markdown text={m.content} />}
+                      {m.meta?.workflow && jsonOf(m.content) !== undefined ? <ReadableValue value={jsonOf(m.content)} /> : <MailAnswer text={m.content} refs={mailRefsFromMeta(m.meta)} files={chatAttachments(m.meta?.attachments)} />}
                     </div>
                       </>
                     );
@@ -1281,7 +1309,6 @@ export default function ChatPage() {
                   {i===messages.length-1 && m.role==="assistant" && !busyHere && !pending.length && !m.meta?.question && !m.meta?.failed && !m.meta?.stopped && !m.meta?.in_progress && !text && (
                     <Followups key={m.meta?.request_id || i} answer={m.content} data={m.meta?.followups}
                       draft={value=>{setText(value);box.current?.focus()}} />)}
-                  <EmailThreadButton refs={mailRefsFromMeta(m.meta)} />
                   {sessionId && m.meta?.request_id && !m.meta?.in_progress && !(i === messages.length - 1 && busyHere) ? (
                     <ReplyFeedback
                       key={`${m.meta.request_id}:${m.meta.agent_id || ""}`}
@@ -1292,7 +1319,7 @@ export default function ChatPage() {
                       onRated={(r) => setRatings((cur) => ({ ...cur, [`${m.meta.request_id}:${m.meta.agent_id || answering || ""}`]: r }))}
                     />
                   ) : null}
-                  {chatAttachments(m.meta?.attachments).length ? <AttachmentWidget items={chatAttachments(m.meta.attachments)} /> : null}
+                  {looseFiles(m.meta).length ? <AttachmentWidget items={looseFiles(m.meta)} /> : null}
                   {i === messages.length - 1 && !busyHere && (m.meta?.can_continue || m.meta?.failed) ? (
                     <div className="turn-actions">
                       {m.meta?.can_continue ? (
@@ -1329,6 +1356,7 @@ export default function ChatPage() {
                 draft={progress[currentKey]?.draft}
                 stopping={stopping.includes(currentKey)}
                 stalled={Boolean(stalled[currentKey])}
+                listed={screenOpen && computerTurn}
               /> : null}
             <div ref={end} />
           </div>
@@ -1348,13 +1376,14 @@ export default function ChatPage() {
             }}
           />
         ))}
-        {pending.filter((p) => !isWorkflowProposal(p)).length ? (
-          <p className="chat-action-prompt" role="status">
-            I’ve prepared {pending.filter((p) => !isWorkflowProposal(p)).map((p) => p.title || "an action").join(" and ")}. Reply in your own words if you’d like me to continue{pending.length > 1 ? " with these actions" : ""}; for example, “go ahead” or “leave it”.
-            {pending.some((p) => p.kind === "handoff" || p.preview?.kind === "handoff") ? (
-              <> <button className="btn secondary small" type="button" onClick={() => { setControlling(true); setScreenOpen(true); }}>Open the computer screen</button></>
-            ) : null}
-          </p>
+        {approvals.length ? (
+          <ApprovalCard
+            items={approvals}
+            busy={busyHere}
+            onApprove={() => { setPending([]); void send("Yes", pending); }}
+            onDecline={() => { setPending([]); void send("Leave it"); }}
+            onScreen={() => { setControlling(true); setScreenOpen(true); }}
+          />
         ) : null}
         <div className="composer-wrap">
           {uploadError ? <p className="err">{uploadError}</p> : null}
@@ -1484,6 +1513,13 @@ export default function ChatPage() {
             )}
             </div>
           </form>
+          {home ? (
+            <div className="home-ideas">
+              {STARTERS.map(([label, prompt]) => <button key={label} type="button" onClick={() => void send(prompt)}>{label}</button>)}
+              <a href="/routines">Do something later</a>
+              <a className="home-more" href="/ideas">More ideas</a>
+            </div>
+          ) : null}
         </div>
         </div>
       </div>
@@ -1505,7 +1541,7 @@ export default function ChatPage() {
       ) : null}
       {screenOpen ? (
         <>
-          {!(teaching && isLumioDesktop()) ? (
+          {!docked && !(teaching && isLumioDesktop()) ? (
           <button type="button" className="screen-scrim" aria-label="Close computer" onClick={() => setScreenOpen(false)} />
           ) : null}
           <ScreenRail
@@ -1517,6 +1553,9 @@ export default function ChatPage() {
             controlling={controlling}
             agentName={screenName}
             status={busyHere ? "working" : controlling ? "you have control" : ""}
+            docked={docked}
+            paused={approvals.length > 0 && !busyHere}
+            onDock={wide ? () => setScreenFull((v) => !v) : undefined}
             onClose={() => setScreenOpen(false)}
             onTakeControl={() => setControlling(true)}
             teaching={teaching}

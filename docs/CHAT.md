@@ -13,4 +13,26 @@ sidebar, each with its own window (`/chat?agent=<id>`); groups have theirs (`/ch
 - Clearing an agent's conversation leaves the Chat page alone.
 - The web app uses the id `main` (`MAIN_CHAT` in `app/lib.ts`) where a window is named by its agent.
 
-Tests: `apps/api/tests/test_chat_window_db.py`.
+## Home
+
+With no messages, the Chat page shows its home (`components/ChatHome.tsx`): a greeting, the most urgent item of
+[Needs you](NEEDS_YOU.md) ready to decide, what comes after it, and what the agents are working on. Opening `/chat` continues
+the last chat for 30 minutes (`HOME_AFTER_MS`); after that it opens on the home, and the chat is under Past chats. A link to a
+chat (`?c=<session id>`) always opens it. Agents' own windows keep their welcome.
+
+## Work view
+
+- **Screen beside the chat:** in windows of 1180px or more, the live screen opens next to the chat, with Take over, Full
+  screen and Close. Smaller windows and the desktop app show it over the whole window. Teaching a task is always full screen.
+- **Steps:** while an agent uses the computer, its last five steps are listed above the status line.
+- **Approval card** (`components/ApprovalCard.tsx`): what an agent prepared and stopped before doing, with everything it
+  contains. Approve sends "Yes" with the same approval tokens as typing it; Leave it declines; writing what to change works too.
+
+## Emails in an answer
+
+- Each email an answer talks about can be opened right under the words about it, with that email's attachments. The reply's
+  `meta.mail_threads` lists them (`_mail_threads` in `app/agent/deep.py`, up to 30): the emails that were opened, and those of
+  a list whose subject or sender the answer names. `components/mailSections.ts` finds each one's place in the answer.
+- Attachments are listed by name (`GET /api/chat/mail/files`) and fetched only when one is opened (`POST /api/chat/mail/file`).
+
+Tests: `apps/api/tests/test_chat_window_db.py`, `test_mail_links.py`, `test_mail_answer_files.py`.

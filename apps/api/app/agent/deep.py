@@ -10,6 +10,7 @@ import time as _time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
+from email.utils import parseaddr
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
@@ -877,9 +878,11 @@ def _complete_thread_args(ctx: RunContext, args: dict) -> dict:
     return out
 
 
-def _mail_threads(ctx: RunContext) -> list[dict]:
+def _mail_threads(ctx: RunContext, answer: str = "") -> list[dict]:
+    """The emails behind a reply, each with its own button in the chat. An opened email always counts; from a list or a
+    search, only the ones the answer talks about (all of them when there are few)."""
     out: list[dict] = []
-    seen: set[tuple[str, str, str]] = set()
+    seen: set[tuple[str, str]] = set()
     for row in ctx.results:
         tool = str(row.get("source_tool") or "")
         args = row.get("args") if isinstance(row.get("args"), dict) else {}
@@ -900,22 +903,56 @@ def _mail_threads(ctx: RunContext) -> list[dict]:
             continue
         tid = str(hit.get("thread_id") or args.get("thread_id") or "").strip()
         mid = str(hit.get("message_id") or hit.get("last_message_id") or args.get("message_id") or "").strip()
-        msgs = hit.get("messages") if isinstance(hit.get("messages"), list) else []
-        if not mid and msgs and isinstance(msgs[-1], dict):
-            mid = str(msgs[-1].get("message_id") or "").strip()
-        key = (slug, tid, mid)
-        if (not tid and not mid) or key in seen:
-            continue
-        seen.add(key)
-        out.append(
-            {
-                "connector_slug": slug,
-                "thread_id": tid,
-                "message_id": mid,
-                "subject": hit.get("subject") or "",
-            }
-        )
-    return out
+        msgs = [m for m in (hit.get("messages") if isinstance(hit.get("messages"), list) else []) if isinstance(m, dict)]
+        found = [m for m in msgs if m.get("thread_id")]
+        if not tid and found:
+            rows = _mentioned_mail(found, answer)
+        else:
+            if not mid and msgs:
+                mid = str(msgs[-1].get("message_id") or "").strip()
+            last = msgs[-1] if msgs else hit
+            rows = [{"thread_id": tid, "message_id": mid, "subject": hit.get("subject") or last.get("subject"), "from": last.get("from"), "date": last.get("date"),
+                     "has_attachments": last.get("has_attachments")}]
+        for mail in rows:
+            tid, mid = str(mail.get("thread_id") or "").strip(), str(mail.get("message_id") or "").strip()
+            key = (slug, tid or mid)
+            if not key[1] or key in seen:
+                continue
+            seen.add(key)
+            out.append({"connector_slug": slug, "thread_id": tid, "message_id": mid, "subject": str(mail.get("subject") or "")[:300],
+                        "from": str(mail.get("from") or "")[:200], "date": str(mail.get("date") or "")[:80],
+                        "has_attachments": mail.get("has_attachments")})  # fmt: skip
+    return out[:MAX_MAIL_LINKS]
+
+
+MAX_MAIL_LINKS = 30
+
+
+def _mentioned_mail(messages: list[dict], answer: str) -> list[dict]:
+    """The emails of a list that the answer names, by subject or by sender."""
+    text = " ".join((answer or "").casefold().split())
+
+    def by_subject(m: dict) -> bool:
+        subject = " ".join(re.sub(r"^((re|fwd?|aw)\s*:\s*)+", "", str(m.get("subject") or "").strip(), flags=re.I).casefold().split())
+        return len(subject) > 3 and subject in text
+
+    def sender(m: dict) -> str:
+        name, address = parseaddr(str(m.get("from") or ""))
+        return next((p for p in (name.casefold().strip(), address.casefold()) if len(p) > 3 and p in text), "")
+
+    titled = [m for m in messages if by_subject(m)]
+    known = {sender(m) for m in titled}
+    # A sender named without any of their subjects: their newest few, not every email they ever sent.
+    count: dict[str, int] = {}
+    hits = []
+    for m in messages:
+        who = sender(m)
+        if m in titled:
+            hits.append(m)
+        elif who and who not in known and count.get(who, 0) < 3:
+            count[who] = count.get(who, 0) + 1
+            hits.append(m)
+    return hits or (messages if len(messages) <= 3 else [])
 
 
 def _browser_views(ctx: RunContext) -> list[dict]:
@@ -4968,9 +5005,8 @@ def system_prompt(
         "than one step, work done once per item ('one follow-up per vendor'), several agents, or when the user says "
         "workflow; a routine (schedule_task) for a single instruction on a schedule; an automation (create_automation) only "
         "to react to mail from someone, a meeting, a page change, the inbox, or a named webhook event. A time such as "
-        "'every weekday at 9' is a schedule, never a webhook automation. Where the user finds them: Profile → Workflows "
-        "for workflows, Profile → Routines for routines and for mail, meeting and webhook triggers. There is no separate "
-        "Automations page, so never send the user to one. "
+        "'every weekday at 9' is a schedule, never a webhook automation. Where the user finds them: Automations "
+        "in the menu, which opens Workflows, with a Routines tab for routines and for mail, meeting and webhook triggers. "
         "If the user wants work done later (email a report in N minutes, tonight, every day), schedule_task and do not fetch now. "
         "For 'when mail from X arrives' or 'before each meeting', use run_staff_tool(name='create_automation', args={trigger_type:'mail' or 'meeting', name, trigger, condition, action}); "
         "when the user says to send it to them directly or not to ask, add requires_approval:false (it then sends to the user without asking; anything for someone else still asks). "
@@ -4989,6 +5025,9 @@ def system_prompt(
         "for future follow-through, and keep approval enabled for external actions unless the user explicitly changes it. "
         "Tell them the scheduled time only when you actually called schedule_task.\n"
         "Never invent emails, events, ids, or numbers that did not come from a tool result. "
+        "When an answer covers more than one email, give every email its own numbered item: its exact subject in bold, then who sent it and when, "
+        "then what it says and whether it needs the user. Keep every email apart, never several in one paragraph. The app puts a button to read that email, "
+        "and its attachments, right under each item, so write no links to emails and no list of attached files. "
         + injection_rule() + " "
         + (("Lead with the answer. Use one to three short sentences in a single paragraph, under 50 words. Omit headings, lists, and follow-up questions unless necessary or requested. "
             if reply_style=="brief" else SPOKEN_RULES if reply_style=="spoken" else
@@ -6591,7 +6630,7 @@ Discover datasets inside a connector via its dataset catalog when summary tools 
         "task_state": _task_state_out(ctx),
         "route": "deep",
         "source": source,
-        "mail_threads": _mail_threads(ctx),
+        "mail_threads": _mail_threads(ctx, text or ""),
         "browser": _browser_views(ctx),
         "computer": _computer_session(ctx),
         "connect_cards": cards,

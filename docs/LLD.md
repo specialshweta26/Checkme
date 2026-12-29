@@ -243,7 +243,7 @@ On `search_messages`, `list_messages`, `list_threads`, `get_message`:
 
 If the model later calls `get_thread` with an empty id, `_complete_thread_args` copies ids from the previous result.
 
-Chat response meta includes `mail_threads: [{ connector_slug, thread_id, message_id, subject }]`.
+Chat response meta includes `mail_threads: [{ connector_slug, thread_id, message_id, subject, from, date, has_attachments }]` (docs/CHAT.md "Emails in an answer").
 
 ### 6.4 Workspace (agents and groups) tools
 

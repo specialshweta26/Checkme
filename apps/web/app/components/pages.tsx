@@ -29,6 +29,8 @@ const IconTeams = draw(<><circle cx="9" cy="8.5" r="3.2" /><path d="M3.5 19a5.5 
 const IconBook = draw(<path d="M12 6.5C10 5 7 4.5 4 5v13c3-.5 6 0 8 1.5 2-1.5 5-2 8-1.5V5c-3-.5-6 0-8 1.5Zm0 0V19" />);
 const IconCard = draw(<><rect x="3.5" y="5.5" width="17" height="13" rx="2" /><path d="M3.5 10h17M7 14.500h4" /></>);
 const IconPerson = draw(<><circle cx="12" cy="8.5" r="3.7" /><path d="M5 20a7 7 0 0 1 14 0" /></>);
+const IconAuto = draw(<path d="M4 9h12l-3-3M20 15H8l3 3" />);
+export { IconAuto };
 const IconAdmin = draw(<><path d="M4 7h9M17 7h3M4 17h3M11 17h9" /><circle cx="15" cy="7" r="2" /><circle cx="9" cy="17" r="2" /></>);
 
 const page = (title: string, href: string, Icon: PageIcon) => ({ title, href, Icon });
@@ -39,7 +41,7 @@ export const PAGES = {
   ideas: page("Ideas", "/ideas", IconIdeas),
   goals: page("Goals", "/goals", IconTarget),
   inbox: page("Inbox", "/inbox", IconInbox),
-  approvals: page("Approvals", "/approvals", IconApprovals),
+  needs: page("Needs you", "/needs", IconApprovals),
   meetings: page("Meetings", "/meetings", IconMeetings),
   connectors: page("Connectors", "/connectors", IconPlugSm),
   profile: page("Profile", "/profile", IconPerson),
@@ -67,9 +69,12 @@ export const PAGES = {
 };
 export type Nav = keyof typeof PAGES;
 
+/** What runs by itself, under one name in the menu; each page links to the other (components/PageHead.tsx). */
+export const AUTOMATIONS: Nav[] = ["workflows", "routines"];
+
 /** The Profile menu, group by group. */
 export const PROFILE_GROUPS: [string, Nav[]][] = [
-  ["Your workspace", ["health", "memory", "routines", "workflows", "skills", "knowledge", "apis", "teams", "artifacts", "runs", "quality"]],
+  ["Your workspace", ["connectors", "health", "memory", "skills", "knowledge", "apis", "teams", "artifacts", "runs", "quality"]],
   ["Account", ["vault", "models", "sandbox", "usage", "billing", "account"]],
   ["Appearance", ["appearance", "theme"]],
 ];

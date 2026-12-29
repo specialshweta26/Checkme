@@ -204,7 +204,7 @@ async def waiting_work(db: AsyncSession, user: User, now: datetime) -> list[dict
             "kind": "task", "key": f"job:{j.id}:{j.status}",
             "title": f"{'Lumio has a question' if asks else 'Waiting for your OK'}: {clip(j.title, 150)}",
             "body": "This background work is paused until you answer." if asks else "This background work is paused until you approve or decline.",
-            "href": "/approvals", "action": "Answer" if asks else "Review", "source": {"job_id": str(j.id)},
+            "href": "/needs?show=approvals", "action": "Answer" if asks else "Review", "source": {"job_id": str(j.id)},
         })  # fmt: skip
     cards = (
         await db.execute(

@@ -122,7 +122,7 @@ export function LoopPanel({ hasGoals }: { hasGoals: boolean }) {
                 <small>{relativeTime(note.created_at || undefined)}</small>
               </span>
               {note.kind === "escalate" ? (
-                <a className="loop-open" href="/approvals">
+                <a className="loop-open" href="/needs?show=approvals">
                   Review
                 </a>
               ) : null}

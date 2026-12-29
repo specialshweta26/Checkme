@@ -9,7 +9,7 @@ from typing import Any
 from datetime import datetime, timezone
 
 import anyio
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 
@@ -828,6 +828,44 @@ async def chat_thread(
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(502, str(exc)[:300]) from exc
+
+
+async def _mail_connector(db: AsyncSession, user: User, slug: str) -> Connector:
+    q = select(Connector).where(Connector.user_id == user.id, Connector.slug == slug, Connector.enabled.is_(True), Connector.provider.in_(("gmail", "outlook")))
+    row = (await db.execute(q)).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(404, "Mail connector not found")
+    return row
+
+
+@router.get("/mail/files")
+async def mail_files(slug: str, message_id: str, response: Response, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """The names of one email's attachments, shown under that email in an answer. Nothing is downloaded."""
+    row = await _mail_connector(db, user, slug)
+    try:
+        listed = (await RuntimeConnector(row).call("list_attachments", {"message_id": message_id})).get("attachments") or []
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, str(exc)[:300]) from exc
+    response.headers["Cache-Control"] = "private, max-age=3600"  # an email's files never change
+    return {"files": [{"attachment_id": str(a.get("attachment_id") or ""), "filename": a.get("filename") or "Attachment", "size": a.get("size") or 0}
+                      for a in listed if a.get("attachment_id") is not None][:20]}  # fmt: skip
+
+
+@router.post("/mail/file")
+async def open_mail_file(body: SummarizeIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Fetch one attachment so it can be previewed, downloaded or summarized."""
+    from app.agent.invoke import invoke_named
+
+    row = await _mail_connector(db, user, body.connector_slug)
+    cards: list[dict] = []
+    try:
+        result = await invoke_named(db, user, row, "download_attachment", {"message_id": body.message_id, "attachment_id": body.attachment_id}, cards)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, str(exc)[:300]) from exc
+    if not cards:
+        raise HTTPException(400, str((result or {}).get("error") if isinstance(result, dict) else "") or "That file couldn't be opened.")
+    card = {k: v for k, v in cards[-1].items() if k != "extracted_text"}
+    return {**card, "message_id": body.message_id, "attachment_id": body.attachment_id, "connector_slug": body.connector_slug}
 
 
 @router.post("/attachments/summarize")

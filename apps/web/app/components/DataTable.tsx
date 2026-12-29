@@ -3,6 +3,8 @@
 import { Fragment, type ReactNode, useMemo, useState } from "react";
 
 function score(value: string) {
+  // A link sorts by the words it shows.
+  value = String(value).replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
   const n = Number(String(value).replace(/[^0-9.+-]/g, ""));
   return Number.isFinite(n) && String(value).replace(/[₹,%\s,]/g, "") !== "" ? n : String(value).toLowerCase();
 }
@@ -54,7 +56,7 @@ export function DataTable({
                   className={`md-th-btn ${sort.col === i ? (sort.dir === 1 ? "asc" : "desc") : ""}`}
                   onClick={() => setSort((s) => ({ col: i, dir: s.col === i ? ((s.dir === 1 ? -1 : 1) as 1 | -1) : 1 }))}
                 >
-                  {cell(c)}
+                  {textNodes(c)}
                 </button>
               </th>
             ))}

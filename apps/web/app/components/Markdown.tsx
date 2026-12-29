@@ -2,7 +2,7 @@
 
 import { Fragment, useState, type ReactNode } from "react";
 import { saveDownload } from "../lib";
-import { DataTable, textNodes } from "./DataTable";
+import { DataTable } from "./DataTable";
 
 function openLink(event: { preventDefault: () => void }, href: string, filename = "") {
   event.preventDefault();
@@ -12,6 +12,45 @@ function openLink(event: { preventDefault: () => void }, href: string, filename 
     return;
   }
   window.open(href, "_blank", "noopener,noreferrer");
+}
+
+const MAIL_HOSTS: [RegExp, string][] = [
+  [/^https:\/\/mail\.google\.com\//i, "Gmail"],
+  [/^https:\/\/(outlook\.(live|office|office365)\.com|outlook\.cloud\.microsoft)\//i, "Outlook"],
+];
+// "Open email", "view", "link", "here": words that don't say which email, or where it opens.
+const VAGUE = /^\W*((open|view|read|see|go to|check)( (the|this|full|original|in))*( (e-?mail|mail|message|thread|link|gmail|outlook))?|e-?mail|mail|message|thread|link|here|source)\W*$/i;
+
+/** A link to an email in an answer, as a button that says where it opens. "" when the link isn't an email. */
+export function mailLinkLabel(href: string, label: string): string {
+  const host = MAIL_HOSTS.find(([at]) => at.test(href))?.[1];
+  const ours = /^\/inbox\?mail=/.test(href);
+  if (!host && !ours) return "";
+  return !label || VAGUE.test(label) ? (host ? `Open in ${host}` : "Open this email") : label;
+}
+
+export function IconMail({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <rect x="3.5" y="5.500" width="17" height="13" rx="2.500" />
+      <path d="m4.500 7.500 7.500 5.500 7.500-5.500" />
+    </svg>
+  );
+}
+
+function Anchor({ href, label, bare = false }: { href: string; label: string; bare?: boolean }) {
+  const mail = mailLinkLabel(href, bare ? "" : label);
+  const inApp = href.startsWith("/") && !href.startsWith("/api/");
+  const common = inApp ? { href } : { href, target: "_blank", rel: "noreferrer", onClick: (e: { preventDefault: () => void }) => openLink(e, href, bare ? "" : label) };
+  if (mail) {
+    return (
+      <a {...common} className="mail-link">
+        <IconMail />
+        <span>{mail}</span>
+      </a>
+    );
+  }
+  return <a {...common}>{label}</a>;
 }
 
 /** A long bare address (a signed storage link, mostly) shows as its file name or site; the link itself is unchanged. */
@@ -36,23 +75,9 @@ export function inline(text: string): ReactNode[] {
     if (image) {
       return <img key={i} src={image[2]} alt={image[1]} />;
     }
-    const link = part.match(/^\[([^\]]+)\]\(((?:https?:\/\/|\/api\/files)[^)]+)\)$/);
-    if (link) {
-      const href = link[2].replace(/[.,;:!?]+$/, "");
-      return (
-        <a key={i} href={href} target="_blank" rel="noreferrer" onClick={(event) => openLink(event, href, link[1])}>
-          {link[1]}
-        </a>
-      );
-    }
-    if (/^https?:\/\//.test(part)) {
-      const href = part.replace(/[.,;:!?)]+$/, "");
-      return (
-        <a key={i} href={href} target="_blank" rel="noreferrer" onClick={(event) => openLink(event, href)}>
-          {shortUrl(part)}
-        </a>
-      );
-    }
+    const link = part.match(/^\[([^\]]+)\]\(((?:https?:\/\/|\/(?!\/))[^)]+)\)$/);
+    if (link) return <Anchor key={i} href={link[2].replace(/[.,;:!?]+$/, "")} label={link[1]} />;
+    if (/^https?:\/\//.test(part)) return <Anchor key={i} href={part.replace(/[.,;:!?)]+$/, "")} label={shortUrl(part)} bare />;
     return <Fragment key={i}>{part.replace(/\\([\\`*_{}[\]()#+.!|~-])/g, "$1")}</Fragment>;
   });
 }
@@ -73,7 +98,7 @@ function table(lines: string[], key: string) {
     );
   const head = rows[0] || [];
   const body = rows.slice(1);
-  return <DataTable key={key} head={head} body={body} cell={(text) => textNodes(text)} />;
+  return <DataTable key={key} head={head} body={body} cell={(text) => inline(text)} />;
 }
 
 function CodeBlock({ body }: { body: string }) {
@@ -173,12 +198,13 @@ function renderSegment(text: string, prefix: string): ReactNode[] {
     if (/^\s*\d+\.\s+/.test(line)) {
       flushParagraph(buf, out, `${prefix}p${i}`);
       const items = [];
+      const start = Number(line.match(/\d+/)?.[0]) || 1;
       while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
         items.push(lines[i].replace(/^\s*\d+\.\s+/, ""));
         i += 1;
       }
       out.push(
-        <ol key={`${prefix}ol${i}`}>
+        <ol key={`${prefix}ol${i}`} start={start}>
           {items.map((item, n) => (
             <li key={n}>{inline(item)}</li>
           ))}

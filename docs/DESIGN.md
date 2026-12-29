@@ -128,7 +128,10 @@ nothing scales or lifts on hover. All of it is turned off under `prefers-reduced
   a back arrow to About; Cancel, Save or Done return to About. Creating an agent or a group stays a dialog.
 
 ### Sidebar
-- The button beside the bell collapses the sidebar to a 64px rail on desktop: Daily Digest, Chief, Inbox, each agent's avatar
+- New chat, then six pages: Chat, Needs you, Daily Digest, Goals, Meetings and Automations (Workflows and Routines, which link
+  to each other at the top of the page). Then the agents and past chats, and the Profile button at the foot.
+- Phones have a tab bar at the bottom: Chat, Needs you, Digest and More, which opens the sidebar. It hides while typing.
+- The button beside the bell collapses the sidebar to a 64px rail on desktop: the same pages, each agent's avatar
   (right-click for its About panel) and Profile. The choice is remembered on this device (`lumio.sidebar`). Phones keep
   the slide-in sidebar.
 
@@ -140,9 +143,9 @@ nothing scales or lifts on hover. All of it is turned off under `prefers-reduced
 - Empty states: dashed border, the mascot where there is room, one sentence and at most one primary action.
 
 ### Profile
-Everything the workspace keeps for the user sits under **Profile**, not in the sidebar. The sidebar footer keeps
-Connectors and the Profile button; the Profile menu has two groups:
-- **Your workspace:** What I know (`/memory`), Routines (`/routines`, see [ROUTINES.md](ROUTINES.md)), Skills (`/skills`, see
+Everything the workspace keeps for the user sits under **Profile**, not in the sidebar. The Profile button is
+at the foot of the sidebar; its menu has two groups:
+- **Your workspace:** Connectors (`/connectors`), What I know (`/memory`), Skills (`/skills`, see
   [SKILLS.md](SKILLS.md)), Artifacts (`/artifacts`),
   Saved runs (`/runs`), Vault (`/vault`).
 - **Account:** Usage and cost (`/usage`), Your data (`/account`), then Sign out.

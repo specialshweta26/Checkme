@@ -428,7 +428,7 @@ Agents could already be created and changed in chat with `create_agent` and `upd
 | API connections and `http_request` | `apps/api/app/api_connections/` (`service.py`, `tool.py`, `routes.py`) |
 | API connections page | `apps/web/app/api-connections/page.tsx` (Profile → API connections) |
 | Tests | `apps/api/tests/test_workflows.py`, `test_workflows_db.py`, `test_api_connections.py` |
-| Builder page | `apps/web/app/workflows/page.tsx` (Profile → Workflows), canvas `apps/web/app/workflows/Canvas.tsx` |
+| Builder page | `apps/web/app/workflows/page.tsx` (Automations → Workflows), canvas `apps/web/app/workflows/Canvas.tsx` |
 | Steps without an agent | `apps/api/app/workflows/blocks.py`, `sandbox.py` |
 | Proposal card in chat | `apps/web/app/components/WorkflowProposalCard.tsx` |
 

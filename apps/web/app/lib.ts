@@ -1057,7 +1057,6 @@ export type ApprovalItem = {
   expires_at?: number | null;
   expired?: boolean;
 };
-export type ApprovalQueue = { items: ApprovalItem[]; count: number; counts: Partial<Record<ApprovalKind, number>> };
 const JSON_POST = (body: unknown) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 // A separate browser per agent (docs/AGENT_BROWSERS.md)
 export type AgentBrowserState = { agent_id: string; mode: "shared" | "own"; saved_cookies: number; saved_at: string | null };
@@ -1108,20 +1107,55 @@ export const listHandoffs = (agentId?: string, limit = 20) =>
   skillCall<{ messages: Handoff[] }>(`/api/handoffs?limit=${limit}${agentId ? `&agent_id=${agentId}` : ""}`, {}, "Couldn't load handoffs");
 export const setHandoffRule = (agentId: string, rule: HandoffRule) =>
   skillCall<{ agent_id: string; accepts_from: HandoffRule }>(`/api/handoffs/rules/${agentId}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(rule) }, "Couldn't save that");
-export const listApprovals = () => skillCall<ApprovalQueue>("/api/approvals", {}, "Couldn't load approvals");
-export const approvalsCount = () => skillCall<{ count: number }>("/api/approvals/count", {}, "");
 export const decideApprovals = (decisions: { id: string; kind: ApprovalKind; job_id: string; token?: string; approve: boolean }[]) =>
   skillCall<{ results: { id: string; ok: boolean; error?: string; status?: string }[]; done: number }>("/api/approvals/decide", JSON_POST({ decisions }), "Couldn't apply that");
 export const answerApproval = (job_id: string, text: string) => skillCall("/api/approvals/answer", JSON_POST({ job_id, text }), "Couldn't send the answer");
 export const dismissChatApproval = (message_id: number, token: string) => skillCall("/api/approvals/dismiss", JSON_POST({ message_id, token }), "Couldn't decline it");
-/** Approve a chat approval the same way the chat does: a plain "Yes" with its token, sent into that chat. */
-export async function approveChatApproval(item: ApprovalItem) {
-  const res = await fetch("/api/chat", {
-    method: "POST",
-    credentials: "include",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message: "Yes", mode: "interrupt", session_id: item.session_id, agent_id: item.agent_id, confirmations: [{ token: item.token }] }),
-  });
+// ---- Needs you: everything waiting on the user in one list, most urgent first (docs/NEEDS_YOU.md) ----
+export type NeedGroup = "approvals" | "replies" | "bills" | "goals";
+export type NeedItem = Partial<Pick<ApprovalItem, "agent_id" | "agent_name" | "agent_color" | "agent_avatar" | "session_id" | "job_id" | "job_title" | "token" | "message_id" | "options" | "expired">> & {
+  id: string;
+  group: NeedGroup;
+  kind: "plan" | "action" | "chat" | "question" | "handoff" | "run" | "request" | "mail" | "promise" | "bill" | "checkin" | "goal" | "proposal";
+  title: string;
+  who: string;
+  why: string;
+  quote: { from: string; at: string; text: string } | null;
+  lines: string[];
+  text: string;
+  since: string | null;
+  due_at: string | null;
+  expires_at: number | null;
+  href: string;
+  mail_id?: string;
+  draft?: string;
+  run_id?: string;
+  review_id?: string;
+  record_id?: number;
+  goal_id?: string;
+};
+export type Needs = { items: NeedItem[]; count: number; counts: Record<NeedGroup, number> };
+export const NEEDS_EVENT = "lumio-needs";
+export const listNeeds = () => skillCall<Needs>("/api/needs", {}, "Couldn't load what needs you");
+export const needsCount = () => skillCall<{ count: number }>("/api/needs/count", {}, "");
+export const needLater = (id: string) => skillCall<{ until: string }>("/api/needs/later", JSON_POST({ id }), "Couldn't put it off");
+export const finishTodo = (kind: "commitment" | "bill", id: number) => skillCall(`/api/digest/todo/${kind}/${id}/done`, { method: "POST" }, "Couldn't mark it as done");
+export const decideRun = (id: string, approve: boolean) => skillCall(`/api/workflows/runs/${id}/decision`, JSON_POST({ approve }), "Couldn't apply that");
+export const setGoalStatus = (id: string, status: "active" | "retired") =>
+  skillCall(`/api/goals/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status }) }, "Couldn't change the goal");
+export const answerGoalProposal = (id: number, yes: boolean) => skillCall(`/api/goals/proposals/${id}/${yes ? "accept" : "dismiss"}`, { method: "POST" }, "Couldn't apply that");
+export const mailAct = <T,>(id: string, path: "send" | "rephrase" | "alert" | "delete", body: Record<string, unknown> = {}) =>
+  skillCall<T>(`/api/inbox/${id}/${path}`, JSON_POST(body), "That didn't work. Try again, or open it in the inbox.");
+export type WorkingRow = { id: string; agent_id: string | null; agent_name: string; agent_color: string; agent_avatar: string; detail: string; href: string };
+export const loadWorking = () => skillCall<{ working: WorkingRow[] }>("/api/today", {}, "").then((d) => d.working || []);
+
+/** Say something in a chat that isn't open here (answering a goal's check-in). Settles when the reply is ready. */
+export async function sayInChat(message: string, sessionId: string, agentId?: string | null) {
+  await chatTurn({ message, session_id: sessionId, agent_id: agentId || null }, "Couldn't send your answer");
+}
+
+async function chatTurn(body: Record<string, unknown>, fallback: string): Promise<string> {
+  const res = await fetch("/api/chat", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const raw = (await res.text()).trim();
   let data: any = {};
   try {
@@ -1129,9 +1163,13 @@ export async function approveChatApproval(item: ApprovalItem) {
   } catch {
     /* heartbeat-only or non-JSON */
   }
-  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Couldn't approve it");
+  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : fallback);
   return String(data.text || "");
 }
+
+/** Approve a chat approval the same way the chat does: a plain "Yes" with its token, sent into that chat. */
+export const approveChatApproval = (item: Pick<NeedItem, "session_id" | "agent_id" | "token">) =>
+  chatTurn({ message: "Yes", mode: "interrupt", session_id: item.session_id, agent_id: item.agent_id, confirmations: [{ token: item.token }] }, "Couldn't approve it");
 
 // ---------------------------------------------------------------- Workflows (docs/AGENT_BUILDER.md)
 
