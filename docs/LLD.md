@@ -452,7 +452,14 @@ Gmail and Outlook share `MAIL_CALENDAR_TOOLS` in `connector_core/mail_tools.py` 
 3. Lumio connects and lists tools (`mcp_session`, 45 s cap). On success the row is saved with `auth_type=none`, the tools are indexed (`service.index_mcp_tools`, shared with `sync_mcp`), the row joins `ctx.connectors` for the rest of the turn, and the result names the connector and its tool count. An existing row that already holds a key or finished OAuth is re-synced with it first (`sync_connector`); only a refusal asks again.
 4. When the server refuses (or advertises OAuth): with OAuth metadata and a client from dynamic registration, the row is saved pending (`{pending, client_id, client_secret, meta}`, as `POST /connectors` does) and a connect card links to `/api/connectors/{id}/oauth/start`; the callback stores tokens and syncs. Otherwise a 401/403-style refusal gives a pending `bearer` row and a card with a key field that posts to `POST /connectors/{id}/credentials`. Cards are `ctx.results` rows with `connector_id` (read by `deep._connect_cards`; the web `ConnectCard` uses `connector_id` instead of a Composio toolkit). Keys go into the card, never into chat. Any other failure saves nothing and reports the error.
 
-A message with an `http(s)://` URL is not treated as a marketplace connect request (`deep._is_connect_query`), so no Composio app named like the host is started.
+### Connect an app from chat
+
+`connect_app(app)` (harness tool, `connectors/app_connect.py`) puts a connect card for a marketplace app under the reply. Every agent has it in every chat, also when the user's `composio` connector is switched off or not assigned: the model decides from the user's meaning that an app is wanted (no word matching on the message).
+
+1. The app is matched to the catalog by its exact name or slug, ignoring case and punctuation. Anything else returns `choose` with the closest apps, and the model picks or asks.
+2. A signed-in app returns `already_connected` (or `switched_off` when the marketplace connector that carries it is off).
+3. Otherwise `start_connect` gives a sign-in link or the key fields, kept as a `ctx.results` row that `deep._connect_cards` turns into the card. Nothing on the account changes until the user presses Connect: `POST /connectors/marketplace/connect` then also switches the marketplace connector on, since the app's tools come through it.
+4. Scheduled and background runs get no card; the agent names the app and links to Connectors.
 
 ### 7.1 Outlook `get_thread`
 

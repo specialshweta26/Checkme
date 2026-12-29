@@ -343,7 +343,6 @@ async def test_quick_web_turn_end_to_end(monkeypatch):
     monkeypatch.setattr(deep, "toolkit_assignment_map", empty)
     monkeypatch.setattr(deep, "filter_connectors", lambda c, *a: c)
     monkeypatch.setattr(deep, "load_memory", memory)
-    monkeypatch.setattr(deep, "_maybe_start_connect", noop)
     monkeypatch.setattr(deep, "build_agent", build)
     monkeypatch.setattr(deep, "system_prompt", lambda *a, **k: "")
 

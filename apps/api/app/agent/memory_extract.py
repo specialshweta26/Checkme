@@ -50,6 +50,7 @@ async def enqueue_extract(
     assistant_text: str = "",
     peer: bool = False,
     used_tools: list | None = None,
+    instructed: bool = False,
 ) -> MemoryExtractJob | None:
     if not agent_id or not (request_id or "").strip():
         return None
@@ -74,6 +75,7 @@ async def enqueue_extract(
             "assistant_text": assistant_text or "",
             "peer": bool(peer),
             "used_tools": sorted({str(t) for t in used_tools or []}),
+            "instructed": bool(instructed),
         },
     )
     db.add(row)
@@ -91,7 +93,9 @@ async def enqueue_turn(
     assistant_text: str = "",
     thread: list | None = None,
     used_tools: list | None = None,
+    instructed: bool = False,
 ) -> None:
+    """``instructed``: nobody spoke; user_text is a stored task's instruction (a routine, a workflow step)."""
     agent_id = getattr(agent, "id", None)
     await enqueue_extract(
         db,
@@ -102,6 +106,7 @@ async def enqueue_turn(
         user_text=user_text,
         assistant_text=assistant_text,
         used_tools=used_tools,
+        instructed=instructed,
     )
     seen = {str(agent_id)} if agent_id else set()
     for item in thread or []:
@@ -125,6 +130,7 @@ async def enqueue_turn(
             assistant_text=item.get("text") or "",
             peer=True,
             used_tools=used_tools,
+            instructed=instructed,
         )
     wake()
 
@@ -260,13 +266,14 @@ async def _extract_json(
     assistant_text: str,
     known: list[tuple[int, str]] | None = None,
     saved_notes: list[str] | None = None,
+    instructed: bool = False,
 ) -> dict:
     listed = "\n".join(f"{fid}: {body}" for fid, body in (known or [])) or "(none)"
     notes = "\n".join(f"- {line}" for line in (saved_notes or [])) or "(none)"
     prompt = (
         "Extract durable memory for a personal assistant. Return JSON only with keys: "
-        "discard (bool), voice (string, how the user wants to be answered; empty if none), "
-        "prefs (string, a standing preference of the user; empty if none), "
+        "discard (bool), voice (string, how the user themselves writes, for drafts in their name; empty if none), "
+        "prefs (string, how the user wants every answer to be, whatever the subject; empty if none), "
         "facts (array of {text, about, predicate, said_by, scope, supersede}), retire (array of ids). "
         "text is one short fact. about is who the fact is about: omit it for the user themselves, otherwise "
         "{name, email, kind} with kind person, org, project or place (include the email only if it appears in the turn). "
@@ -275,6 +282,8 @@ async def _extract_json(
         "said_by is user if the user stated it, assistant if it comes from the assistant's reply or a tool result. "
         "scope is user (default: a fact about the user's world, shared by all of their assistants) or agent (only "
         "about how this one assistant should work). "
+        "voice and prefs are read in every later chat about anything. What the user asks for in one task, lesson, routine, "
+        "report or document (its content, steps, format or language) is about that task only: never voice or prefs. "
         "Ignore acknowledgements, tool dumps, secrets, one-off tasks and facts already in the known list. The agent's "
         "saved notes are plain text: do not repeat what they say about the user themselves as facts, voice or prefs. "
         "But always return facts about other people, organisations and projects (with about and predicate), even if a "
@@ -285,7 +294,8 @@ async def _extract_json(
         "them (for example because the saved notes already hold the new value).\n"
         f"Known facts (id: text):\n{listed}\n\n"
         f"Agent's saved notes (already kept; do not repeat):\n{notes}\n\n"
-        f"User: {user_text}\nAssistant: {assistant_text}"
+        + (f"Instruction of a stored task that ran by itself (the user said nothing now): {user_text}\n" if instructed else f"User: {user_text}\n")
+        + f"Assistant: {assistant_text}"
     )
     try:
         resp = await chat_complete(
@@ -331,12 +341,15 @@ def _clean_fact(text: str) -> str:
 
 
 async def apply_extract(
-    db: AsyncSession, user: User, agent, payload: dict, session_id=None, known: list[tuple[int, str]] | None = None
+    db: AsyncSession, user: User, agent, payload: dict, session_id=None, known: list[tuple[int, str]] | None = None,
+    instructed: bool = False,
 ) -> dict:
     if payload.get("discard") is True:
         return {"applied": False, "reason": "discard"}
     voice = _clean_fact(str(payload.get("voice") or ""))
     prefs = _clean_fact(str(payload.get("prefs") or ""))
+    if instructed:  # a routine's instruction says how to do that routine, never how the user writes or likes answers
+        voice = prefs = ""
     applied = {"voice": False, "prefs": False, "facts": 0, "superseded": 0}
     for label, note in (("voice", voice), ("prefs", prefs)):
         if not note:
@@ -366,7 +379,7 @@ async def apply_extract(
         # Facts belong to the user (every one of their agents reads them) unless it is a note about this agent.
         scope = SCOPE_AGENT if str(item.get("scope") or "") == SCOPE_AGENT else SCOPE_USER
         subject_id = await _subject_for(db, user, item.get("about"))
-        said_by = str(item.get("said_by") or "user").lower()
+        said_by = "assistant" if instructed else str(item.get("said_by") or "user").lower()
         await remember(
             db,
             user.id,
@@ -437,9 +450,10 @@ async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
         saved_notes = [" ".join((row.text or "").split()) for row in standing.fit(await standing.pinned(db, user.id, agent.id))]
     except Exception:  # noqa: BLE001
         saved_notes = []
-    payload = await _extract_json(user_text, assistant_text, known, saved_notes)
+    instructed = bool((job.payload or {}).get("instructed"))
+    payload = await _extract_json(user_text, assistant_text, known, saved_notes, instructed=instructed)
     if payload and payload.get("discard") is not True:
-        await apply_extract(db, user, agent, payload, job.session_id, known=known)
+        await apply_extract(db, user, agent, payload, job.session_id, known=known, instructed=instructed)
     try:
         from app.memory_engine.episodes import record_turn
 

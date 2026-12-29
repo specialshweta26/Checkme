@@ -114,10 +114,7 @@ function ConnectPanel({
         setEnabled(true);
         return;
       }
-      if (card.toolkit && forId) {
-        await grantToolkitAgent(card.toolkit, forId);
-        setEnabled(true);
-      }
+      if (card.toolkit && forId) await grantToolkitAgent(card.toolkit, forId);
       const next = await freshSession();
       if (!next) return;
       setSessionUrl(next);
@@ -139,7 +136,6 @@ function ConnectPanel({
             {needsKey
               ? card.description || "This app uses an API key, not OAuth. Paste the key to enable it."
               : card.description || (connectorId ? "Sign in to authorize this server." : "Authorize this app in Composio to use it from chat.")}
-            {forName ? ` Enable it for ${forName}.` : ""}
           </p>
           {needsKey ? (
             <label className="connect-card-key">
@@ -153,12 +149,13 @@ function ConnectPanel({
               />
             </label>
           ) : null}
-          {enabled ? <p className="ok">{connectorId ? "Connected." : `Enabled${forName ? ` for ${forName}` : ""}.`}</p> : null}
+          {enabled ? <p className="ok">{`Connected${forName && !connectorId ? ` for ${forName}` : ""}.`}</p> : null}
+          {sessionUrl && !enabled ? <p role="status">Finish signing in on the page that opened.{desktop ? "" : " If none opened, use Open tab below."}</p> : null}
           {error ? <p className="err">{error}</p> : null}
         </div>
         {stored || needsKey || card.toolkit || connectorId ? (
           <button className="btn" type="button" disabled={busy || (needsKey && !apiKey.trim())} onClick={() => void enable()}>
-            {busy ? "Enabling…" : enabled ? "Reconnect" : needsKey ? "Save key" : forName && !connectorId ? `Enable for ${forName}` : "Connect"}
+            {busy ? "Connecting…" : enabled ? "Reconnect" : needsKey ? "Save key" : "Connect"}
           </button>
         ) : null}
       </header>

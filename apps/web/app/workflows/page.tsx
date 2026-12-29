@@ -2150,7 +2150,7 @@ function RunItem({
                     {s.note ? <span className="faint">{s.note}</span> : null}
                     {s.duration_ms != null ? <span className="faint">{secs(s.duration_ms)}</span> : null}
                     {s.session_id ? (
-                      <a className="link-btn" href={chatHref({ agent: s.agent_id || a?.id, conversation: s.session_id })}>
+                      <a className="link-btn" href={chatHref({ conversation: s.session_id })}>
                         Open conversation
                       </a>
                     ) : null}
@@ -2178,7 +2178,7 @@ function RunItem({
                               <span className="wf-item-name">{it.name}</span>
                               {it.duration_ms != null ? <span className="faint">{secs(it.duration_ms)}</span> : null}
                               {it.session_id ? (
-                                <a className="link-btn wf-item-link" href={chatHref({ agent: it.agent_id || a?.id, conversation: it.session_id })}>
+                                <a className="link-btn wf-item-link" href={chatHref({ conversation: it.session_id })}>
                                   Open conversation
                                 </a>
                               ) : null}

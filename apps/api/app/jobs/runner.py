@@ -405,6 +405,7 @@ async def run_job(job_id, session_factory: Callable | None = None, agent_impl: C
                     user_text=query,
                     assistant_text=text,
                     used_tools=result.get("used_tools") if isinstance(result, dict) else None,
+                    instructed=job.kind != "chat",
                 )
                 await mem_db.commit()
         except Exception as mem_exc:  # noqa: BLE001

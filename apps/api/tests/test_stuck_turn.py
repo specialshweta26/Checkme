@@ -162,7 +162,6 @@ async def test_a_real_turn_stuck_in_the_model_call_is_stopped(monkeypatch):
     monkeypatch.setattr(deep, "user_connectors", nothing)
     monkeypatch.setattr(deep, "connector_assignment_map", empty)
     monkeypatch.setattr(deep, "toolkit_assignment_map", empty)
-    monkeypatch.setattr(deep, "_maybe_start_connect", none)
     monkeypatch.setattr(deep, "build_agent", lambda ctx, prompt: StuckGraph())
     monkeypatch.setattr(rc, "remote_requested", no_remote)
 

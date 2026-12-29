@@ -1549,6 +1549,11 @@ body.lumio-desktop .screen-rail.overlay.fullscreen {
 .connect-card-copy { min-width: 0; flex: 1; }
 .connect-card-head p { margin: 4px 0 0; color: var(--muted); font-size: 0.8125rem; }
 .connect-card-head .btn { margin-left: auto; flex-shrink: 0; }
+@media (max-width: 640px) {
+  .connect-card-head { flex-wrap: wrap; }
+  .connect-card-copy { flex: 1 1 calc(100% - 52px); }
+  .connect-card-head .btn { width: 100%; }
+}
 .connect-card-logo, .connect-card-mark {
   width: 40px;
   height: 40px;
@@ -2469,7 +2474,7 @@ body.lumio-desktop .screen-rail.overlay.fullscreen {
     border-radius: calc(16px * var(--radius-k, 1)) calc(16px * var(--radius-k, 1)) 0 0;
     max-height: 78dvh;
   }
-  .chat { height: auto; flex: 1 1 auto; min-height: 0; }
+  .chat { height: auto; flex: 1 1 auto; min-height: 0; grid-template-rows: auto minmax(0, 1fr) auto; } /* no .chat-head here */
   .main > .page {
     flex: 1 1 auto;
     min-width: 0;
@@ -5688,3 +5693,36 @@ input[type="range"].ap-range {
 /* Empty states: a mascot above the sentence, so a page with nothing on it still says who is there to help. */
 :is(.task-empty, .approvals-empty)::before { content: ""; display: block; width: 112px; height: 112px; margin: 0 auto 10px; background: url("/agents/12-curious.png") center / contain no-repeat; }
 .approvals-empty::before { background-image: url("/agents/05-calm.png"); }
+
+/* ------------------------------------------------------------------ New chat and past chats of a window (docs/CHAT.md) */
+.chat-window-actions { display: flex; flex: none; align-items: center; gap: var(--space-2); }
+.chat-window-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+.chat-window-btn:hover, .chat-window-btn.on { background: var(--accent-soft); }
+.chat-window-bar { display: none; }
+.past-chats { width: 320px; max-height: min(60dvh, 460px); outline: none; }
+.past-chats.select-sheet { width: auto; }
+.past-chats-title { padding: var(--space-3) var(--space-3) var(--space-1); color: var(--faint); font-size: var(--text-xs); font-weight: var(--weight-semibold); }
+.past-chats-list { display: grid; gap: 2px; padding: var(--space-1); overflow-y: auto; overscroll-behavior: contain; }
+.past-chats-list .convo-open { cursor: pointer; }
+.past-chats-list .convo-x { opacity: 1; }
+.past-chats-none { margin: 0; padding: var(--space-3); font-size: var(--text-sm); }
+.past-chats.select-sheet .convo { min-height: 52px; }
+.past-chats.select-sheet .convo-title { font-size: var(--text-md); }
+.past-chats.select-sheet .convo-x { width: 40px; height: 40px; font-size: 1.1rem; }
+@media (max-width: 860px) {
+  .chat-window-bar { display: block; flex: 1 0 100%; padding: var(--space-2) var(--space-1); }
+  .chat-window-bar .chat-window-btn { flex: 1; min-height: 40px; }
+}

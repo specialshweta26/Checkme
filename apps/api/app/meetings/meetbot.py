@@ -23,6 +23,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from dataclasses import dataclass, field
@@ -30,6 +31,12 @@ from dataclasses import dataclass, field
 SETTLE_S = 2.5  # a caption line that hasn't changed for this long is final
 POLL_S = 1.0
 HEARTBEAT_S = 30.0
+ALONE_S = 120.0  # everyone else has left for this long: leave
+NOBODY_S = 900.0  # nobody else came at all
+OVER_QUIET_S = 300.0  # past the calendar end and nobody has spoken for this long
+QUIET_S = 1500.0  # nobody has spoken for this long, though people did before
+STUCK_S = 90.0  # told to stop (or out of time) and still here: close the program
+ALONE = r"you're the only one here|no one else is (here|in the meeting)|waiting for others to join|when others join|only you are in"
 ENDED_CHECKS = 15  # about 15 s of no call controls at all before deciding the call is over
 
 
@@ -95,6 +102,34 @@ class CaptionTracker:
         return {"speaker": speaker, "text": line.text, "at": round(max(0.0, line.started - self.t0), 1)}
 
 
+@dataclass
+class CallOver:
+    """Decides that a call is over although its window is still open: everyone left, or its time is up and it is quiet."""
+
+    joined: float
+    end_at: float = 0.0  # when the calendar says it ends (epoch seconds), 0 if unknown
+    company: bool = False  # someone else has been in the call
+    heard: float = 0.0
+    alone_since: float = 0.0
+
+    def why(self, now: float, wall: float, spoke: bool, alone: bool) -> str:
+        if spoke:
+            self.heard, self.company = now, True
+        if not alone:
+            self.alone_since = 0.0
+            self.company = True
+        else:
+            self.alone_since = self.alone_since or now
+            if now - self.alone_since >= (ALONE_S if self.company else NOBODY_S):
+                return "everyone else had left" if self.company else "nobody else joined"
+        quiet = now - (self.heard or self.joined)
+        if self.end_at and wall >= self.end_at and quiet >= OVER_QUIET_S:
+            return "the meeting's time was over and nobody was speaking"
+        if self.heard and quiet >= QUIET_S:
+            return "nobody had spoken for a while"
+        return ""
+
+
 def merge(old: str, new: str) -> str | None:
     """The line so far when ``new`` continues ``old``; None when ``new`` is a different line.
 
@@ -131,7 +166,8 @@ FLOWS: dict[str, dict] = {
         "ended": r"you've been removed|you left the meeting|the call has ended|you have been removed|return to home screen",
     },
     "teams": {
-        "pre": [("button", r"continue on this browser"), ("link", r"continue on this browser"), ("button", r"join on the web instead")],
+        "pre": [("button", r"continue on this browser"), ("link", r"continue on this browser"), ("button", r"join on the web instead"),
+                ("button", r"continue without audio or video")],
         "name": ['input[placeholder*="name" i]', 'input[data-tid="prejoin-display-name-input"]', 'input[type="text"]'],
         "join": [("button", r"^join now$"), ("button", r"^join$")],
         "in_call": ['#hangup-button', 'button[aria-label*="Leave" i]', '[data-tid="hangup-main-btn"]'],
@@ -213,6 +249,7 @@ class Bot:
         self.token = env["TOKEN"]
         self.max_s = float(env.get("MAX_SECONDS", "7200"))
         self.admit_s = float(env.get("ADMIT_WAIT_S", "600"))
+        self.end_at = float(env.get("END_AT") or 0)
         self.flow = FLOWS[self.platform]
         state = env.get("GOOGLE_STATE", "")
         self.google_state = state if state and os.path.exists(state) and self.platform == "meet" else ""
@@ -238,6 +275,19 @@ class Bot:
                     self.stop = True  # the meeting was deleted or the token expired
                     return
                 time.sleep(2 * (attempt + 1))
+
+    def _pulse(self, started: float) -> None:
+        """Tells Lumio the bot is alive, whatever the page is doing, and closes the program when the page has hung
+        after it was told to stop. Runs on its own thread."""
+        late = 0.0
+        while True:
+            time.sleep(HEARTBEAT_S)
+            self.post()
+            if self.stop or time.monotonic() - started > self.max_s + self.admit_s + 120:
+                late = late or time.monotonic()
+                if time.monotonic() - late >= STUCK_S:
+                    self.post("ended", "left the call")
+                    os._exit(1)
 
     def report(self, status: str, note: str = "") -> None:
         if status != self.state or note:
@@ -328,6 +378,7 @@ class Bot:
 
         started = time.monotonic()
         self.report("joining")
+        threading.Thread(target=self._pulse, args=(started,), daemon=True).start()
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=False, args=[
                 "--no-first-run", "--no-default-browser-check", "--disable-notifications", "--start-maximized",
@@ -402,7 +453,7 @@ class Bot:
             elif self.platform == "meet" and not self.google_state:
                 self.report("failed", "Meet wants a signed-in guest: sign in the bot's Google account on the Meetings page")
             else:
-                self.report("failed", "couldn't find the join button (the page may need a sign-in or has changed)")
+                self.report("failed", "couldn't find the join button (the page may need a sign-in or has changed)" + self._shown(page))
             return
         self.report("waiting_admission")
         admit_by = time.monotonic() + self.admit_s
@@ -417,10 +468,20 @@ class Bot:
             if refused:
                 self.report("failed", self._refusal(refused))
                 return
+            self._click_any(page, self.flow["pre"], 300)  # the audio/video question can come back
             self._click_any(page, self.flow["join"], 500)  # some lobbies ask again
             time.sleep(2)
         if not self.stop:
             self.report("failed", f"left: nobody let the bot in within {int(self.admit_s // 60)} minutes")
+
+    def _shown(self, page) -> str:
+        """The buttons on the page, so a changed join page can be recognised from the note."""
+        try:
+            names = page.get_by_role("button").all_inner_texts()
+        except Exception:  # noqa: BLE001
+            return ""
+        names = [" ".join(n.split())[:40] for n in names if n.strip()][:5]
+        return f". It showed: {', '.join(names)}" if names else ""
 
     def _refusal(self, text: str) -> str:
         if self.platform == "meet" and not self.google_state and re.search(r"can't join", text, re.I):
@@ -428,8 +489,9 @@ class Bot:
         return text
 
     def _listen(self, page, started: float) -> None:
-        beat = time.monotonic()
         captions_seen = False
+        over = CallOver(time.monotonic(), self.end_at)
+        last_blocks: list = []
         retry_captions = time.monotonic() + 30
         gone = 0  # checks in a row with no call controls in the page at all
         while not self.stop and time.monotonic() - started < self.max_s:
@@ -446,13 +508,16 @@ class Bot:
             done = self.tracker.seen(blocks)
             if done:
                 self.post("", "", done)
-                beat = time.monotonic()
+            why = over.why(time.monotonic(), time.time(), bool(blocks) and blocks != last_blocks, bool(self._says(page, ALONE)))
+            last_blocks = blocks
+            if why:
+                self._click_any(page, self.flow["in_call"], 1500)  # leave first: Lumio closes this computer on "ended"
+                time.sleep(2)
+                self.report("ended", f"left: {why}")
+                return
             if not captions_seen and time.monotonic() > retry_captions:
                 self._turn_on_captions(page)
                 retry_captions = time.monotonic() + 60
-            if time.monotonic() - beat > HEARTBEAT_S:
-                self.post("in_call")
-                beat = time.monotonic()
             time.sleep(POLL_S)
         if time.monotonic() - started >= self.max_s:
             self.report("ended", "left: reached the time limit")

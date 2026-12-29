@@ -119,7 +119,7 @@ export default function ArtifactsPage() {
                 here.
               </p>
               <a className="btn" href="/chat">
-                Talk to Chief
+                Open Chat
               </a>
             </div>
           ) : null}

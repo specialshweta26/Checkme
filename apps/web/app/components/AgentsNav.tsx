@@ -23,6 +23,7 @@ import {
   startTeaching,
   stopTeaching,
   updateAgent,
+  windowOf,
   WORKSPACE_CHANGED_EVENT,
   type AgentSkill,
   type ChatSessionRow,
@@ -471,7 +472,7 @@ export function AgentsNav({
   return (
     <div className="agents-nav">
       <div className="side-label-row">
-        <div className="side-label">Personal</div>
+        <div className="side-label">Agents</div>
         <div className="agents-plus-wrap">
           <button
             className="agents-plus"
@@ -1288,7 +1289,7 @@ function CtxIcon({ d }: { d: string }) {
 }
 
 function previewFor(threads: ChatSessionRow[], agentId: string | null, groupId: string | null) {
-  const row = threads.find((s) => (groupId ? s.group_id === groupId : s.agent_id === agentId && !s.group_id));
+  const row = threads.find((s) => (groupId ? s.group_id === groupId : windowOf(s).agent === agentId));
   return (row?.title || "").trim();
 }
 

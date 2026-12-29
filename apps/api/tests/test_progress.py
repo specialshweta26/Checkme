@@ -271,7 +271,6 @@ async def test_run_deep_agent_streams_live_steps(monkeypatch):
     monkeypatch.setattr(deep, "toolkit_assignment_map", no_assign)
     monkeypatch.setattr(deep, "filter_connectors", lambda c, *a: c)
     monkeypatch.setattr(deep, "load_memory", memory)
-    monkeypatch.setattr(deep, "_maybe_start_connect", noop)
     monkeypatch.setattr(deep, "build_agent", lambda ctx, prompt: Graph())
     monkeypatch.setattr(deep, "system_prompt", lambda *a, **k: "")
 

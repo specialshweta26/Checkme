@@ -6,7 +6,7 @@ import { AREAS, IconBellSmall, IconCalendarSmall, IconCheck, IconFlame, IconPuls
 import { Modal } from "./Modal";
 import { NotifyButton } from "./NotifyButton";
 import { comesAt } from "./Nudges";
-import { chatHref, getMe, loadWorkspace, type Me } from "../lib";
+import { chatHref, getMe, loadWorkspace, MAIN_CHAT, type Me } from "../lib";
 import { PageHead } from "./PageHead";
 import base from "./Discovery.module.css";
 import s from "./Goals.module.css";
@@ -27,6 +27,7 @@ type Goal = {
   next_check_in: string | null;
   check_ins: "on" | "off" | "resting";
   session_id: string | null;
+  on_chat_page?: boolean;
   agent_id: string | null;
   icon: string;
   uses_health: boolean;
@@ -155,11 +156,11 @@ export function Goals() {
     };
   }, [load, run, show]);
 
-  /** Start a new chat with the user's words already sent, so planning begins at once. */
+  /** Start a new chat on the Chat page with the user's words already sent, so planning begins at once. */
   function begin(message: string) {
-    if (!me || !agent) return;
-    sessionStorage.setItem("checkme.draft." + me.user_id, JSON.stringify({ text: message, agent, send: true }));
-    location.assign(chatHref({ agent, fresh: true }));
+    if (!me) return;
+    sessionStorage.setItem("checkme.draft." + me.user_id, JSON.stringify({ text: message, agent: MAIN_CHAT, send: true }));
+    location.assign(chatHref({ fresh: true }));
   }
 
   function plan(e: FormEvent) {
@@ -168,7 +169,7 @@ export function Goals() {
   }
 
   function talk(g: Goal) {
-    if (g.session_id) location.assign(chatHref({ agent: g.agent_id, conversation: g.session_id }));
+    if (g.session_id && g.on_chat_page) location.assign(chatHref({ conversation: g.session_id }));
     else begin(`Let's work on my goal: ${g.text}. Plan it with me and follow it up.`);
   }
 

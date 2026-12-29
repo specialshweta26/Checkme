@@ -119,8 +119,15 @@ def serialize_group(row: AgentGroup, members: list[WorkspaceAgent]) -> dict:
     }
 
 
-def session_belongs(sess, agent_id=None, group_id=None) -> bool:
-    """True when this chat thread is owned by the selected agent or group."""
+MAIN = "main"  # ChatSession.channel of the Chat page
+
+
+def session_belongs(sess, agent_id=None, group_id=None, channel="") -> bool:
+    """True when this chat thread is listed in the selected window: the Chat page, an agent's or a group's."""
+    if (getattr(sess, "channel", "") or "") != (channel or ""):
+        return False
+    if channel == MAIN:
+        return not getattr(sess, "group_id", None)
     if group_id:
         return str(getattr(sess, "group_id", "") or "") == str(group_id)
     if getattr(sess, "group_id", None):
@@ -324,7 +331,10 @@ async def list_workspace(db: AsyncSession, user: User) -> dict:
     )
     latest_agent: dict[str, ChatSession] = {}
     latest_group: dict[str, ChatSession] = {}
+    latest_main = next((s for s in threads if s.channel == MAIN), None)
     for sess in threads:
+        if sess.channel == MAIN:
+            continue
         if sess.group_id:
             latest_group.setdefault(str(sess.group_id), sess)
         elif sess.agent_id:
@@ -338,6 +348,7 @@ async def list_workspace(db: AsyncSession, user: User) -> dict:
             _with_thread(serialize_group(g, grouped.get(g.id) or []), latest_group.get(str(g.id))) for g in groups
         ],
         "default_agent_id": str(chief.id),
+        "chat_session_id": str(latest_main.id) if latest_main is not None else None,
         "connector_assignments": assignments,
         "toolkit_assignments": toolkits,
     }
@@ -632,6 +643,7 @@ async def clear_conversation(db: AsyncSession, user: User, agent_id: uuid.UUID) 
                     ChatSession.user_id == user.id,
                     ChatSession.agent_id == agent.id,
                     ChatSession.group_id.is_(None),
+                    ChatSession.channel != MAIN,  # the Chat page is its own window
                 )
             )
         )

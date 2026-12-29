@@ -12,6 +12,8 @@ import {
   approvalsCount,
   rememberScope,
   rememberedScope,
+  MAIN_CHAT,
+  windowOf,
   relativeTime,
   subscribeInbox,
   type ChatSessionRow,
@@ -191,6 +193,7 @@ export function AppShell({
   onSelectGroup,
   onRoster,
   onConversationCleared,
+  onNewChat,
   busyScopes,
   headline,
   headlineMeta,
@@ -440,13 +443,20 @@ export function AppShell({
     setOpen(false);
   }
 
-  function chatUrl(extra: { agent?: string | null; group?: string | null; conversation?: string | null; fresh?: boolean } = {}) {
-    return chatHref({
-      agent: extra.agent ?? agentId,
-      group: extra.group ?? groupId,
-      conversation: extra.conversation,
-      fresh: extra.fresh,
-    });
+  const onChatPage = current === "chat" && !activeGroupId && activeAgentId === MAIN_CHAT;
+
+  /** The Chat page: its own window, not an agent's (docs/CHAT.md). */
+  function goChat(e: { preventDefault: () => void }) {
+    e.preventDefault();
+    setPanel(null);
+    rememberScope(MAIN_CHAT, null);
+    setScope({ agent: MAIN_CHAT, group: "" });
+    if (onSelectAgent && current === "chat") {
+      onSelectAgent(MAIN_CHAT);
+      closeMenu();
+      return;
+    }
+    visit(chatHref());
   }
 
   function visit(href: string) {
@@ -485,7 +495,7 @@ export function AppShell({
       return;
     }
     const row = rows.find((s) => s.id === id);
-    visit(chatHref({ agent: row?.agent_id || agentId, group: row?.group_id || groupId, conversation: id }));
+    visit(chatHref({ ...(row ? windowOf(row) : {}), conversation: id }));
   }
 
   async function goDelete(id: string) {
@@ -507,7 +517,7 @@ export function AppShell({
           <a className={`rail-btn${current === "digest" ? " on" : ""}`} href="/digest" aria-label="Daily Digest" title="Daily Digest">
             {PAGES.digest.Icon({ size: 16 })}
           </a>
-          <a className="rail-btn" href={chatUrl()} aria-label="Talk to Chief" title="Talk to Chief" onClick={(e) => { e.preventDefault(); visit(chatUrl()); }}>
+          <a className={`rail-btn${onChatPage ? " on" : ""}`} href="/chat" aria-label="Chat" title="Chat" onClick={goChat}>
             {PAGES.chat.Icon({ size: 16 })}
           </a>
           {(["ideas","goals"] as const).map(k=><a key={k} className={`rail-btn${current===k?" on":""}`} href={"/"+k} aria-label={PAGES[k].title} title={PAGES[k].title}>{PAGES[k].Icon({ size: 16 })}</a>)}
@@ -549,7 +559,7 @@ export function AppShell({
       <div className={`scrim${open ? " show" : ""}`} onClick={() => setOpen(false)} />
       <aside className={`sidebar${open ? " open" : ""}`}>
         <div className="side-brand-row">
-          <a className="side-brand" href={chatUrl()} onClick={(e) => { e.preventDefault(); visit(chatUrl()); }}>
+          <a className="side-brand" href="/chat" onClick={goChat}>
             <BrandMark size={36} />
             <div>
               <strong>lumio</strong>
@@ -567,8 +577,8 @@ export function AppShell({
           <a className={`side-link${current === "digest" ? " on" : ""}`} href="/digest" onClick={(e) => { e.preventDefault(); visit("/digest"); }}>
             {PAGES.digest.Icon({ size: 16 })} Daily Digest
           </a>
-          <a className="side-link" href="/chat" onClick={(e) => { e.preventDefault(); visit(chatUrl()); }}>
-            {PAGES.chat.Icon({ size: 16 })} Talk to Chief
+          <a className={`side-link${onChatPage ? " on" : ""}`} href="/chat" aria-current={onChatPage ? "page" : undefined} onClick={goChat}>
+            {PAGES.chat.Icon({ size: 16 })} Chat
           </a>
           {(["ideas","goals"] as const).map(k=><a key={k} className={`side-link${current===k?" on":""}`} href={"/"+k} aria-current={current===k?"page":undefined} onClick={e=>{e.preventDefault();visit("/"+k)}}>{PAGES[k].Icon({ size: 16 })} {PAGES[k].title}</a>)}
           <a className={`side-link${current === "inbox" ? " on" : ""}`} href="/inbox" onClick={(e) => { e.preventDefault(); visit("/inbox"); }}>
@@ -599,14 +609,21 @@ export function AppShell({
           onFormPanel={(kind, id) => setPanel(kind ? { kind, agentId: id } : (cur) => (cur ? { ...cur, kind: "about" } : cur))}
           onConversationCleared={onConversationCleared}
         />
-        <div className="side-label">Recent</div>
+        <div className="side-label-row">
+          <div className="side-label">{conversations && headline ? `Past chats · ${headline}` : "Recent chats"}</div>
+          {onNewChat && current === "chat" ? (
+            <button type="button" className="agents-plus" aria-label={`New chat${headline ? ` in ${headline}` : ""}`} title="New chat" onClick={() => { onNewChat(); closeMenu(); }}>
+              +
+            </button>
+          ) : null}
+        </div>
         <div className="convo-list">
           {rows.length === 0 ? <div className="muted" style={{ padding: "8px 10px", fontSize: 13 }}>No conversations yet</div> : null}
-          {rows.map((s) => (
+          {rows.slice(0, 40).map((s) => (
             <div key={s.id} className={`convo${activeId === s.id ? " on" : ""}`}>
               <a
                 className="convo-open"
-                href={chatHref({ agent: s.agent_id || agentId, group: s.group_id || groupId, conversation: s.id })}
+                href={chatHref({ ...windowOf(s), conversation: s.id })}
                 onClick={(e) => goOpen(e, s.id)}
               >
                 <div className="convo-title">{s.title || "Untitled"}</div>
@@ -706,7 +723,7 @@ export function AppShell({
                 {board.alert ? <span className="chat-board-dot" aria-hidden /> : null}
               </button>
             ) : null}
-            {activeAgentId && !activeGroupId ? (
+            {activeAgentId && activeAgentId !== MAIN_CHAT && !activeGroupId ? (
               <button
                 type="button"
                 className={`topbar-icon${panel?.kind === "routines" && panel.agentId === activeAgentId ? " on" : ""}`}
