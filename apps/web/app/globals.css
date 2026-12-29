@@ -1578,6 +1578,11 @@ body.lumio-desktop .screen-rail.overlay.fullscreen {
 .connect-card-copy { min-width: 0; flex: 1; }
 .connect-card-head p { margin: 4px 0 0; color: var(--muted); font-size: 0.8125rem; }
 .connect-card-head .btn { margin-left: auto; flex-shrink: 0; }
+@media (max-width: 640px) {
+  .connect-card-head { flex-wrap: wrap; }
+  .connect-card-copy { flex: 1 1 calc(100% - 52px); }
+  .connect-card-head .btn { width: 100%; }
+}
 .connect-card-logo, .connect-card-mark {
   width: 40px;
   height: 40px;
