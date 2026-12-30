@@ -676,6 +676,65 @@ async def test_a_scheduled_run_never_overlaps_one_still_going(wired):
         assert (await runner.create_run(db, user, row, trigger="manual", run_input="")).status == "queued"
 
 
+async def test_a_schedule_keeps_one_request_open_until_it_is_answered(wired):
+    from sqlalchemy import select
+
+    from app.models import Workflow, WorkflowRun
+    from app.workflows import runner
+
+    factory, _ = wired
+    user, _ = await _user_with_agents(factory)
+    async with _client(factory, user) as c:
+        wf = (await c.post("/api/workflows/from-template", json={"template": "kpi_digest"})).json()
+        other = (await c.post("/api/workflows/from-template", json={"template": "kpi_digest"})).json()
+        for w in (wf, other):
+            await c.patch(f"/api/workflows/{w['id']}", json={"options": {"approve_before_run": True}, "enabled": True})
+
+        async def due() -> list:
+            """Both workflows come due and the scheduler looks once; returns wf's runs, oldest first."""
+            async with factory() as db:
+                for w in (wf, other):
+                    (await db.get(Workflow, uuid.UUID(w["id"]))).next_run_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+                await db.commit()
+            await runner.tick()
+            async with factory() as db:
+                return list((await db.execute(select(WorkflowRun).where(WorkflowRun.workflow_id == uuid.UUID(wf["id"]))
+                                              .order_by(WorkflowRun.created_at))).scalars())  # fmt: skip
+
+        first = await due()
+        assert [r.status for r in first] == ["awaiting_approval"]
+        # The schedule comes round again, and the workflow was renamed: same request, latest version.
+        await c.patch(f"/api/workflows/{wf['id']}", json={"name": "New name"})
+        again = await due()
+        assert [(r.id, r.status) for r in again] == [(first[0].id, "awaiting_approval")]
+        assert again[0].meta["spec"]["name"] == "New name"
+        # Another workflow has its own request, and so does each event from elsewhere.
+        async with factory() as db:
+            row = await service.get_owned(db, user, wf["id"])
+            for n in ("a", "b"):
+                assert (await runner.create_run(db, user, row, trigger="webhook", run_input=n)).status == "awaiting_approval"
+            # Duplicates from before this rule: the newest stays.
+            old = WorkflowRun(workflow_id=row.id, user_id=user.id, trigger="schedule", status="awaiting_approval",
+                              created_at=datetime.now(timezone.utc) - timedelta(hours=5))  # fmt: skip
+            db.add(old)
+            await db.commit()
+            old_id = old.id
+        rows = await due()
+        assert [r.id for r in rows if r.trigger == "schedule" and r.status == "awaiting_approval"] == [first[0].id]
+        assert next(r for r in rows if r.id == old_id).status == "expired"
+        assert sum(r.trigger == "webhook" and r.status == "awaiting_approval" for r in rows) == 2
+        assert [r["status"] for r in (await c.get(f"/api/workflows/{other['id']}/runs")).json()["runs"]] == ["awaiting_approval"]
+        # Answered: the next scheduled time asks again.
+        await c.post(f"/api/workflows/runs/{first[0].id}/decision", json={"approve": False})
+        rows = [r for r in await due() if r.trigger == "schedule"]
+        assert sorted(r.status for r in rows) == ["awaiting_approval", "declined", "expired"]
+        # Asking first is turned off: the open request closes and the schedule just runs.
+        await c.patch(f"/api/workflows/{wf['id']}", json={"options": {"approve_before_run": False}})
+        rows = [r for r in await due() if r.trigger == "schedule"]
+        assert not [r for r in rows if r.status == "awaiting_approval"] and len(rows) == 4
+        await _wait(c, str(rows[-1].id))
+
+
 async def test_dedup_remembers_items_across_runs_and_sub_workflows_run_as_child_runs(wired):
     factory, calls = wired
     user, _ = await _user_with_agents(factory)

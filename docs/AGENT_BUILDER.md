@@ -334,6 +334,9 @@ phase 1).
   calls `runner.step_job_finished`), the step takes the job's final reply as its output and the run is queued again,
   continuing from the next step. A failed or cancelled job fails the step. Supervisor workflows still finish as
   `needs_approval` and turn `succeeded` when their approvals are answered.
+- **One request.** A scheduled workflow that asks before it runs has at most one request open: while it waits, the next
+  scheduled times add none, and the waiting run is kept in step with the workflow's latest version
+  (`runner._waiting_run`). Runs from webhooks, mail, meetings and pages each carry their own event and ask separately.
 - **No overlap.** A scheduled run is skipped while the same workflow has a run `queued`, `running` or
   `waiting_approval` (the scheduler holds the workflow's row lock while it checks). Runs started by hand or by other
   triggers aren't blocked.
