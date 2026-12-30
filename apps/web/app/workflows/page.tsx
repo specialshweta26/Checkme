@@ -499,12 +499,19 @@ function TemplateGallery({
   onUse: (key: string) => void;
 }) {
   const [cat, setCat] = useState("");
-  const shown = templates.filter((t) => !cat || t.category === cat);
+  const [find, setFind] = useState("");
+  const words = find.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = templates.filter((t) => {
+    const text = [t.name, t.summary, t.category, ...t.steps, ...(t.apps || []), ...t.needs].join(" ").toLowerCase();
+    return (!cat || t.category === cat) && words.every((w) => text.includes(w));
+  });
   return (
     <>
       <div className="wf-cats">
         <Tabs filter label="Area" value={cat} onChange={setCat} options={["", ...categories].map((c) => ({ id: c, label: c || "All" }))} />
+        <input type="search" className="wf-find" aria-label="Search templates" placeholder="Search, e.g. WhatsApp or invoice" value={find} onChange={(e) => setFind(e.target.value)} />
       </div>
+      {shown.length ? null : <p className="muted">No template matches that. Describe what you need above and Lumio builds it.</p>}
       <div className="wf-grid">
         {shown.map((t) => (
           <article key={t.key} className="wf-card wf-template">
@@ -516,7 +523,17 @@ function TemplateGallery({
               <ModeBadge mode={t.mode} />
             </span>
             <p className="muted">{t.summary}</p>
-            <MiniChain mode={t.mode} names={t.steps} />
+            {t.apps?.length ? (
+              <span className="wf-apps">
+                {t.apps.map((a) => (
+                  <span key={a}>
+                    <WfIcon name={`app:${a}`} size={18} />
+                    {a}
+                  </span>
+                ))}
+              </span>
+            ) : null}
+            <MiniChain mode={t.mode === "flow" ? "sequential" : t.mode} names={t.steps} />
             <p className="faint wf-needs">
               {TRIGGER_LABEL[t.trigger] || t.trigger} · Uses {t.needs.join(", ")}
             </p>
@@ -645,19 +662,20 @@ function Editor({
     drop.current = at && all ? { at, all } : null;
     setSelected(`plus:${linkKey(l)}`);
   }
-  function addAt(type: WorkflowStepType, l: Link) {
+  function addAt(kind: StepKind, l: Link) {
+    const type: WorkflowStepType = kind === "app" ? "agent" : kind;
     const steps = stepsAsFlow();
-    const word = type === "agent" ? "Step" : STEP_TYPES.find((t) => t.value === type)?.label || "Step";
-    let name = type === "agent" ? `Step ${steps.length + 1}` : word;
-    for (let n = 2; steps.some((s) => s.name === name); n++) name = `${word} ${type === "agent" ? steps.length + n : n}`;
-    const row: WorkflowStep = { id: newId(), name, role: "", instruction: "", ...(type === "agent" ? {} : { type, config: defaultConfig(type, []) }) };
+    const word = kind === "agent" ? "Step" : STEP_TYPES.find((t) => t.value === kind)?.label || "Step";
+    let name = kind === "agent" ? `Step ${steps.length + 1}` : word;
+    for (let n = 2; steps.some((s) => s.name === name); n++) name = `${word} ${kind === "agent" ? steps.length + n : n}`;
+    const row: WorkflowStep = { id: newId(), name, role: "", instruction: "", ...(kind === "app" ? { app: "" } : type === "agent" ? {} : { type, config: defaultConfig(type, []) }) };
     let layout = draft.options?.layout;
     if (drop.current) layout = { ...drop.current.all, [row.id!]: drop.current.at };
     else if (layout?.[HORIZONTAL] && l.to && layout[l.to]) {
       // Make room on the line: what comes after moves right.
       const place = layout[l.to];
       const later = new Set([l.to, "result", ...steps.filter((s) => ancestors(steps, s.id!).has(l.to)).map((s) => s.id!)]);
-      layout = Object.fromEntries(Object.entries(layout).map(([id, p]) => [id, later.has(id) ? { ...p, x: p.x + roomFor(type) } : p]));
+      layout = Object.fromEntries(Object.entries(layout).map(([id, p]) => [id, later.has(id) ? { ...p, x: p.x + roomFor(kind) } : p]));
       layout[row.id!] = place;
     }
     drop.current = null;
@@ -706,11 +724,12 @@ function Editor({
     change({ steps: next });
   }
 
-  function addStep(type: WorkflowStepType = "agent", at = draft.steps.length) {
+  function addStep(pick: StepKind = "agent", at = draft.steps.length) {
+    const type: WorkflowStepType = pick === "app" ? "agent" : pick;
     const n = draft.steps.length + 1;
-    const kind = STEP_TYPES.find((t) => t.value === type);
-    const name = type !== "agent" ? kind?.label || "Step" : draft.mode === "parallel" ? `Branch ${n}` : draft.mode === "supervisor" ? `Worker ${n}` : at < draft.steps.length ? "New step" : `Step ${n}`;
-    const step: WorkflowStep = { id: `s${Date.now().toString(36)}`, name, role: "", instruction: "" };
+    const kind = STEP_TYPES.find((t) => t.value === pick);
+    const name = pick !== "agent" ? kind?.label || "Step" : draft.mode === "parallel" ? `Branch ${n}` : draft.mode === "supervisor" ? `Worker ${n}` : at < draft.steps.length ? "New step" : `Step ${n}`;
+    const step: WorkflowStep = { id: `s${Date.now().toString(36)}`, name, role: "", instruction: "", ...(pick === "app" ? { app: "" } : {}) };
     if (type !== "agent") {
       step.type = type;
       step.config = defaultConfig(type, draft.steps.slice(0, at).map((x, j) => ({ id: x.id || `s${j + 1}` })));
@@ -997,6 +1016,13 @@ function Editor({
           <button type="button" className="btn small" disabled={saving} onClick={enable}>
             {saving ? "Saving…" : "Save & enable"}
           </button>
+        </p>
+      ) : null}
+      {!workflow.proposed && !draft.enabled && !workflow.last_run && draft.trigger.type !== "manual" && draft.steps.some((s) => s.app) ? (
+        <p className="wf-proposal-banner" role="status">
+          <span>
+            This is off, so nothing starts by itself yet. Connect {Array.from(new Set(draft.steps.map((s) => s.app).filter(Boolean))).join(", ")} under <a href="/connectors">Connectors</a>, press Run now to try it, then switch it on.
+          </span>
         </p>
       ) : null}
       {built && (built.summary || built.needs.length || built.undo) ? (
@@ -1309,7 +1335,7 @@ function FlowCanvas({
 }) {
   const node = (s: WorkflowStep, i: number, key: string, kind = "step") => {
     const a = agentById(s.agent_id);
-    const block = kind === "step" && s.type && s.type !== "agent" ? STEP_TYPES.find((t) => t.value === s.type) : undefined;
+    const block = kind === "step" && kindOf(s) !== "agent" ? STEP_TYPES.find((t) => t.value === kindOf(s)) : undefined;
     if (block) {
       return (
         <button key={key} type="button" className={`wf-node wf-node-block${selected === key ? " on" : ""}`} onClick={() => onSelect(key)} aria-pressed={selected === key}>
@@ -1321,9 +1347,9 @@ function FlowCanvas({
             <span className="wf-block-icon" aria-hidden>
               {block.icon}
             </span>
-            <span>{block.label}</span>
+            <span>{s.app || block.label}</span>
           </span>
-          <span className="wf-node-text">{blockSummary(s)}</span>
+          <span className="wf-node-text">{s.app !== undefined ? s.instruction.slice(0, 110) : blockSummary(s)}</span>
         </button>
       );
     }
@@ -1438,6 +1464,8 @@ function blockSummary(s: WorkflowStep): string {
   if (s.type === "if") return c.condition && (c.condition.value || c.condition.path) ? `${c.condition.type === "field" ? `${c.condition.path} ${c.condition.op}` : c.condition.type === "judge" ? "" : c.condition.type === "contains" ? "text has" : "text doesn't have"} ${c.condition.value || ""}`.trim() : "Set what to check";
   if (s.type === "switch") return (c.cases || []).map((x) => x.name).join(" / ");
   if (s.type === "merge") return `${c.how || "concat"} of ${(Array.isArray(c.from) && c.from.length) || "all"} step(s)`;
+  if (s.type === "prompt") return (c.prompt || "Write what to ask").slice(0, 110);
+  if (s.type === "filter") return [...(c.where || []).map((w) => `${w.path} ${w.op} ${w.value || ""}`.trim()), c.sort ? `sorted by ${c.sort}` : "", c.limit ? `at most ${c.limit}` : ""].filter(Boolean).join(" · ") || "Set which rows to keep";
   if (s.type === "sub_workflow") return c.workflow_id ? "Runs another workflow" : "Choose a workflow";
   return "";
 }
@@ -1516,11 +1544,11 @@ function StepForm({
           <span>Step type</span>
           <Select
             label="Step type"
-            value={step.type || "agent"}
-            onChange={(v) => onChange(v === "agent" ? { type: "agent", config: undefined } : { type: v as WorkflowStepType, config: defaultConfig(v as WorkflowStepType, earlier), agent_id: null })}
+            value={kindOf(step)}
+            onChange={(v) => onChange(v === "agent" || v === "app" ? { type: "agent", config: undefined, app: v === "app" ? step.app || "" : undefined } : { type: v as WorkflowStepType, config: defaultConfig(v as WorkflowStepType, earlier), agent_id: null, app: undefined })}
             options={STEP_TYPES.filter((t) => mode === "flow" || (!t.flow && (t.value !== "merge" || (mode === "sequential" && index > 0)))).map((t) => ({ value: t.value, label: t.label }))}
           />
-          <span className="faint">{STEP_TYPES.find((t) => t.value === (step.type || "agent"))?.hint}</span>
+          <span className="faint">{STEP_TYPES.find((t) => t.value === kindOf(step))?.hint}</span>
         </div>
       ) : null}
       {!lead && step.type && step.type !== "agent" ? (
@@ -1532,6 +1560,10 @@ function StepForm({
           <BlockEditor step={step} earlier={earlier} others={others} joins={mode === "flow"} onChange={onChange} />
           {mode === "flow" && step.type !== "if" && step.type !== "switch" ? <KeepGoing step={step} onChange={onChange} /> : null}
         </>
+      ) : !lead && step.app !== undefined ? (
+        <AppStep step={step} first={mode === "flow" ? !earlier.length : index === 0} onChange={onChange}>
+          {mode === "flow" ? <KeepGoing step={step} onChange={onChange} /> : null}
+        </AppStep>
       ) : (
       <>
       <div className="wf-form-grid">
@@ -1575,6 +1607,129 @@ function StepForm({
       </>
       )}
       {links}
+    </div>
+  );
+}
+
+/** One job in one app. The app is any name: a connection of that name is used, or a marketplace the user has connected. */
+function AppStep({ step, first, onChange, children }: { step: WorkflowStep; first: boolean; onChange: (p: Partial<WorkflowStep>) => void; children?: React.ReactNode }) {
+  const [plugins, setPlugins] = useState<StepPlugins | null>(null);
+  useEffect(() => {
+    let on = true;
+    workflowsApi.plugins().then((p) => on && setPlugins(p)).catch(() => undefined);
+    return () => {
+      on = false;
+    };
+  }, []);
+  const mine = [...(plugins?.tools || []), ...(plugins?.apis || [])].map((t) => t.name);
+  const known = mine.some((n) => n.toLowerCase() === (step.app || "").trim().toLowerCase());
+  return (
+    <>
+      <div className="wf-form-grid">
+        <label className="wf-field">
+          <span>Name</span>
+          <input value={step.name} onChange={(e) => onChange({ name: e.target.value })} />
+        </label>
+        <label className="wf-field">
+          <span>App, database or API</span>
+          <input list={`apps-${step.id}`} value={step.app || ""} placeholder="e.g. Google Sheets" onChange={(e) => onChange({ app: e.target.value, scope: undefined })} />
+          <datalist id={`apps-${step.id}`}>
+            {Array.from(new Set([...mine, "Google Sheets", "Excel", "Google Drive", "Gmail", "Outlook", "WhatsApp Business", "Slack", "HubSpot", "Jira", "Notion", "Airtable", "PostgreSQL", "MySQL", "Shopify"])).map((n) => (
+              <option key={n} value={n} />
+            ))}
+          </datalist>
+        </label>
+      </div>
+      {plugins && step.app?.trim() && !known ? (
+        <p className="faint">
+          You have no connection called {step.app}. The step looks for it in your connected marketplaces; if it isn&apos;t there, connect it under <a href="/connectors">Connectors</a>.
+        </p>
+      ) : null}
+      <label className="wf-field">
+        <span>What to do there</span>
+        <textarea rows={5} value={step.instruction} placeholder="e.g. Open my leads sheet and return every row whose status is empty: row, name, phone" onChange={(e) => onChange({ instruction: e.target.value })} />
+      </label>
+      <p className="faint">Anything it sends or changes waits for your OK first.</p>
+      <AdvancedEditor step={step} first={first} onChange={onChange} />
+      {children}
+    </>
+  );
+}
+
+/** The conditions of a filter: every one has to hold. */
+function WhereRows({ where, onChange }: { where: StepCondition[]; onChange: (w: StepCondition[]) => void }) {
+  return (
+    <div className="wf-field">
+      <span>Keep rows where</span>
+      <div className="wf-links">
+        {where.map((c, i) => (
+          <div key={i} className="wf-case">
+            <div className="wf-adv-grid">
+              <ConditionValue cond={c} onChange={(next) => onChange(where.map((x, n) => (n === i ? next : x)))} />
+            </div>
+            <button type="button" className="link-btn" aria-label={`Remove condition ${i + 1}`} onClick={() => onChange(where.filter((_, n) => n !== i))}>
+              Remove
+            </button>
+          </div>
+        ))}
+        {where.length < 8 ? (
+          <button type="button" className="btn small secondary" onClick={() => onChange([...where, { type: "field", path: "", op: "not_empty", value: "" }])}>
+            + Add a condition
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** The fields a prompt answers with. Kept as rows while typing, so a name can be edited freely. */
+function AnswerFields({ fields, onChange }: { fields: NonNullable<WorkflowBlockConfig["fields"]>; onChange: (f: WorkflowBlockConfig["fields"]) => void }) {
+  const [rows, setRows] = useState(() => Object.entries(fields).map(([name, f]) => ({ name, type: f.type, choices: (f.enum || []).join(", "), rest: f })));
+  const save = (next: typeof rows) => {
+    setRows(next);
+    const out: NonNullable<WorkflowBlockConfig["fields"]> = {};
+    for (const r of next) {
+      const name = r.name.trim().replace(/\s+/g, "_");
+      const choices = r.choices.split(",").map((c) => c.trim()).filter(Boolean);
+      const { enum: _old, ...rest } = r.rest;
+      if (name) out[name] = { ...rest, type: r.type, ...(choices.length && r.type === "string" ? { enum: choices } : {}) };
+    }
+    onChange(Object.keys(out).length ? out : undefined);
+  };
+  const edit = (i: number, patch: Partial<(typeof rows)[number]>) => save(rows.map((r, n) => (n === i ? { ...r, ...patch } : r)));
+  return (
+    <div className="wf-field">
+      <span>Fields to answer with (none: it writes plain text)</span>
+      <div className="wf-links">
+        {rows.map((r, i) => (
+          <div key={i} className="wf-case">
+            <div className="wf-adv-grid">
+              <label className="wf-field">
+                <span>Field</span>
+                <input value={r.name} placeholder="e.g. score" onChange={(e) => edit(i, { name: e.target.value })} />
+              </label>
+              <div className="wf-field">
+                <span>Kind</span>
+                <Select label="Kind" value={r.type} onChange={(type) => edit(i, { type })} options={FIELD_TYPES.some((t) => t.value === r.type) ? FIELD_TYPES : [...FIELD_TYPES, { value: r.type, label: r.type }]} />
+              </div>
+              {r.type === "string" ? (
+                <label className="wf-field wf-adv-wide">
+                  <span>Only these answers (optional)</span>
+                  <input value={r.choices} placeholder="e.g. hot, warm, cold" onChange={(e) => edit(i, { choices: e.target.value })} />
+                </label>
+              ) : null}
+            </div>
+            <button type="button" className="link-btn" aria-label={`Remove field ${r.name || i + 1}`} onClick={() => save(rows.filter((_, n) => n !== i))}>
+              Remove
+            </button>
+          </div>
+        ))}
+        {rows.length < 20 ? (
+          <button type="button" className="btn small secondary" onClick={() => setRows([...rows, { name: "", type: "string", choices: "", rest: { type: "string" } }])}>
+            + Add a field
+          </button>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -1625,9 +1780,21 @@ function Links({ steps, step, nameOf, onAdd, onCut }: { steps: WorkflowStep[]; s
 }
 
 const BLOCK_MODES: WorkflowMode[] = ["flow", "single", "sequential", "parallel"];
-const STEP_TYPES: { value: WorkflowStepType; label: string; hint: string; icon: string; flow?: boolean }[] = [
+/** What the pickers offer. "app" is saved as an agent step with an app's name (docs/AGENT_BUILDER.md "App steps"). */
+type StepKind = WorkflowStepType | "app";
+const kindOf = (s: WorkflowStep): StepKind => ((!s.type || s.type === "agent") && s.app !== undefined ? "app" : s.type || "agent");
+const FIELD_TYPES = [
+  { value: "string", label: "Text" },
+  { value: "number", label: "Number" },
+  { value: "integer", label: "Whole number" },
+  { value: "boolean", label: "Yes or no" },
+];
+const STEP_TYPES: { value: StepKind; label: string; hint: string; icon: string; flow?: boolean }[] = [
+  { value: "app", label: "App", hint: "One job in one app: read a sheet, update a database or CRM, send a message.", icon: "▦" },
   { value: "agent", label: "Agent", hint: "An agent does the work with its memory, tools and skills.", icon: "" },
-  { value: "if", label: "If", hint: "Checks something and goes one way for yes, another for no.", icon: "?", flow: true },
+  { value: "prompt", label: "Ask the model", hint: "Sorts, scores, extracts or writes from the data, once or for every row. No tools.", icon: "✎" },
+  { value: "if", label: "If", hint: "Goes one way for yes, another for no: the whole run, or every row on its own.", icon: "?", flow: true },
+  { value: "filter", label: "Filter", hint: "Keeps the rows that match, sorts them and limits how many go on.", icon: "≡" },
   { value: "switch", label: "Choose a path", hint: "Picks the one path that fits, such as billing, technical or sales.", icon: "⑂", flow: true },
   { value: "code", label: "Code", hint: "A few lines of Python over the data. No imports, files or network; 3 seconds at most.", icon: "{ }" },
   { value: "api", label: "HTTP API", hint: "Read public JSON or review a write before sending. Runs on the worker.", icon: "↗" },
@@ -1646,6 +1813,8 @@ function defaultConfig(type: WorkflowStepType, earlier: { id: string }[]): Workf
   if (type === "dedup") return { from: "previous", path: "", key: "" };
   if (type === "merge") return { how: "concat", from: earlier.map((e) => e.id) };
   if (type === "sub_workflow") return { from: "previous", workflow_id: "" };
+  if (type === "prompt") return { from: "previous", prompt: "", each: false };
+  if (type === "filter") return { from: "previous", where: [], sort: "", order: "asc", limit: 50 };
   return {};
 }
 
@@ -1682,12 +1851,69 @@ function BlockEditor({
       </div>
     );
   if (step.type === "if") {
+    const cond = cfg.condition || { type: "contains" as const, value: "" };
     return (
-      <div className="wf-field">
-        <span>Go to Yes when</span>
-        <ConditionFields cond={cfg.condition || { type: "contains", value: "" }} onChange={(condition) => set({ condition })} />
-        <span className="faint">Checked against what the connected step hands on. The Yes and No paths get that same text.</span>
-      </div>
+      <>
+        <label className="wf-toggle">
+          <input
+            type="checkbox"
+            checked={!!cfg.each}
+            onChange={(e) => set(e.target.checked ? { each: true, condition: cond.type === "field" ? cond : { type: "field", path: "", op: "not_empty", value: "" } } : { each: undefined, path: undefined })}
+          />
+          Send every row its own way
+        </label>
+        <div className="wf-field">
+          <span>Go to Yes when</span>
+          {cfg.each ? (
+            <div className="wf-adv-grid">
+              <ConditionValue cond={cond} onChange={(condition) => set({ condition })} />
+            </div>
+          ) : (
+            <ConditionFields cond={cond} onChange={(condition) => set({ condition })} />
+          )}
+          <span className="faint">
+            {cfg.each ? "Checked on each row. Yes gets the rows it holds for, No gets the others, and a path without rows doesn't run." : "Checked against what the connected step hands on. The Yes and No paths get that same text."}
+          </span>
+        </div>
+      </>
+    );
+  }
+  if (step.type === "filter") {
+    return (
+      <>
+        {from}
+        <WhereRows where={cfg.where || []} onChange={(where) => set({ where })} />
+        <div className="wf-adv-grid">
+          <label className="wf-field">
+            <span>Sort by field (optional)</span>
+            <input value={cfg.sort || ""} placeholder="e.g. amount" onChange={(e) => set({ sort: e.target.value })} />
+          </label>
+          <div className="wf-field">
+            <span>Order</span>
+            <Select label="Order" value={cfg.order || "asc"} onChange={(v) => set({ order: v as "asc" | "desc" })} options={[{ value: "asc", label: "Smallest first" }, { value: "desc", label: "Largest first" }]} />
+          </div>
+          <label className="wf-field">
+            <span>At most (empty: all)</span>
+            <input type="number" min={0} max={1000} inputMode="numeric" value={cfg.limit || ""} onChange={(e) => set({ limit: Number(e.target.value) || 0 })} />
+          </label>
+        </div>
+      </>
+    );
+  }
+  if (step.type === "prompt") {
+    return (
+      <>
+        {from}
+        <label className="wf-field">
+          <span>What to ask</span>
+          <textarea rows={5} value={cfg.prompt || ""} placeholder="e.g. Score this lead 0-100 and say why" onChange={(e) => set({ prompt: e.target.value })} />
+        </label>
+        <label className="wf-toggle">
+          <input type="checkbox" checked={!!cfg.each} onChange={(e) => set({ each: e.target.checked })} />
+          Ask for every row (at most 50) and add the answer to it
+        </label>
+        <AnswerFields key={step.id} fields={cfg.fields || {}} onChange={(fields) => set({ fields })} />
+      </>
     );
   }
   if (step.type === "switch") {
@@ -2248,8 +2474,8 @@ function PanelBox({ title, onClose, children }: { title: string; onClose: () => 
   );
 }
 
-function AddStep({ mode, at, title, onPick, onClose }: { title?: string; mode: WorkflowMode; at: number; onPick: (t: WorkflowStepType) => void; onClose: () => void }) {
-  const types = STEP_TYPES.filter((t) => t.value === "agent" || mode === "flow" || (!t.flow && BLOCK_MODES.includes(mode) && (t.value !== "merge" || (mode !== "parallel" && at > 0))));
+function AddStep({ mode, at, title, onPick, onClose }: { title?: string; mode: WorkflowMode; at: number; onPick: (t: StepKind) => void; onClose: () => void }) {
+  const types = STEP_TYPES.filter((t) => t.value === "agent" || t.value === "app" || mode === "flow" || (!t.flow && BLOCK_MODES.includes(mode) && (t.value !== "merge" || (mode !== "parallel" && at > 0))));
   return (
     <PanelBox title={title || (mode === "parallel" ? "Add a branch" : mode === "supervisor" ? "Add a worker" : mode === "router" ? "Add a path" : "Add a step")} onClose={onClose}>
       <div className="wf-addlist">

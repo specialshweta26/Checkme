@@ -105,11 +105,37 @@ const PATHS: Record<string, ReactNode> = {
       <path d="M2.5 18.5a4.5 4.5 0 0 1 9 0M13.5 9h7M17.5 6l3 3-3 3" />
     </>
   ),
+  prompt: <path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 19 17h-7l-4.5 3.5V17H5a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 5 5.5ZM8 9.5h8M8 13h5" />,
+  filter: <path d="M4 7h16M7 12h10M10 17h4" />,
+  app: (
+    <>
+      <rect x="4" y="4" width="6.5" height="6.5" rx="1.8" />
+      <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.8" />
+      <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.8" />
+      <path d="M16.75 13.5v6.5M13.5 16.75H20" />
+    </>
+  ),
   plus: <path d="M12 5.5v13M5.5 12h13" />,
   spark: <path d="M12 3.5 13.8 9 19.5 11 13.8 13 12 18.5 10.2 13 4.5 11 10.2 9 12 3.5ZM18.5 16v4M16.5 18h4" />,
 };
 
+/** An app's mark: its initials on a colour of its own, the same everywhere. Works for any app a user names. */
+function AppMark({ app, size }: { app: string; size: number }) {
+  const words = app.trim().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const text = (words.length > 1 ? words[0][0] + words[1][0] : (words[0] || "?").slice(0, 2)).toUpperCase();
+  const hue = Array.from(app.toLowerCase()).reduce((h, c) => (h * 31 + c.codePointAt(0)!) % 360, 7);
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden>
+      <rect x="1" y="1" width="22" height="22" rx="6" fill={`hsl(${hue} 52% 38%)`} />
+      <text x="12" y="16" textAnchor="middle" fontSize="10.5" fontWeight="700" fill="#fff">
+        {text}
+      </text>
+    </svg>
+  );
+}
+
 export function WfIcon({ name, size = 20 }: { name: string; size?: number }) {
+  if (name.startsWith("app:") && name.length > 4) return <AppMark app={name.slice(4)} size={size} />;
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       {PATHS[name] || PATHS.agent}

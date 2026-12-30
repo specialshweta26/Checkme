@@ -23,7 +23,7 @@ MAX_PROMPT = 200_000  # characters, about 50k tokens: room for a pasted spec bes
 TIMEOUT_S = 90
 PER_HOUR = 40
 SAID_BREAK = "\n---\n"
-KEEP = ("id", "name", "role", "instruction", "condition", "output_schema", "for_each", "retry", "type", "config", "after", "on_error")
+KEEP = ("id", "name", "role", "instruction", "condition", "output_schema", "for_each", "retry", "type", "config", "after", "on_error", "app")
 
 # ruff: noqa: E501
 SYSTEM = """You design workflows for a visual builder. Reply with one JSON object and nothing else.
@@ -38,9 +38,10 @@ SYSTEM = """You design workflows for a visual builder. Reply with one JSON objec
  "summary": one or two plain sentences telling the user what you built and when it runs, with anything you assumed. When they also asked a question (how something connects, what is required), answer it here too, in short plain steps,
  "needs": [things the user must connect or fill in before it works, each saying what and where; not things they already have; [] when there is nothing]}
 
+An app step is an agent step with "app": one job in one named app, database or API, such as reading a sheet's rows, looking up a CRM record, sending the message, updating the rows. {"name", "app": the app's name as people say it (Google Sheets, Excel, PostgreSQL, WhatsApp Business, HubSpot, Slack, or the name of one of the user's tools or APIs), "instruction": exactly what to read or change there, "output_schema"? for rows a later step uses, ...}. The user needn't have it yet.
 An agent step: {"name": 2-4 words, "instruction": what to do and what to hand on, "role"?, "agent"?: one of the user's agent names (leave out for the default), "tools"?: [names from the user's tools and APIs, only to limit the step], "knowledge"?: [names of knowledge bases it should search], "hand_over"?: [agent names it may pass part of the work to], "model"?: "fast" for simple steps, "condition"?: {"type": "field", "path": "a.b", "op": "=="|"!="|">"|">="|"<"|"<="|"exists"|"empty"|"not_empty", "value"?} on a field of the result before it, or {"type": "judge", "value": yes/no question a model answers about it}, "for_each"?: {"from": "previous"|"input"}, "retry"?: {"attempts": 2}, "output_schema"?: a JSON Schema with "type", when a step after it reads its fields, "example"?: what it would hand on for your sample_input, as JSON that fits the output_schema; needed on every agent, api and sub_workflow step whose result code or a transform reads}
-In a "flow" the steps are connected freely. Give every step an "id" and "after": a list of what it runs after, each {"from": step id or "trigger", "port"?: branch}. Steps with the same "after" run at the same time; a step after several waits for all of them that run. Two steps only branch, and pass on what they got: {"id", "name", "type": "if", "config": {"condition": a condition as below}} with the ports "yes" and "no", and {"id", "name", "type": "switch", "config": {"instruction": how to choose, "cases": [{"id", "name", "when"}]}} with its case ids as ports. No loops. {"name", "type": "merge", "config": {"how": "concat"|"object"|"zip"}} joins without an agent; an agent step after several steps gets all their outputs. "on_error": "continue" on a step lets the run go on when that step fails.
-A step without an agent, in flow, single, sequential and parallel only: {"name", "type": "transform", "config": {"from": "previous", "pick"?: path, "template"?: "{{field}} ..."}} | {"name", "type": "dedup", "config": {"from": "previous", "key"?: field}} (lets through only items not handled before) | {"name", "type": "sub_workflow", "config": {"workflow": name of another workflow the user has, "from": "previous"}} | {"name", "type": "code", "config": {"code": python without imports; input, prev and steps hold data; last line is the result}}
+In a "flow" the steps are connected freely. Give every step an "id" and "after": a list of what it runs after, each {"from": step id or "trigger", "port"?: branch}. Steps with the same "after" run at the same time; a step after several waits for all of them that run. Two steps only branch, and pass on what they got: {"id", "name", "type": "if", "config": {"condition": a condition as below, "each"?: true}} with the ports "yes" and "no", and {"id", "name", "type": "switch", "config": {"instruction": how to choose, "cases": [{"id", "name", "when"}]}} with its case ids as ports. With "each": true an if takes a list and sends every row its own way by a "field" condition on the row: the yes path gets the rows it holds for, the no path the others, and a path without rows doesn't run. That is how one run sends the valid ones and marks the invalid ones. No loops: steps work on lists. {"name", "type": "merge", "config": {"how": "concat"|"object"|"zip"}} joins without an agent; an agent step after several steps gets all their outputs. "on_error": "continue" on a step lets the run go on when that step fails.
+A step without an agent, in flow, single, sequential and parallel only: {"name", "type": "prompt", "config": {"prompt": what to ask, "each"?: true, "fields"?: {"score": {"type": "integer"}, "why": {"type": "string"}}}} (one question to the model, no tools: classify, score, extract, write a text; with "each" it answers for every row and adds its fields, or "answer", to the row; without "fields" it writes plain text) | {"name", "type": "filter", "config": {"where"?: [field conditions, all must hold], "sort"?: field, "order"?: "asc"|"desc", "limit"?: n}} (keeps, sorts and limits rows) | {"name", "type": "transform", "config": {"from": "previous", "pick"?: path, "template"?: "{{field}} ..."}} | {"name", "type": "dedup", "config": {"from": "previous", "key"?: field}} (lets through only items not handled before) | {"name", "type": "sub_workflow", "config": {"workflow": name of another workflow the user has, "from": "previous"}} | {"name", "type": "code", "config": {"code": python without imports; input, prev and steps hold data; last line is the result; today is the date as YYYY-MM-DD and days_between(start, end) counts days}}
 
 The work first. A workflow does the business's work itself, every time it runs: after a run, something in the real world is different (the order reached the vendor, the customer got the reminder, the exception is on the right desk). Before writing steps, settle for yourself, the way someone who runs that work every day would:
 - what one run handles (an order, an invoice, a patient, a lead, a day's list), what starts it, and which system holds it
@@ -56,7 +57,8 @@ Then build only the steps that work needs.
 - A run can't sleep. Waiting for days, a due date or someone's reply is a schedule: each run finds what is due now from the dates and what was already done, acts on that, and stops for items that are finished. Use dedup on a stable id, or "memory": true, to know what was done.
 - Use what a business already has: its systems, its accounts and the workflow's own memory. Never make the user build or host anything (a callback server, a database or ledger, a queue, a pilot list); what was sent is recorded on the item in its own system, or in memory. Ask in "needs" only for what the work can't run without.
 - Judgement that belongs to a qualified or accountable person (clinical, legal, credit, hiring, a payment, a policy exception) goes to that person with the facts. The workflow collects, checks and passes on; it doesn't decide.
-- Size it the way that person would draw it on a whiteboard: usually 3 to 8 steps, each something they would name (find the orders, check them, send, tell the buyer). Looking for an earlier send, recording this one and noting a failed one belong in the instruction of the step that sends, not in steps or branches of their own. When items in one run need different acts (ask, remind, release, escalate), each act is its own step, told which items it takes; never one step that "processes" everything.
+- Size it the way that person would draw it on a whiteboard: usually 3 to 10 steps, each something they would name (find the orders, check them, send, tell the buyer). Pick the plainest step for each: an app step to read or change a system, prompt to judge or write from data already there, filter to choose rows, code to calculate, and a full agent step only for open work that needs research or several tools. When the rows live in a sheet, table or CRM, writing the outcome back there is an app step of its own, for the ones done and for the ones that failed a check, so the next run skips them. When items in one run need different acts (ask, remind, release, escalate), each act is its own step, told which items it takes; never one step that "processes" everything.
+- A list is handled as rows: read only the ones still to do, limit how many one run takes, check each, send the good ones one way and the rest another. Keep on every row what finds it again (its row number or id). Say which columns or fields are read and written.
 - Matching or comparing amounts, quantities or dates is a code step on fields that a reading step returned through its output_schema, never an agent's reading of them.
 - A run with nothing to do, or an item that isn't its concern, needs no step of its own beyond one short result.
 
@@ -191,6 +193,7 @@ def messages(prompt: str, cat: dict, current: dict | None = None, said: list[str
 def to_body(raw: dict, cat: dict, current: dict | None = None) -> tuple[dict, list[str]]:
     """The model's answer as a workflow body with ids, and the names in it the user doesn't have."""
     missing: list[str] = []
+    unconnected: list[str] = []
     before = {s.get("id"): s for s in (current or {}).get("steps") or []}
 
     def step(s: Any) -> dict:
@@ -204,6 +207,8 @@ def to_body(raw: dict, cat: dict, current: dict | None = None) -> tuple[dict, li
                 missing.append(f"an agent called {s['agent']}")
         out, gone = plugins.apply_names(out, s, cat)
         missing.extend(gone)
+        if s.get("app") and not (plugins.find(cat["tools"], s["app"]) or plugins.find(cat["apis"], s["app"])):
+            unconnected.append(str(s["app"])[:60])
         old = before.get(out.get("id")) or {}
         if out.get("type") == "sub_workflow" and isinstance(out.get("config"), dict) and out["config"].get("workflow"):
             row = plugins.find(cat.get("workflows") or [], out["config"].pop("workflow"))
@@ -244,6 +249,7 @@ def to_body(raw: dict, cat: dict, current: dict | None = None) -> tuple[dict, li
         }
     if options:
         body["options"] = options
+    body["_apps"] = list(dict.fromkeys(unconnected))
     return body, list(dict.fromkeys(missing))
 
 
@@ -264,7 +270,7 @@ async def _ask(db: AsyncSession, user: User, msgs: list[dict]) -> dict:
     return out
 
 
-TRIED = ("code", "transform", "merge")  # blocks that only work on data, so trying them does nothing outside
+TRIED = ("code", "transform", "merge", "filter")  # blocks that only work on data, so trying them does nothing outside
 
 
 async def _weak(cleaned: dict, raw: dict, current: dict | None) -> str:
@@ -304,7 +310,7 @@ async def _trial(steps: list[dict], raw_steps: list[dict], sample: str) -> str:
     by = {s["id"]: s for s in steps}
     for s in steps:
         reads = [by[e["from"]] for e in s.get("after") or [] if e["from"] in by]
-        for r in reads if s.get("type") in ("code", "transform") else []:
+        for r in reads if s.get("type") in ("code", "transform", "filter") or (s.get("config") or {}).get("each") else []:
             if (r.get("type") or "agent") not in (*TRIED, *flow.BRANCHING, "dedup") and examples[r["id"]] in (None, ""):
                 return f'"{s["name"]}" reads what "{r["name"]}" hands on. Give "{r["name"]}" an "example" of that, so it can be tried.'
     wrong: list[str] = []
@@ -454,6 +460,7 @@ async def draft(db: AsyncSession, user: User, prompt: str, current: dict | None 
             raise DraftError("The model couldn't be reached to build this. Try again in a moment.") from exc
         try:
             body, missing = to_body(raw, cat, current)
+            apps = body.pop("_apps", [])
             cleaned = service.clean_workflow(body)
             await service.check_agents(db, user, cleaned)
         except (service.WorkflowError, TypeError, AttributeError) as exc:
@@ -471,6 +478,8 @@ async def draft(db: AsyncSession, user: User, prompt: str, current: dict | None 
                     {"role": "user", "content": f"That wouldn't work: {weak} Send the whole corrected JSON."}]  # fmt: skip
             continue
         needs = [str(n).strip()[:300] for n in raw.get("needs") or [] if str(n).strip()][:6] if isinstance(raw.get("needs"), list) else []
+        said_needs = " ".join(needs).lower()
+        needs += [f"Connect {a} under Connectors, or add it under API connections." for a in apps[:6] if a.lower() not in said_needs]
         needs += [f"No match for {m}; that step uses whatever its agent has." for m in missing[:4]]
         # The checked steps, so the canvas gets the ids and defaults the builder will save.
         body = {**body, **{k: cleaned[k] for k in ("mode", "steps", "trigger", "merge") if cleaned.get(k)}}

@@ -390,6 +390,7 @@ def _int(value, default: int) -> int:
         return default
 
 
+FIELD_TYPES = ("string", "number", "integer", "boolean", "array", "object")
 _REF = re.compile(r"[A-Za-z0-9_.-]{1,40}")
 
 
@@ -459,7 +460,39 @@ def clean_block(kind: str, raw, index: int) -> dict:
         cond = clean_condition(cfg.get("condition"))
         if not cond:
             raise WorkflowError(f"{where}: say what the If checks.")
+        if cfg.get("each") is True:
+            if cond["type"] != "field":
+                raise WorkflowError(f"{where}: to send each row its own way, the If has to check a field of the row. Put a prompt or code step before it that adds one.")
+            return {"condition": cond, "each": True, "path": _path(cfg.get("path"), f"{where}'s path")}
         return {"condition": cond}
+    if kind == "filter":
+        raw_where = cfg.get("where") or []
+        wheres = [clean_condition(c) for c in (raw_where if isinstance(raw_where, list) else [raw_where])[:8]]
+        if any(c and c["type"] != "field" for c in wheres):
+            raise WorkflowError(f"{where}: a filter checks fields of each row.")
+        out = {"from": _ref(cfg.get("from"), f"{where}'s source"), "path": _path(cfg.get("path"), f"{where}'s path"),
+               "where": [c for c in wheres if c], "sort": _path(cfg.get("sort"), f"{where}'s sort"),
+               "order": "desc" if cfg.get("order") == "desc" else "asc", "limit": max(0, min(_int(cfg.get("limit"), 0), blocks.MAX_ROWS))}  # fmt: skip
+        if not (out["where"] or out["sort"] or out["limit"]):
+            raise WorkflowError(f"{where}: say which rows to keep, how to sort them or how many.")
+        return out
+    if kind == "prompt":
+        prompt = _text(cfg.get("prompt"), MAX_INSTRUCTION)
+        if not prompt:
+            raise WorkflowError(f"{where}: write what to ask the model.")
+        fields = cfg.get("fields") or {}
+        if not isinstance(fields, dict):
+            raise WorkflowError(f"{where}: fields must map names to types.")
+        clean_fields = {}
+        for key, spec in list(fields.items())[:20]:
+            spec = spec if isinstance(spec, dict) else {"type": str(spec or "string")}
+            if not _REF.fullmatch(str(key)) or spec.get("type") not in FIELD_TYPES:
+                raise WorkflowError(f"{where}: a field needs a simple name and one of the types {', '.join(FIELD_TYPES)}.")
+            clean_fields[str(key)] = {k: v for k, v in spec.items() if k in ("type", "enum", "description", "items")}
+        if len(json.dumps(clean_fields)) > 6000:
+            raise WorkflowError(f"{where}: the fields are too long.")
+        return {"from": _ref(cfg.get("from"), f"{where}'s source"), "path": _path(cfg.get("path"), f"{where}'s path"), "prompt": prompt,
+                "each": cfg.get("each") is True, **({"fields": clean_fields} if clean_fields else {})}  # fmt: skip
     if kind == "switch":
         from app.workflows.flow import MAX_CASES
 
@@ -517,6 +550,7 @@ def clean_step(raw: dict, index: int, *, free: bool = False) -> dict:
         "agent_id": _agent_ref(raw.get("agent_id")),
         "role": _text(raw.get("role"), 1000),
         "instruction": instruction,
+        **({"app": _text(raw.get("app"), 60)} if _text(raw.get("app"), 60) else {}),  # the one app this step works in
         **({"scope": clean_scope(raw.get("scope"))} if clean_scope(raw.get("scope")) else {}),
         **{k: v for k, v in (
             ("condition", clean_condition(raw.get("condition"))),
@@ -913,7 +947,10 @@ def template_body(key: str) -> dict:
     t = templates.get_template(key)
     if t is None:
         raise WorkflowError("Unknown template.")
+    # One that starts by itself and works in the user's apps stays off until they have connected those and turn it on.
+    waits = (t.get("trigger") or {}).get("type", "manual") != "manual" and any(s.get("app") for s in t["steps"])
     return {
+        "enabled": not waits,
         "name": t["name"],
         "description": t["summary"],
         "mode": t["mode"],

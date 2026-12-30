@@ -29,7 +29,7 @@ from app.workflows import flow, plugins, service, templates
 SLUG = "__lumio_workflows__"
 CREATE, UPDATE, ENABLE = "workflow_create", "workflow_update", "workflow_enable"
 _STEP_KEYS = ("id", "name", "role", "instruction", "agent_id", "scope", "condition", "output_schema", "for_each", "retry",
-              "type", "config", "handoff", "after", "on_error")
+              "type", "config", "handoff", "after", "on_error", "app")
 DELIVER_KEYS = ("on", "email", "channel", "channels")  # never a webhook address: those are typed on the page
 
 
@@ -144,7 +144,7 @@ def plain_steps(body: dict, agents: list) -> list[dict]:
             out.append({"name": s.get("name") or f"Step {i + 1}", "type": s["type"], "who": "No agent", "does": describe(s)[:240], "extras": extras})
         else:
             out.append({"name": s.get("name") or f"Step {i + 1}", "who": names.get(str(s.get("agent_id") or ""), "Chief"),
-                        "does": (s.get("instruction") or "")[:240], "extras": extras})  # fmt: skip
+                        "does": (s.get("instruction") or "")[:240], "extras": extras, **({"app": s["app"]} if s.get("app") else {})})  # fmt: skip
         if runs_after:  # for the card's picture
             out[-1].update(id=s.get("id"), after=[e["from"] for e in s.get("after") or []])
     return out

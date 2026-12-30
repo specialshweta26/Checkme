@@ -58,7 +58,7 @@ export const STATUS_WORD: Record<string, string> = {
   awaiting_approval: "Waiting for your OK",
 };
 const STATUS_MARK: Record<string, string> = { succeeded: "✓", failed: "!", needs_approval: "?", waiting_approval: "?", skipped: "–" };
-const BLOCK_WORD: Record<string, string> = { api: "HTTP API", code: "Code", transform: "Transform", dedup: "Skip seen items", sub_workflow: "Run a workflow", merge: "Merge", if: "If", switch: "Choose a path" };
+const BLOCK_WORD: Record<string, string> = { prompt: "Ask the model", filter: "Filter", api: "HTTP API", code: "Code", transform: "Transform", dedup: "Skip seen items", sub_workflow: "Run a workflow", merge: "Merge", if: "If", switch: "Choose a path" };
 const TRIGGER_WORD: Record<string, string> = { manual: "Run by hand", schedule: "Schedule", webhook: "Webhook", mail: "New mail", meeting: "Before a meeting", page: "Page change" };
 
 const width = (n: Node) => (n.agent ? AW : TW);
@@ -79,14 +79,15 @@ function graph(wf: Workflow, agentName: (id?: string | null) => string): { nodes
   const ids = steps.map((s, i) => s.id || `s${i + 1}`);
   const live = reachable(steps);
   steps.forEach((s, i) => {
-    const agent = !s.type || s.type === "agent";
+    const app = s.app !== undefined && (!s.type || s.type === "agent"); // one job in one app: a tile, not an agent
+    const agent = !app && (!s.type || s.type === "agent");
     const tags = [
       ...(s.condition ? ["if"] : []),
-      ...(s.for_each ? ["each item"] : []),
+      ...(s.for_each || s.config?.each ? ["each row"] : []),
       ...(s.output_schema ? ["fields"] : []),
       ...(s.retry ? [`retry ×${s.retry.attempts}`] : []),
     ];
-    nodes.push({ id: ids[i], kind: "step", agent, icon: agent ? "agent" : s.type!, title: s.name || `Step ${i + 1}`, sub: agent ? agentName(s.agent_id) : s.name && s.name !== BLOCK_WORD[s.type!] ? BLOCK_WORD[s.type!] || s.type! : "", step: s, index: i, tags, ports: wf.mode === "flow" ? portsOf(s) : [], loose: wf.mode === "flow" && !live.has(ids[i]) });
+    nodes.push({ id: ids[i], kind: "step", agent, icon: app ? (s.app ? `app:${s.app}` : "app") : agent ? "agent" : s.type!, title: s.name || `Step ${i + 1}`, sub: app ? s.app || "Choose an app" : agent ? agentName(s.agent_id) : s.name && s.name !== BLOCK_WORD[s.type!] ? BLOCK_WORD[s.type!] || s.type! : "", step: s, index: i, tags, ports: wf.mode === "flow" ? portsOf(s) : [], loose: wf.mode === "flow" && !live.has(ids[i]) });
   });
   const cond = (s: WorkflowStep) => (s.condition ? `if ${s.condition.type === "field" ? s.condition.path : s.condition.value}`.slice(0, 22) : undefined);
   if (wf.mode === "flow") {

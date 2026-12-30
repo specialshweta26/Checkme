@@ -160,6 +160,8 @@ async def run(*, name: str, steps: list[dict], recs: list[dict], run_input: str,
             return "taken"
         src = rec_of[edge["from"]]
         st = src["status"]
+        if st == "succeeded" and src.get("split") is not None:
+            return "taken" if src["split"].get(edge.get("port")) else "not_taken"  # each row went its own way
         if st == "succeeded":
             return "taken" if src.get("port") is None or src["port"] == edge.get("port") else "not_taken"
         if st == "skipped":
@@ -175,7 +177,9 @@ async def run(*, name: str, steps: list[dict], recs: list[dict], run_input: str,
             if e["from"] == TRIGGER or state(e) != "taken":
                 continue
             src = rec_of[e["from"]]
-            if src["status"] == "skipped" or spec_of[src["id"]].get("type") in BRANCHING:
+            if src["status"] == "succeeded" and src.get("split") is not None:
+                found = [_side(src, e.get("port") or "")]
+            elif src["status"] == "skipped" or spec_of[src["id"]].get("type") in BRANCHING:
                 found = inputs(src["id"])
             elif src["status"] == "failed":
                 found = [{**src, "output": f"(this step failed: {src.get('error') or 'no reason given'})", "data": None}]
@@ -196,7 +200,7 @@ async def run(*, name: str, steps: list[dict], recs: list[dict], run_input: str,
 
     async def do(spec: dict, rec: dict, number: int) -> bool:
         found = inputs(spec["id"])
-        if len(found) > 1 and all(rec_of[f["id"]]["status"] == "failed" for f in found):
+        if len(found) > 1 and all(f["status"] == "failed" for f in found):
             rec.update(status="failed", error="Every step connected to it failed.")
             await changed()
             return False
@@ -205,7 +209,7 @@ async def run(*, name: str, steps: list[dict], recs: list[dict], run_input: str,
             return True
         if spec.get("type") in BRANCHING:
             await _decide(engine, name, spec, rec, prev, run_input, decide, changed)
-            return True
+            return rec["status"] != "failed"
         above = ancestors(steps, spec["id"])
         return await run_one(number, spec, rec, f"step {number + 1} of {len(steps)}", prev, untrusted or bool(found),
                              before=[r for r in recs if r["id"] in above], inputs=found,
@@ -272,7 +276,9 @@ def _output(steps: list[dict], rec_of: dict, inputs, state) -> str:
     found: list[dict] = []
     for s in ends:
         rec = rec_of[s["id"]]
-        if rec["status"] == "skipped" or s.get("type") in BRANCHING:
+        if rec.get("split") is not None and rec["status"] == "succeeded":
+            got = [_side(rec, p) for p in ("yes", "no") if rec["split"].get(p)] or [{**rec, "output": "There was nothing to handle this time."}]
+        elif rec["status"] == "skipped" or s.get("type") in BRANCHING:
             got = inputs(s["id"])
         elif rec["status"] == "failed":
             got = [{**rec, "output": f"(this step failed: {rec.get('error') or 'no reason given'})"}]
@@ -284,6 +290,15 @@ def _output(steps: list[dict], rec_of: dict, inputs, state) -> str:
     if len(found) == 1:
         return found[0].get("output") or ""
     return "\n\n".join(f"## {f['name']}\n\n{f.get('output') or ''}" for f in found)
+
+
+def _side(rec: dict, port: str) -> dict:
+    """The rows an If sent one way, as a step's output."""
+    from app.workflows import blocks
+
+    rows = (rec.get("split") or {}).get(port) or []
+    res = blocks._out(rows)
+    return {"id": f"{rec['id']}:{port}", "name": f"{rec.get('name')} ({port.capitalize()})", "status": "succeeded", "output": res["text"], "data": rows}
 
 
 def leads(steps: list[dict], step: dict) -> list[dict]:
@@ -303,7 +318,7 @@ def clashing_ends(steps: list[dict]) -> tuple[dict, dict] | None:
     by = {s["id"]: s for s in steps}
     read = {e["from"] for s in steps for e in s.get("after") or []}
     ends = [s for s in steps if s["id"] not in read]
-    for q in (s for s in steps if s.get("type") in BRANCHING):
+    for q in (s for s in steps if s.get("type") in BRANCHING and not (s.get("config") or {}).get("each")):
         ran: dict[str, set[str]] = {}
         for port in ports(q):
             on: set[str] = {TRIGGER}
@@ -332,6 +347,20 @@ async def _decide(engine, name: str, spec: dict, rec: dict, prev: dict | None, r
     await changed()
     t0 = time.monotonic()
     text = engine.passed_on(prev) if prev else run_input
+    if spec["type"] == "if" and cfg.get("each"):
+        from app.workflows import blocks
+
+        try:
+            rows = blocks.rows_of(blocks.value_of(prev) if prev else blocks.input_value(run_input), cfg.get("path") or "", what="This If")
+            yes, no = await blocks.keep(rows, cfg.get("condition"))
+        except (blocks.BlockError, ValueError) as exc:
+            rec.update(status="failed", error=str(exc)[:800], finished_at=engine._now())
+            await changed()
+            return
+        rec.update(status="succeeded", split={"yes": yes, "no": no}, output=f"{len(yes)} yes, {len(no)} no", finished_at=engine._now(),
+                   duration_ms=int((time.monotonic() - t0) * 1000))  # fmt: skip
+        await changed()
+        return
     if spec["type"] == "if":
         ok, why = await engine.condition_holds(cfg.get("condition") or {}, text, prev.get("data") if prev else None, decide)
         port, label = ("yes", "Yes") if ok else ("no", "No")
