@@ -20,7 +20,7 @@ import os
 import sys
 from typing import Any
 
-MAX_CODE = 4000  # characters
+MAX_CODE = 12_000  # characters: a full invoice match fits; time and memory are what keep a step small
 TIMEOUT_S = 5.0  # wall clock for the whole child process
 CPU_S = 3  # CPU seconds
 MEMORY_MB = 256
@@ -46,7 +46,7 @@ def check(code: str) -> ast.Module:
     if not code.strip():
         raise CodeError("The code step is empty.")
     if len(code) > MAX_CODE:
-        raise CodeError(f"The code is longer than {MAX_CODE} characters.")
+        raise CodeError(f"The code is longer than {MAX_CODE:,} characters. Make it shorter, or split it into two code steps.")
     try:
         tree = ast.parse(code, mode="exec")
         compile(tree, "<code step>", "exec")  # finds what parsing doesn't, such as a return outside a function

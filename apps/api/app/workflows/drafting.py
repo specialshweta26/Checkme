@@ -54,6 +54,7 @@ Then build only the steps that work needs.
 - Sending, changing or paying is a step that does it. Such a step stops by itself, shows the user exactly what it will do, and goes on when they say yes, so never leave the act out, stop at a draft, or add a step that asks for permission. Say in its instruction what it must check first, and to act once per item.
 - Work that keeps coming needs a trigger that finds it: when the request gives no time or event, pick the one that work normally has (a webhook when a system can announce it, else a schedule that looks for what is new or due) and say so in "summary". Manual is for work a person starts with something in hand.
 - A run can't sleep. Waiting for days, a due date or someone's reply is a schedule: each run finds what is due now from the dates and what was already done, acts on that, and stops for items that are finished. Use dedup on a stable id, or "memory": true, to know what was done.
+- Use what a business already has: its systems, its accounts and the workflow's own memory. Never make the user build or host anything (a callback server, a database or ledger, a queue, a pilot list); what was sent is recorded on the item in its own system, or in memory. Ask in "needs" only for what the work can't run without.
 - Judgement that belongs to a qualified or accountable person (clinical, legal, credit, hiring, a payment, a policy exception) goes to that person with the facts. The workflow collects, checks and passes on; it doesn't decide.
 - Size it the way that person would draw it on a whiteboard: usually 3 to 8 steps, each something they would name (find the orders, check them, send, tell the buyer). Looking for an earlier send, recording this one and noting a failed one belong in the instruction of the step that sends, not in steps or branches of their own. When items in one run need different acts (ask, remind, release, escalate), each act is its own step, told which items it takes; never one step that "processes" everything.
 - Matching or comparing amounts, quantities or dates is a code step on fields that a reading step returned through its output_schema, never an agent's reading of them.
@@ -162,7 +163,7 @@ def messages(prompt: str, cat: dict, current: dict | None = None, said: list[str
     if said:
         text += (
             "The user's own messages in this chat, oldest first. They decide what is wanted. The request after them is an assistant's "
-            "note of it: use the details it adds, and where it turns the work into a plan, a proposal or something narrower than "
+            "note of it: use the facts it adds from the chat, leave out machinery, limits and phases the user never mentioned, and where it turns the work into a plan, a proposal or something narrower than "
             f"they asked, follow the user.\n{engine._data_block('user_said', 'the user', SAID_BREAK.join(said))}\n\n"
         )
     text += engine._data_block("request", "what to build" if not current else "what to change", prompt)
