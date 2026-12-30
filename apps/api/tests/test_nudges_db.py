@@ -249,7 +249,8 @@ async def test_waiting_work(factory, pushes):
                         updated_at=NOON - timedelta(hours=1)))  # fmt: skip
         await db.commit()
     assert await _scan(factory, user, NOON) == 1
-    assert [n.title for n in await _mine(factory, user)] == ["Waiting for your OK: Email the landlord"]
+    rows = await _mine(factory, user)
+    assert [n.title for n in rows] == ["Waiting for your OK: Email the landlord"] and rows[0].href.startswith("/needs?job=")  # that item, not the list
     assert await _scan(factory, user, NOON + timedelta(hours=1)) == 0
 
 
@@ -295,3 +296,19 @@ async def test_the_same_reminder_asked_for_twice_comes_once(factory):
         assert (await service.set_reminder(db, user, "cook dinner", LATE)).id == first.id
         assert (await service.set_reminder(db, user, "Call mom", LATE)).id != first.id
         assert (await service.set_reminder(db, user, "Cook dinner", LATE + timedelta(days=1))).id != first.id
+
+
+async def test_the_page_can_ask_what_a_notification_was_about(factory):
+    from fastapi import HTTPException
+
+    from app.nudges import engine, routes, service
+
+    user, other = await _user(factory), await _user(factory)
+    async with factory() as db:
+        nid = (await service.set_reminder(db, user, "Record my weight", NOON, href="/chat?conversation=abc")).id
+    await engine.send_due(factory, NOON)
+    async with factory() as db:
+        got = (await routes.one(nid, user=user, db=db))["nudge"]
+        assert got["title"] == "Record my weight" and got["href"] == f"/chat?c=abc&nudge={nid}" and got["seen"]
+        with pytest.raises(HTTPException):
+            await routes.one(nid, user=other, db=db)

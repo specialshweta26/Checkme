@@ -4250,7 +4250,9 @@ def harness_tools(ctx: RunContext) -> list[StructuredTool]:
         """Propose a new workflow: it is saved as a draft that is off and can't run, and the user turns it on with Save &
         enable on the proposal card (never say it's on before that). request: everything the user asked for, in their own
         words and complete: when it starts, what happens in each case, what runs at the same time, who or which app does
-        it, where the result goes, what must not happen, plus any detail from this conversation it depends on. Don't
+        it, where the result goes, what must not happen, plus any detail from this conversation it depends on. Ask for the
+        workflow that does the work ("send approved orders to vendors"), also when they say plan, brainstorm or how; never for
+        one that assesses, proposes or drafts it, and add no limits they didn't ask for. Don't
         design the steps yourself: the builder does that, tries them and checks them against the request, which can take
         half a minute. Call it once; call workflow_update to change the result. template: a key from workflow_templates, only
         when the user wants that ready-made one; request then says what to change in it. options: {approve_before_run, budget:

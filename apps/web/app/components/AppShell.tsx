@@ -33,7 +33,7 @@ import { syncPush } from "../push";
 import { AUTOMATIONS, IconAuto, PAGES, PROFILE_GROUPS, type Nav } from "./pages";
 import { BoardIcon } from "./TaskBoard";
 import { AgentAvatar } from "./AgentAvatar";
-import { BellNudges, markNudgesSeen, useNudges, type Nudge } from "./Nudges";
+import { BellNudges, markNudgesSeen, NudgeContext, useNudges, type Nudge } from "./Nudges";
 
 // Pages in the Profile menu, so Profile is lit while one is open.
 const PROFILE_PAGES: Nav[] = ["profile", "admin", ...PROFILE_GROUPS.flatMap(([, pages]) => pages)];
@@ -744,6 +744,7 @@ export function AppShell({
             <NotifyBell count={badge} items={alerts} toast={toast} open={alertsOpen} onToggle={toggleAlerts} nudges={nudgeData.nudges} unseenNudges={nudgeData.unseen} />
           </div>
         </header>
+        <NudgeContext latest={nudgeData.nudges[0]} />
         <PanelContext.Provider value={{ open: openPanel, current: panel }}>{children}</PanelContext.Provider>
         <nav className="phone-tabs" aria-label="Lumio">
           {menu.slice(0, 3).map((m) => (

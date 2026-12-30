@@ -22,6 +22,7 @@ log = logging.getLogger(__name__)
 MAX_PROMPT = 200_000  # characters, about 50k tokens: room for a pasted spec beside the rules and the reply in a 128k context
 TIMEOUT_S = 90
 PER_HOUR = 40
+SAID_BREAK = "\n---\n"
 KEEP = ("id", "name", "role", "instruction", "condition", "output_schema", "for_each", "retry", "type", "config", "after", "on_error")
 
 # ruff: noqa: E501
@@ -34,12 +35,27 @@ SYSTEM = """You design workflows for a visual builder. Reply with one JSON objec
  "merge": {"name", "instruction", "role"?, "agent"?} only for parallel (how to combine), router (how to choose) and supervisor (the goal),
  "options": {"memory": true when a later run needs what an earlier one found, "deliver": {"on": "always"|"success"|"failure", "email": true, "channels": [channel ids]}},
  "sample_input": what one real run would start with, exactly as it arrives: a person types or pastes ordinary words, a mail is its text, a webhook sends JSON; "" when the trigger brings nothing,
- "summary": one or two plain sentences telling the user what you built,
- "needs": [short things the user must connect or fill in before it works; not things they already have; [] when there is nothing]}
+ "summary": one or two plain sentences telling the user what you built and when it runs, with anything you assumed. When they also asked a question (how something connects, what is required), answer it here too, in short plain steps,
+ "needs": [things the user must connect or fill in before it works, each saying what and where; not things they already have; [] when there is nothing]}
 
 An agent step: {"name": 2-4 words, "instruction": what to do and what to hand on, "role"?, "agent"?: one of the user's agent names (leave out for the default), "tools"?: [names from the user's tools and APIs, only to limit the step], "knowledge"?: [names of knowledge bases it should search], "hand_over"?: [agent names it may pass part of the work to], "model"?: "fast" for simple steps, "condition"?: {"type": "field", "path": "a.b", "op": "=="|"!="|">"|">="|"<"|"<="|"exists"|"empty"|"not_empty", "value"?} on a field of the result before it, or {"type": "judge", "value": yes/no question a model answers about it}, "for_each"?: {"from": "previous"|"input"}, "retry"?: {"attempts": 2}, "output_schema"?: a JSON Schema with "type", when a step after it reads its fields, "example"?: what it would hand on for your sample_input, as JSON that fits the output_schema; needed on every agent, api and sub_workflow step whose result code or a transform reads}
 In a "flow" the steps are connected freely. Give every step an "id" and "after": a list of what it runs after, each {"from": step id or "trigger", "port"?: branch}. Steps with the same "after" run at the same time; a step after several waits for all of them that run. Two steps only branch, and pass on what they got: {"id", "name", "type": "if", "config": {"condition": a condition as below}} with the ports "yes" and "no", and {"id", "name", "type": "switch", "config": {"instruction": how to choose, "cases": [{"id", "name", "when"}]}} with its case ids as ports. No loops. {"name", "type": "merge", "config": {"how": "concat"|"object"|"zip"}} joins without an agent; an agent step after several steps gets all their outputs. "on_error": "continue" on a step lets the run go on when that step fails.
 A step without an agent, in flow, single, sequential and parallel only: {"name", "type": "transform", "config": {"from": "previous", "pick"?: path, "template"?: "{{field}} ..."}} | {"name", "type": "dedup", "config": {"from": "previous", "key"?: field}} (lets through only items not handled before) | {"name", "type": "sub_workflow", "config": {"workflow": name of another workflow the user has, "from": "previous"}} | {"name", "type": "code", "config": {"code": python without imports; input, prev and steps hold data; last line is the result}}
+
+The work first. A workflow does the business's work itself, every time it runs: after a run, something in the real world is different (the order reached the vendor, the customer got the reminder, the exception is on the right desk). Before writing steps, settle for yourself, the way someone who runs that work every day would:
+- what one run handles (an order, an invoice, a patient, a lead, a day's list), what starts it, and which system holds it
+- what must be true before acting on it, and which records tell
+- the act itself: who gets what, through which channel or system
+- how the same item is not handled twice, and what the system of record should say afterwards
+- what goes wrong most often (a missing contact, a mismatch, no reply) and which person it goes to
+Then build only the steps that work needs.
+- A request to plan, think through, explain, brainstorm or "make a workflow for" some work is a request for the workflow that does that work. Steps never research, assess, propose, design, review or save the workflow or its integrations: that thinking is yours, now, and what the user has to know or set up goes in "summary" and "needs". Research is a step only when its findings are what each run is for.
+- A system the user doesn't have yet is no reason to plan instead: write the step as if it is connected and put connecting it in "needs". Say where: an app is connected under Connectors; a service with only an API is added under API connections with its address and key. The user's linked channels reach the user only. Messages to customers, vendors, patients or staff go through a business account or app that is connected as a tool.
+- Sending, changing or paying is a step that does it. Such a step stops by itself, shows the user exactly what it will do, and goes on when they say yes, so never leave the act out, stop at a draft, or add a step that asks for permission. Say in its instruction what it must check first, and to act once per item.
+- Work that keeps coming needs a trigger that finds it: when the request gives no time or event, pick the one that work normally has (a webhook when a system can announce it, else a schedule that looks for what is new or due) and say so in "summary". Manual is for work a person starts with something in hand.
+- A run can't sleep. Waiting for days, a due date or someone's reply is a schedule: each run finds what is due now from the dates and what was already done, acts on that, and stops for items that are finished. Use dedup on a stable id, or "memory": true, to know what was done.
+- Judgement that belongs to a qualified or accountable person (clinical, legal, credit, hiring, a payment, a policy exception) goes to that person with the facts. The workflow collects, checks and passes on; it doesn't decide.
+- A run with nothing to do, or an item that isn't its concern, needs no step of its own beyond one short result.
 
 Rules:
 - For public HTTPS JSON data, use a separate {"name":"Read items","type":"api","config":{"method":"GET","url":"https://example.com/items"}} per source. Use only URLs supplied by the user. For credentials use connected tools. Never embed secrets.
@@ -54,9 +70,9 @@ Rules:
 - The person gets only what the last step on the path wrote. When something they asked for is written earlier (a note, a draft, a table), the last step has to hand it on in full, and its instruction says so; or let one step write it all.
 - Things the request wants done at the same time are separate steps with the same "after".
 - Use "flow" when the work branches, joins or splits in any way, "sequential" for a plain chain, and "supervisor" only when the plan can't be known ahead. A workflow that is already a flow stays one: keep the "after" of steps the change doesn't touch, and reconnect the ones around a step you add or remove.
-- The trigger is what the request says starts it. "When X comes in / arrives / happens" is never manual: use mail when it comes by email from a sender, domain or name the request gives, page for a change on a web page, and otherwise webhook, with a line in "needs" on what should call it. Manual only when nothing says when it runs.
+- When the request says what starts it, the trigger is that. "When X comes in / arrives / happens" is never manual: use mail when it comes by email from a sender, domain or name the request gives, page for a change on a web page, and otherwise webhook, with a line in "needs" on what should call it.
 - One step per distinct job, so each can be seen, changed and retried on its own: looking something up, deciding or drafting, and acting or asking are separate steps. Don't fold them into one, and don't split a single job.
-- When the user must choose or approve before something happens, the last step lays out the facts and the choices in a short message to them, delivered on the channel they named. Never have a step take the action itself before they answer.
+- When the user must choose between options before something happens, the last step lays out the facts and the choices in a short message to them, delivered on the channel they named. Never have a step pick for them.
 - Agents have web search, a browser, files, a computer and the user's connected apps. Write each instruction for an agent that sees only the run's input and the outputs of the steps connected to it.
 - End an instruction whose result people read with: lead with a one-line result, then the details in short bullets or a table, no raw JSON or raw links.
 - Sending the finished result to the user is options.deliver, not a step. A message to someone else is a step.
@@ -73,6 +89,8 @@ First fill "asked" from the request alone, one entry for each separate piece of 
 Then walk one run through the draft for each different case the request describes, including the case where nothing is found or needed. A step only sees the results of the steps it runs after, plus the run's input. A step whose "condition" isn't met is skipped, and the result of a run is what the last steps that ran wrote. In mode "sequential" steps run one after another; in a "flow" the steps with the same "after" run at the same time.
 
 A problem is only one of these:
+- after a run the work the person wants done still isn't done: the steps plan, assess, research, propose or document it, or stop at a draft, where the person wanted it to happen. A step that sends or changes something asks the person for their yes by itself, so the acting step belongs in the draft
+- it would handle the same item twice when it runs again, or act on one that is missing what it needs
 - something the request asks for is missing, or happens in the wrong case or order
 - in some case the person would get nothing or raw data where they asked for a written result
 - something the request wants written is made by a step that others follow, and the last step's instruction doesn't say to include it in full, so the person never sees it
@@ -132,12 +150,18 @@ def _named(body: dict, cat: dict) -> dict:
     return out
 
 
-def messages(prompt: str, cat: dict, current: dict | None = None) -> list[dict]:
+def messages(prompt: str, cat: dict, current: dict | None = None, said: list[str] | None = None) -> list[dict]:
     text = f"What the user has (JSON):\n{json.dumps(_have(cat), ensure_ascii=False)}\n\n"
     if current:
         text += (
             "The workflow open in the canvas (JSON). Change only what the request asks for, keep every other step and its "
             f"id, and return the whole workflow:\n{json.dumps(_named(current, cat), ensure_ascii=False)}\n\n"
+        )
+    if said:
+        text += (
+            "The user's own messages in this chat, oldest first. They decide what is wanted. The request after them is an assistant's "
+            "note of it: use the details it adds, and where it turns the work into a plan, a proposal or something narrower than "
+            f"they asked, follow the user.\n{engine._data_block('user_said', 'the user', SAID_BREAK.join(said))}\n\n"
         )
     text += engine._data_block("request", "what to build" if not current else "what to change", prompt)
     return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}]
@@ -386,15 +410,16 @@ def _in_turn(asked: Any, cleaned: dict) -> list[str]:
     return out[:4]
 
 
-async def draft(db: AsyncSession, user: User, prompt: str, current: dict | None = None, *, ask=None) -> dict:
-    """{"body", "summary", "needs"} for a prompt. The body has passed the builder's checks. ``ask`` is for tests."""
+async def draft(db: AsyncSession, user: User, prompt: str, current: dict | None = None, *, said: list[str] | None = None, ask=None) -> dict:
+    """{"body", "summary", "needs"} for a prompt. The body has passed the builder's checks. ``said`` is what the user
+    wrote in the chat the prompt was made from. ``ask`` is for tests."""
     prompt = (prompt or "").strip()
     if len(prompt) > MAX_PROMPT:
         raise DraftError(f"That is {len(prompt):,} characters; the most is {MAX_PROMPT:,}. Shorten it, or put the details in a knowledge base.")
     if not prompt:
         raise DraftError("Say what the workflow should do.")
     cat = await plugins.catalog(db, user)
-    msgs = messages(prompt, cat, current)
+    msgs = messages(prompt, cat, current, said)
     call = ask or (lambda m: _ask(db, user, m))
     problem = ""
     for tries_left in (2, 1, 0):  # told what was wrong each time
@@ -418,17 +443,17 @@ async def draft(db: AsyncSession, user: User, prompt: str, current: dict | None 
         _read_by_people(cleaned, current)
         weak = await _weak(cleaned, raw, current)
         if not weak and tries_left:
-            weak = await _missed(messages(prompt, cat, current)[1]["content"], cleaned, call)
+            weak = await _missed(messages(prompt, cat, current, said)[1]["content"], cleaned, call)
         if weak and tries_left:
             log.info("workflow draft sent back: %s", weak[:200])
             msgs = [*msgs, {"role": "assistant", "content": json.dumps(raw, ensure_ascii=False)[:12000]},
                     {"role": "user", "content": f"That wouldn't work: {weak} Send the whole corrected JSON."}]  # fmt: skip
             continue
-        needs = [str(n).strip()[:200] for n in raw.get("needs") or [] if str(n).strip()][:6] if isinstance(raw.get("needs"), list) else []
+        needs = [str(n).strip()[:300] for n in raw.get("needs") or [] if str(n).strip()][:6] if isinstance(raw.get("needs"), list) else []
         needs += [f"No match for {m}; that step uses whatever its agent has." for m in missing[:4]]
         # The checked steps, so the canvas gets the ids and defaults the builder will save.
         body = {**body, **{k: cleaned[k] for k in ("mode", "steps", "trigger", "merge") if cleaned.get(k)}}
-        return {"body": body, "summary": str(raw.get("summary") or "").strip()[:600], "needs": needs}
+        return {"body": body, "summary": str(raw.get("summary") or "").strip()[:2000], "needs": needs}
     raise DraftError(f"That couldn't be turned into a workflow ({problem}). Try saying it in simpler steps.")
 
 

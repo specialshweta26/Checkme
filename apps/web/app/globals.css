@@ -5333,6 +5333,7 @@ button.wf-card:hover { border-color: var(--line-strong); background: var(--lift)
 .wfb .err { margin: 0; text-align: center; }
 .wf-built { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: var(--radius-sm); background: var(--accent-soft); font-size: var(--text-sm); }
 .wf-built p, .wf-built ul { margin: 0 0 4px; }
+.wf-built p { white-space: pre-line; }
 .wf-built ul { padding-left: 18px; }
 .wf-built > div { flex: 1 1 260px; min-width: 0; }
 .wf-built-actions { display: flex; gap: 10px; align-items: center; }
@@ -5436,6 +5437,14 @@ button.wf-card:hover { border-color: var(--line-strong); background: var(--lift)
 .nudge-add input { flex: 1 1 180px; min-width: 0; min-height: 38px; padding: 6px 10px; border-radius: calc(8px * var(--radius-k, 1)); border: 1px solid var(--line); background: var(--surface); color: var(--text); }
 .nudge-add input[type="datetime-local"] { flex: 0 1 220px; }
 .nudge-add button { min-height: 38px; padding: 6px 14px; border-radius: calc(8px * var(--radius-k, 1)); border: 1px solid var(--line); background: var(--surface); color: var(--text); font-weight: 600; }
+.nudge-context { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; flex: none; margin: 10px 16px 0; padding: 10px 14px; border-radius: var(--radius-sm); background: var(--accent-soft); min-width: 0; }
+/* The chat fills the window: with the card above it, both share that height. */
+@media (min-width: 861px) {
+  .main:has(> .nudge-context):has(> .workspace) { display: flex; flex-direction: column; height: 100dvh; min-height: 0; }
+  .main:has(> .nudge-context) > .workspace { flex: 1 1 auto; height: auto; min-height: 0; }
+}
+.nudge-context-text { display: grid; gap: 2px; flex: 1 1 240px; min-width: 0; }
+.nudge-context .nudge-actions { margin: 0; }
 .nudge-note { margin: 0 4px 10px; font-size: 0.8125rem; color: var(--muted); }
 .nudge-sub { margin: 8px 2px 0; font-size: var(--text-sm); color: var(--muted); font-weight: 600; }
 .nudge-settings fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 6px 18px; width: 100%; }
