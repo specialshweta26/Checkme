@@ -83,6 +83,14 @@ def is_admin(user) -> bool:
     return env_admin(user) or getattr(user, "admin_since", None) is not None
 
 
+async def admin_needs_two_step(db, user) -> bool:
+    """The console wants two-step sign-in from admins (docs/PRIVACY.md), and this one hasn't turned it on."""
+    from app.auth import two_step
+    from app.privacy import service
+
+    return bool((await service.settings(db))["admins_need_two_step"]) and not await two_step.is_on(db, user.id)
+
+
 async def may_claim_admin(db, user) -> bool:
     """Whether this person may make themselves the first admin (docs/ADMIN.md "The first admin"): theirs is the first
     account on this server, ADMIN_EMAILS is empty, and nobody was ever made an admin here. Closed for good after that."""

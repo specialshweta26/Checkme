@@ -25,7 +25,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.automations import service
-from app.models import Automation, InboxItem
+from app.models import Automation, InboxItem, working
 
 log = logging.getLogger(__name__)
 
@@ -203,7 +203,7 @@ async def check_all(session_factory: Callable, now: datetime | None = None) -> i
     fired = 0
     async with session_factory() as db:
         ids = (
-            await db.execute(select(Automation.id).where(Automation.trigger_type.in_(("page","inbox")), Automation.enabled.is_(True)))
+            await db.execute(select(Automation.id).where(Automation.trigger_type.in_(("page","inbox")), Automation.enabled.is_(True), working(Automation.user_id)))
         ).scalars().all()
     for automation_id in ids:
         try:

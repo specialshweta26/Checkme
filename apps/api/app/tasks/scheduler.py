@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from app.db import SessionLocal
 from app.jobs import service
-from app.models import AgentJob, ChatSession, ScheduledTask, User
+from app.models import AgentJob, ChatSession, ScheduledTask, User, working
 from app.tasks.service import advance, agent_for_task
 
 log = logging.getLogger(__name__)
@@ -34,7 +34,7 @@ async def tick() -> int:
         rows = (
             await db.execute(
                 select(ScheduledTask)
-                .where(ScheduledTask.status == "active", ScheduledTask.next_run_at <= now)
+                .where(ScheduledTask.status == "active", ScheduledTask.next_run_at <= now, working(ScheduledTask.user_id))
                 .order_by(ScheduledTask.next_run_at)
                 .limit(BATCH)
                 # The API may run more than one replica. Lock due rows while we

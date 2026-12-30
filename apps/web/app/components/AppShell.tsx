@@ -29,6 +29,7 @@ import { IconPlus } from "./ProfileIcons";
 import { AgentRoutinesPanel, PanelContext, type PanelKind } from "./Routines";
 import { AgentAboutPanel } from "./AgentAbout";
 import { BrandMark } from "./BrandMark";
+import { ConsentGate } from "./ConsentGate";
 import { syncPush } from "../push";
 import { AUTOMATIONS, IconAuto, PAGES, PROFILE_GROUPS, type Nav } from "./pages";
 import { BoardIcon } from "./TaskBoard";
@@ -527,6 +528,9 @@ export function AppShell({
     { ...PAGES.meetings, on: current === "meetings" },
     { title: "Automations", href: PAGES.workflows.href, Icon: IconAuto, on: AUTOMATIONS.includes(current) || current === "tasks" },
   ];
+
+  // Their data, their requests and the delete button stay open to someone who hasn't accepted the notice.
+  if (me?.consent_needed && current !== "account" && !(me.admin && current === "admin")) return <ConsentGate />;
 
   return (
     <div className={`shell today-mode${panel ? " with-panel" : ""}${collapsed ? " collapsed" : ""}`}>

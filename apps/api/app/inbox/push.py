@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.models import Connector, MailSubscription
+from app.models import Connector, MailSubscription, working
 
 log = logging.getLogger(__name__)
 
@@ -135,6 +135,7 @@ async def sync_all(session_factory: Callable, now: datetime | None = None, http:
                     Connector.kind == "builtin",
                     Connector.enabled.is_(True),
                     Connector.account_id.is_not(None),
+                    working(Connector.user_id),
                 )
             )
         ).scalars().all()

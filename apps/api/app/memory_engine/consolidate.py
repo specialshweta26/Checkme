@@ -329,6 +329,7 @@ async def due_users(db: AsyncSession, limit: int = USERS_PER_TICK) -> list:
         "SELECT u.id FROM users u "
         "WHERE (EXISTS (SELECT 1 FROM memory_passages p WHERE p.user_id = u.id AND p.status = 'active') "
         "    OR EXISTS (SELECT 1 FROM memory_entities e WHERE e.user_id = u.id AND e.status = 'active')) "
+        "AND u.suspended_at IS NULL AND u.consent_withdrawn_at IS NULL "
         "AND NOT EXISTS (SELECT 1 FROM memory_learner_state s WHERE s.user_id = u.id AND s.job = :job "
         "    AND (s.last_run_at > :due OR s.lease_until > :now)) "
         "ORDER BY u.id LIMIT :lim"
@@ -339,7 +340,8 @@ async def due_users(db: AsyncSession, limit: int = USERS_PER_TICK) -> list:
 async def stale_card_users(db: AsyncSession, limit: int = USERS_PER_TICK) -> list:
     """Users with a card written under older card rules: rebuilt soon, without waiting for their daily pass."""
     rows = await db.execute(text(
-        "SELECT DISTINCT user_id FROM memory_entities WHERE status = 'active' AND card_built_at < :since LIMIT :lim"
+        "SELECT DISTINCT e.user_id FROM memory_entities e JOIN users u ON u.id = e.user_id WHERE e.status = 'active' "
+        "AND e.card_built_at < :since AND u.suspended_at IS NULL AND u.consent_withdrawn_at IS NULL LIMIT :lim"
     ), {"since": CARD_RULES_SINCE, "lim": limit})
     return [r[0] for r in rows.all()]
 

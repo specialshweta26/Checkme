@@ -20,6 +20,10 @@ async def current_user(request: Request, db: AsyncSession = Depends(get_db)) -> 
 
             raise HTTPException(403, SUSPENDED_MESSAGE)
         raise HTTPException(401, "Not signed in")
+    from app.privacy import service
+
+    if not await service.gate(db, user, request.url.path):
+        raise HTTPException(403, service.CONSENT_MESSAGE)
     return user
 
 
@@ -43,6 +47,9 @@ async def optional_user(request: Request, db: AsyncSession = Depends(get_db)) ->
     if not cached:
         sess = await db.get(AuthSession, sid)
         if sess is None or sess.revoked or sess.expires_at < datetime.now(timezone.utc):
+            return None
+        if getattr(sess, "needs_code", False):
+            request.state.needs_code = sid  # the first step of signing in is done, the code isn't (app/auth/two_step.py)
             return None
         if r is not None:
             try:

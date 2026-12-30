@@ -19,14 +19,16 @@ from app.auth import access
 from app.config import get_settings
 from app.db import get_db
 from app.deps import current_user
-from app.models import AuditEvent, AuthSession, ChatMessage, SignupInvite, UsageDaily, User
+from app.models import AuditEvent, AuthSession, ChatMessage, SignupInvite, TwoStepLogin, UsageDaily, User
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
 
-async def admin_user(user: User = Depends(current_user)) -> User:
+async def admin_user(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)) -> User:
     if not access.is_admin(user):
         raise HTTPException(404, "Not found")
+    if await access.admin_needs_two_step(db, user):
+        raise HTTPException(403, "Admins need two-step sign-in here. Turn it on under Your data, then come back.")
     return user
 
 
@@ -117,13 +119,14 @@ async def users(q: str = "", _: User = Depends(admin_user), db: AsyncSession = D
     seen = dict((await db.execute(select(AuthSession.user_id, func.max(AuthSession.created_at))
                                   .where(AuthSession.user_id.in_(ids)).group_by(AuthSession.user_id))).all()) if ids else {}  # fmt: skip
     use = await _usage_today(db, ids)
+    two = set((await db.execute(select(TwoStepLogin.user_id).where(TwoStepLogin.user_id.in_(ids), TwoStepLogin.confirmed_at.is_not(None)))).scalars()) if ids else set()
     usd, cap_tokens = meter.user_cap()
     return [
         {
             "id": str(u.id), "email": u.email, "name": u.display_name, "provider": u.primary_provider,
             "created_at": u.created_at.isoformat() if u.created_at else None,
             "last_sign_in": seen[u.id].isoformat() if seen.get(u.id) else None,
-            "suspended": u.suspended_at is not None, "admin": access.is_admin(u), "env_admin": access.env_admin(u),
+            "suspended": u.suspended_at is not None, "admin": access.is_admin(u), "env_admin": access.env_admin(u), "two_step": u.id in two,
             "today": use.get(u.id, {}), "exempt": meter.cap_exempt(u.email),
             "over_cap": bool(not meter.cap_exempt(u.email) and ((cap_tokens and use.get(u.id, {}).get("tokens", 0) >= cap_tokens)
                              or (usd and (use.get(u.id, {}).get("cost_usd") or 0) >= usd))),
@@ -164,6 +167,21 @@ async def one_persons_job(user_id: uuid.UUID, job_id: uuid.UUID, _: User = Depen
     from app.admin import observe
 
     return {"steps": await observe.job_steps(db, await _person(db, user_id), job_id)}
+
+
+@router.post("/users/{user_id}/two-step/reset")
+async def reset_two_step(user_id: uuid.UUID, request: Request, admin: User = Depends(admin_user), db: AsyncSession = Depends(get_db)):
+    """For someone who lost their phone and their recovery codes. Check that it really is them first."""
+    from app.auth import two_step
+
+    target = await _person(db, user_id)
+    if target.id == admin.id:
+        raise HTTPException(400, "You can't reset your own. Use a recovery code, or ask another admin.")
+    if not await two_step.reset(db, target.id):
+        raise HTTPException(400, "Two-step sign-in isn't on for this account.")
+    audit.record(db, "two_step_reset", target.id, admin.id, target=target.email, request=request)
+    await db.commit()
+    return {"ok": True}
 
 
 class SuspendIn(BaseModel):

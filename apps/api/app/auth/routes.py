@@ -61,14 +61,23 @@ def _session_cookie(resp, token: str) -> None:
     )
 
 
+async def open_session(db: AsyncSession, user: User, user_agent: str, *, signed_in: bool = False) -> AuthSession:
+    """Every session starts here, so two-step sign-in can't be missed. ``signed_in``: this browser already is."""
+    from app.auth import two_step
+
+    sess = AuthSession(user_id=user.id, expires_at=session_expiry(), user_agent=user_agent[:300],
+                       needs_code=not signed_in and await two_step.is_on(db, user.id))  # fmt: skip
+    db.add(sess)
+    return sess
+
+
 async def new_session(db: AsyncSession, request: Request, user: User, how: str = "") -> str:
     """A signed session token for ``user`` (committed). Also makes sure the platform connectors exist."""
     from app.admin import audit
     from app.connectors.platform import ensure_platform_connectors
 
     await ensure_platform_connectors(db, user)
-    sess = AuthSession(user_id=user.id, expires_at=session_expiry(), user_agent=request.headers.get("user-agent", "")[:300])
-    db.add(sess)
+    sess = await open_session(db, user, request.headers.get("user-agent", ""))
     audit.record(db, "sign_in", user.id, detail={"how": how or user.primary_provider}, request=request)
     await db.commit()
     return issue_session_jwt(user.id, sess.id, sess.expires_at)
@@ -77,8 +86,7 @@ async def new_session(db: AsyncSession, request: Request, user: User, how: str =
 async def desktop_handoff(db: AsyncSession, user: User, code: str) -> str:
     """Sign-in started from the desktop app: a session of its own waits under the app's code until the app claims it.
     Returns the page to show in the browser."""
-    desk = AuthSession(user_id=user.id, expires_at=session_expiry(), user_agent="Lumio desktop app")
-    db.add(desk)
+    desk = await open_session(db, user, "Lumio desktop app")
     await db.commit()
     try:
         await get_redis().set(_desktop_key(code), issue_session_jwt(user.id, desk.id, desk.expires_at).encode(), ex=DESKTOP_TTL_S)
@@ -123,8 +131,7 @@ async def dev_login(request: Request, db: AsyncSession = Depends(get_db)):
     from app.connectors.platform import ensure_platform_connectors
 
     await ensure_platform_connectors(db, user)
-    sess = AuthSession(user_id=user.id, expires_at=session_expiry(), user_agent=request.headers.get("user-agent", "")[:300])
-    db.add(sess)
+    sess = await open_session(db, user, request.headers.get("user-agent", ""))
     await db.commit()
     resp = RedirectResponse(_web("/chat"), status_code=303)
     _session_cookie(resp, issue_session_jwt(user.id, sess.id, sess.expires_at))
@@ -181,6 +188,8 @@ async def callback(
     saved = load_state(request.cookies.get(OAUTH_COOKIE, ""))
     if not saved or not code or saved.get("state") != state or saved.get("provider") != provider:
         return RedirectResponse(_web("/login?error=invalid_state"))
+    here = await optional_user(request, db)
+    signed_in_as = here.id if here else None
     p = get_provider(provider)
     try:
         tokens = await p.exchange_code(code, saved["verifier"])
@@ -237,8 +246,7 @@ async def callback(
     if user.suspended_at is not None and saved.get("mode") != "link":
         await db.rollback()
         return RedirectResponse(_web("/login?error=suspended"))
-    sess = AuthSession(user_id=user.id, expires_at=session_expiry(), user_agent=request.headers.get("user-agent", "")[:300])
-    db.add(sess)
+    sess = await open_session(db, user, request.headers.get("user-agent", ""), signed_in=saved.get("mode") == "link" and signed_in_as == user.id)
     from app.admin import audit
 
     audit.record(db, "sign_in" if saved.get("mode") != "link" else "connect_mailbox", user.id,
@@ -312,6 +320,8 @@ async def me(user: User = Depends(current_user), db: AsyncSession = Depends(get_
     accounts = (await db.execute(select(Account).where(Account.user_id == user.id))).scalars().all()
     from app.auth import access
 
+    from app.privacy import service as privacy
+
     admin = access.is_admin(user)
     return {
         "user_id": str(user.id),
@@ -327,6 +337,8 @@ async def me(user: User = Depends(current_user), db: AsyncSession = Depends(get_
             for c in conns
         ],
         "desktop": await desktop_status(db, user),
+        "consent_needed": await privacy.consent_needed(db, user),
+        "two_step_needed": admin and await access.admin_needs_two_step(db, user),
     }
 
 

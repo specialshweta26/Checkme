@@ -17,7 +17,7 @@ from sqlalchemy import select, text
 from app.db import SessionLocal
 from app.inbox.service import classify_pending, refresh_mailboxes
 from app.jobs.drain import drain
-from app.models import Connector, User
+from app.models import Connector, User, working
 
 log = logging.getLogger(__name__)
 INTERVAL_SEC = 90
@@ -111,7 +111,7 @@ async def _mail_user_ids() -> list:
             (
                 await db.execute(
                     select(Connector.user_id)
-                    .where(Connector.enabled.is_(True), Connector.provider.in_(("gmail", "outlook")))
+                    .where(Connector.enabled.is_(True), Connector.provider.in_(("gmail", "outlook")), working(Connector.user_id))
                     .distinct()
                 )
             )
@@ -159,7 +159,7 @@ async def check_user(session_factory, user_id, *, urgent: bool = False, claimed:
         error, arrived = "", 0
         try:
             user = await db.get(User, user_id)
-            if user is not None:
+            if user is not None and not user.stopped:
                 with metered(user_id, "inbox"):
                     arrived = await asyncio.wait_for(refresh_mailboxes(db, user, unread_only=False, classify=False), timeout=45)
                     # Over today's background budget: only the rules tier (no model) until tomorrow.

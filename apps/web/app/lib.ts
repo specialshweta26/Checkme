@@ -6,6 +6,8 @@ export type Me = {
   timezone?: string;
   admin?: boolean;
   admin_setup?: boolean; // may become the first admin at /admin
+  consent_needed?: boolean; // has to accept the privacy notice first (components/ConsentGate.tsx)
+  two_step_needed?: boolean; // an admin who has to turn on two-step sign-in first
   accounts: { provider: string; email: string }[];
   connectors: { id: string; name: string; slug: string; provider: string; health: string; enabled: boolean }[];
 };

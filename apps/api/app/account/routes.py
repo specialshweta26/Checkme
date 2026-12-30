@@ -281,6 +281,9 @@ async def delete_my_account(body: DeleteIn, response: Response, user: User = Dep
     from app.memory_engine.memoryx import queue_erase_user
 
     await queue_erase_user(db, user)  # committed with the deletion below; retried until Memoryx confirms
+    from app.privacy import service as privacy
+
+    await privacy.retain(db, user)  # the security log the law wants kept, without the person's name
     rows = await delete_user_data(db, user.id)
     log.info("account deleted: %s rows, %s", rows, outside)
     response.delete_cookie(SESSION_COOKIE, path="/")

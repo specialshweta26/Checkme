@@ -116,7 +116,7 @@ async def refresh_one(factory, cid, ttl):
         ):
             return
         user = await db.get(User, conn.user_id)
-        if not user or user.suspended_at:
+        if not user or user.stopped:
             return
         version = cp.revision(conn)
         base = prefix(conn)

@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { AuthProviders } from "../components/AuthProviders";
-import { AuthShell, authStatus, postJSON, type AuthStatus } from "../components/AuthShell";
+import { LegalLinks, AuthShell, authStatus, postJSON, type AuthStatus } from "../components/AuthShell";
 import { getMe } from "../lib";
 
 export default function Signup() {
@@ -89,6 +89,7 @@ export default function Signup() {
       <p className="auth-alt">
         Already have an account? <Link href="/login">Sign in</Link>
       </p>
+      <LegalLinks />
     </AuthShell>
   );
 }

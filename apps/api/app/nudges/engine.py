@@ -177,7 +177,7 @@ async def scan_due(session_factory: Callable, now: datetime, calendar: Calendar 
         try:
             async with session_factory() as db:
                 user = await db.get(User, user_id)
-                if user is None or user.suspended_at is not None:
+                if user is None or user.stopped:
                     await db.execute(update(NudgeState).where(NudgeState.user_id == user_id).values(scanned_at=now, lease_until=None))
                     await db.commit()
                     return 0

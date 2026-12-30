@@ -34,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.goals import service as goals
 from app.nudges import service as nudges
-from app.models import AgentJob, Automation, Goal, InboxItem, LoopNote, LoopState, User
+from app.models import AgentJob, Automation, Goal, InboxItem, LoopNote, LoopState, User, working
 
 log = logging.getLogger(__name__)
 
@@ -75,7 +75,7 @@ async def due_users(db: AsyncSession, now: datetime, limit: int = 20) -> list[uu
     rows = (
         await db.execute(
             select(LoopState.user_id).where(
-                LoopState.enabled.is_(True),
+                LoopState.enabled.is_(True), working(LoopState.user_id),
                 or_(LoopState.ticked_at.is_(None), LoopState.ticked_at <= now - TICK_EVERY),
                 or_(LoopState.lease_until.is_(None), LoopState.lease_until < now),
             ).order_by(LoopState.ticked_at.asc().nullsfirst()).limit(limit)

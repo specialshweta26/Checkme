@@ -29,6 +29,7 @@ type Person = {
   suspended: boolean;
   admin: boolean;
   env_admin: boolean;
+  two_step: boolean;
   exempt: boolean;
   over_cap: boolean;
   today: { tokens?: number; cost_usd?: number };
@@ -98,6 +99,7 @@ async function call(path: string, init?: RequestInit) {
 export default function AdminPage() {
   const [me, setMe] = useState<Me | null>(null);
   const [denied, setDenied] = useState(false);
+  const [blocked, setBlocked] = useState("");
   const [ov, setOv] = useState<Overview | null>(null);
   const [people, setPeople] = useState<Person[]>([]);
   const [invites, setInvites] = useState<Invite[]>([]);
@@ -116,6 +118,10 @@ export default function AdminPage() {
 
   const load = useCallback(async (search = "") => {
     const o = await call("/api/admin/overview");
+    if (o.status === 403) {
+      setBlocked(apiError(o.data, "Turn on two-step sign-in first."));
+      return;
+    }
     if (o.status === 404 || o.status === 401) {
       setDenied(true);
       return;
@@ -226,11 +232,36 @@ export default function AdminPage() {
     load(q);
   }
 
+  async function resetTwoStep(p: Person) {
+    if (!window.confirm(`Turn off two-step sign-in for ${p.email}? Do this only when you're sure it's really them asking.`)) return;
+    setMsg("");
+    const r = await call(`/api/admin/users/${p.id}/two-step/reset`, { method: "POST" });
+    if (r.ok) setMsg(`Two-step sign-in is off for ${p.email}. They can turn it on again under Your data.`);
+    else setError(apiError(r.data, "That didn't work."));
+    load(q);
+  }
+
   async function setSuspended(p: Person, suspended: boolean) {
     if (suspended && !window.confirm(`Suspend ${p.email}? They're signed out everywhere and their tasks stop.`)) return;
     const r = await call(`/api/admin/users/${p.id}/suspend`, { method: "POST", body: JSON.stringify({ suspended }) });
     if (!r.ok) setError(apiError(r.data, "That didn't work."));
     load(q);
+  }
+
+  if (blocked) {
+    return (
+      <AppShell me={me} current="admin">
+        <div className="page">
+          <div className="tasks-page">
+            <PageHead page="admin" lead="See people and their use, send invites, and check reply times." />
+            <div className="task-card stack">
+              <span>{blocked}</span>
+              <div className="row"><a className="btn" href="/account">Turn on two-step sign-in</a></div>
+            </div>
+          </div>
+        </div>
+      </AppShell>
+    );
   }
 
   if (denied) {
@@ -253,7 +284,9 @@ export default function AdminPage() {
           <PageHead
             page="admin"
             lead={<>People, today&apos;s use, invites, reply times and the audit log. Open a person to see their agents and what each one ran.</>}
-          />
+          >
+            <a className="btn secondary" href="/admin/privacy">Privacy and security</a>
+          </PageHead>
 
           {ov ? (
             <div className="admin-stats">
@@ -324,6 +357,9 @@ export default function AdminPage() {
                     ) : p.suspended ? null : (
                       <button className="btn secondary small" onClick={() => setAdmin(p, true)}>Make admin</button>
                     )}
+                    {p.two_step && p.id !== me?.user_id ? (
+                      <button className="btn secondary small" onClick={() => resetTwoStep(p)}>Reset two-step</button>
+                    ) : null}
                     {p.suspended ? (
                       <button className="btn secondary small" onClick={() => setSuspended(p, false)}>Restore</button>
                     ) : p.id === me?.user_id ? null : (

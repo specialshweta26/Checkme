@@ -202,6 +202,10 @@ async def login(body: LoginIn, request: Request, db: AsyncSession = Depends(get_
             row.failed_count = (row.failed_count or 0) + 1
             if row.failed_count >= MAX_FAILURES:
                 row.locked_until, row.failed_count = now + timedelta(minutes=LOCK_MINUTES), 0
+                if row.user_id is not None:
+                    from app.admin import audit
+
+                    audit.record(db, "sign_in_locked", row.user_id, detail={"how": "password"}, request=request)
             await db.commit()
         raise HTTPException(401, "Wrong email or password.")
     if row.verified_at is None or row.user_id is None:

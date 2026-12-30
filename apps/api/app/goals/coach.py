@@ -710,7 +710,7 @@ async def check_in(session_factory: Callable, goal_id: int, now: datetime, *, mo
 async def claim_due(db: AsyncSession, now: datetime) -> list[int]:
     """Goals whose time has come, taken for ``LEASE`` so no other worker writes the same check-in."""
     live = exists().where(AuthSession.user_id == Goal.user_id, AuthSession.revoked.is_(False), AuthSession.expires_at > now)
-    standing = User.id == Goal.user_id, User.suspended_at.is_(None)
+    standing = User.id == Goal.user_id, User.suspended_at.is_(None), User.consent_withdrawn_at.is_(None)
     old = Goal.checkin_at.is_(None) & (Goal.updated_at <= now - STALE) & ~Goal.coach.has_key("off") & ~Goal.coach.has_key("resting")
     ids = (
         await db.execute(select(Goal.id).where(Goal.status == "active", or_(Goal.checkin_at <= now, old), live, exists().where(*standing))

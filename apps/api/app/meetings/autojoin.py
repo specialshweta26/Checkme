@@ -173,7 +173,7 @@ async def tick() -> int:
         try:
             async with SessionLocal() as db:
                 user = await db.get(User, uid)
-                if user is not None and user.suspended_at is None:
+                if user is not None and not user.stopped:
                     made += await plan_for(db, user)
         except Exception:  # noqa: BLE001
             log.warning("meeting auto-join failed for a user", exc_info=True)
