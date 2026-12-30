@@ -60,6 +60,20 @@ async def list_nudges(user: User = Depends(current_user), db: AsyncSession = Dep
     }
 
 
+class OpenChatIn(BaseModel):
+    nudge_id: int | None = None
+    conversation: str = ""
+
+
+@router.post("/open-chat")
+async def open_chat(body: OpenChatIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """The chat for a notification whose own chat was deleted: a new one that starts with what it said."""
+    try:
+        return {"session_id": await service.open_chat(db, user, nudge_id=body.nudge_id, conversation=body.conversation)}
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(404, "Nudge not found.") from exc
+
+
 @router.get("/{nudge_id}")
 async def one(nudge_id: int, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     """The notification the user just opened, so the page can say what it was about. Opening it counts as seen."""

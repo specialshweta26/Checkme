@@ -9,6 +9,7 @@ a new nudge while the same one never repeats.
 from __future__ import annotations
 
 import re
+import uuid
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -45,6 +46,7 @@ OPEN = ("pending", "sent")
 SNOOZE_CHOICES = {"1h": timedelta(hours=1), "3h": timedelta(hours=3)}
 _TIME = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 MAX_TITLE = 300
+_CHAT_ID = re.compile(r"[?&](?:c|conversation)=([0-9a-f-]{36})", re.I)
 
 
 def now_utc() -> datetime:
@@ -203,8 +205,6 @@ async def add(
 
 async def set_reminder(db: AsyncSession, user, text: str, when: datetime, *, href: str = "", source: dict | None = None) -> Nudge:
     """A plain reminder the user asked for: it fires at ``when``, even in quiet hours (they picked the time)."""
-    import uuid
-
     text = clip(text, 280)
     if not text:
         raise ValueError("Say what to remind you about.")
@@ -330,6 +330,39 @@ def open_href(n: Nudge) -> str:
     at = urlsplit(href)
     query = [("c" if at.path == "/chat" and k == "conversation" else k, v) for k, v in parse_qsl(at.query) if k != "nudge"]
     return urlunsplit(("", "", at.path, urlencode([*query, *([("nudge", str(n.id))] if n.id else [])]), at.fragment))
+
+
+async def open_chat(db: AsyncSession, user, *, nudge_id: int | None = None, conversation: str = "") -> str:
+    """The chat a notification opens. When the chat it came from was deleted, a new one starts with the notification's own
+    words, so the user sees what it was about and the assistant can go on from it. ``conversation`` finds the
+    notification by the chat it named, for one delivered before links carried an id."""
+    from app.agents.service import MAIN, ensure_default_agent
+    from app.models import ChatMessage, ChatSession
+    from app.security import random_token
+
+    q = select(Nudge).where(Nudge.user_id == user.id, Nudge.href.like("/chat?%"))
+    if nudge_id is not None:
+        q = q.where(Nudge.id == nudge_id)
+    else:
+        named = str(uuid.UUID(str(conversation)))
+        q = q.where(Nudge.href.contains(named), Nudge.status == "sent")
+    row = (await db.execute(q.order_by(Nudge.sent_at.desc().nullslast()).limit(1).with_for_update())).scalar_one_or_none()
+    if row is None:
+        raise KeyError("nudge")
+    found = _CHAT_ID.search(row.href)
+    sess = await db.get(ChatSession, uuid.UUID(found.group(1))) if found else None
+    if sess is None or sess.user_id != user.id:
+        agent = await ensure_default_agent(db, user)
+        sess = ChatSession(user_id=user.id, title=clip(row.title, 80), state={}, agent_id=agent.id, channel=MAIN)
+        db.add(sess)
+        await db.flush()
+        said = f"{'Reminder: ' if row.kind == 'reminder' else ''}**{row.title}**" + (f"\n\n{row.body}" if row.body else "")
+        db.add(ChatMessage(session_id=sess.id, user_id=user.id, role="assistant", content=said, request_id=random_token(12),
+                           meta={"nudge_id": row.id, "agent_id": str(agent.id)}))  # fmt: skip
+        row.href = f"/chat?c={sess.id}"
+    row.seen = True
+    await db.commit()
+    return str(sess.id)
 
 
 def serialize(n: Nudge) -> dict:
