@@ -324,12 +324,57 @@ async def active_runs(db, user_id) -> int:
     )
 
 
+def _spec(wf: Workflow) -> dict:
+    """The workflow as it is now, copied into a run."""
+    spec = {"name": wf.name, "mode": wf.mode, "steps": wf.steps, "merge": wf.merge}
+    turns = int(((wf.options or {}).get("budget") or {}).get("turns_per_run") or 0)
+    if turns:
+        spec["turns_per_run"] = turns
+    if (wf.options or {}).get("memory") and wf.notes:
+        spec["notes"] = list(wf.notes)
+    return spec
+
+
+async def _waiting_run(db, wf: Workflow, *, hold: bool) -> WorkflowRun | None:
+    """The one scheduled run of this workflow that waits for the user's yes, brought up to date, or None.
+
+    Every scheduled run asks the same question, so the next one doesn't ask again: the newest request stays, with the
+    workflow as it is now, and any other is closed. When the workflow no longer asks first (`hold` is off), all of them
+    are closed. Runs from mail, webhooks and pages each carry their own event, so they keep their own request."""
+    rows = (
+        await db.execute(
+            select(WorkflowRun)
+            .where(WorkflowRun.workflow_id == wf.id, WorkflowRun.trigger == "schedule", WorkflowRun.status == "awaiting_approval")
+            .order_by(WorkflowRun.created_at.desc())
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalars().all()
+    keep = rows[0] if hold and rows else None
+    for run in rows:
+        if run is keep:
+            continue
+        run.status = "expired"
+        run.finished_at = datetime.now(timezone.utc)
+        run.error = "A newer request for the same workflow took its place." if hold else "This workflow no longer asks before it runs."
+    if keep is not None:
+        spec = _spec(wf)
+        if (keep.meta or {}).get("spec") != spec:
+            keep.steps = engine.new_records(spec)
+            keep.meta = {**(keep.meta or {}), "spec": spec}
+    return keep
+
+
 async def create_run(db, user: User, wf: Workflow, *, trigger: str, run_input: str, meta: dict | None = None, commit=True) -> WorkflowRun:
     if service.is_proposed(wf):
         raise NotSaved(f'"{wf.name}" is a proposal. Save & enable it on its card in chat first.')
     # A run that something other than the user started waits for their OK when the workflow asks for that.
     # A sub-workflow run (trigger "workflow") is part of its parent's run: it never waits for its own OK or the limit.
     hold = trigger not in ("manual", "workflow") and bool((wf.options or {}).get("approve_before_run"))
+    if trigger == "schedule" and (waiting := await _waiting_run(db, wf, hold=hold)) is not None:
+        if commit:
+            await db.commit()
+        return waiting
     cap = int(((wf.options or {}).get("budget") or {}).get("runs_per_day") or 0)
     if cap:
         day = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -355,12 +400,7 @@ async def create_run(db, user: User, wf: Workflow, *, trigger: str, run_input: s
             raise RunLimit(f'"{wf.name}" is still busy with its last run, so this scheduled run was skipped.')
     if trigger != "workflow" and not hold and await active_runs(db, user.id) >= MAX_ACTIVE_PER_USER:
         raise RunLimit(f"{MAX_ACTIVE_PER_USER} workflow runs are already going. Try again when one finishes.")
-    spec = {"name": wf.name, "mode": wf.mode, "steps": wf.steps, "merge": wf.merge}
-    turns = int(((wf.options or {}).get("budget") or {}).get("turns_per_run") or 0)
-    if turns:
-        spec["turns_per_run"] = turns
-    if (wf.options or {}).get("memory") and wf.notes:
-        spec["notes"] = list(wf.notes)
+    spec = _spec(wf)
     run = WorkflowRun(
         workflow_id=wf.id,
         user_id=user.id,
@@ -517,6 +557,7 @@ async def send_results(run_id, *, transport=None) -> list:
 
 async def decide_start(db, user: User, run: WorkflowRun, approve: bool) -> WorkflowRun:
     """The user's answer to a run waiting for approval before it starts."""
+    await db.refresh(run, with_for_update=True)  # the scheduler may be bringing it up to date (_waiting_run)
     if run.status != "awaiting_approval":
         raise ValueError("This run isn't waiting for approval.")
     if not approve:
