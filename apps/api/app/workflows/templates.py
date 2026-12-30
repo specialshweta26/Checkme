@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import copy
 from .fulfilment_template import TEMPLATE as FULFILMENT
+from .template_library import FINANCE, HR, IT, LIBRARY, MARKETING, OPERATIONS, SALES, SECURITY, SUPPORT
 
-CATEGORIES = ("Marketing", "HR", "Operations", "Support")
+CATEGORIES = (SALES, SUPPORT, OPERATIONS, FINANCE, MARKETING, HR, IT, SECURITY)
 
 _NO_SEND = "Draft only: don't send, post or change anything."
 
@@ -88,7 +89,7 @@ TEMPLATES: list[dict] = [
     },
     {
         "key": "lead_enrichment",
-        "category": "Marketing",
+        "category": SALES,
         "name": "Lead enrichment",
         "summary": "When a new lead arrives, researches the company and person, scores the fit, and writes a CRM note.",
         "mode": "sequential",
@@ -148,7 +149,7 @@ TEMPLATES: list[dict] = [
     # ------------------------------------------------------------------ Operations
     {
         "key": "kpi_digest",
-        "category": "Operations",
+        "category": FINANCE,
         "name": "Daily KPI digest",
         "summary": "Each weekday morning, collects sales, support and finance numbers in parallel and writes one digest.",
         "options": {"memory": True},
@@ -168,7 +169,7 @@ TEMPLATES: list[dict] = [
     },
     {
         "key": "invoice_po_reconciliation",
-        "category": "Operations",
+        "category": FINANCE,
         "name": "Invoice and PO reconciliation",
         "summary": "Matches invoices to purchase orders line by line and lists every mismatch to resolve.",
         "mode": "sequential",
@@ -364,6 +365,7 @@ TEMPLATES: list[dict] = [
 ]
 
 TEMPLATES.append(FULFILMENT)
+TEMPLATES[:0] = LIBRARY  # built from exact steps, so first in the gallery
 _BY_KEY = {t["key"]: t for t in TEMPLATES}
 
 
@@ -398,6 +400,7 @@ def catalogue() -> list[dict]:
                 "needs": list(t.get("needs") or []),
                 "sample_input": t.get("sample_input", ""),
                 "steps": _chain(t),
+                "apps": list(dict.fromkeys(s["app"] for s in t["steps"] if s.get("app"))),
             }
         )
     return out

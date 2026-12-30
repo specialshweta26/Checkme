@@ -67,6 +67,40 @@ def find(rows: list[dict], ref: Any) -> dict | None:
     return loose[0] if len(loose) == 1 else None
 
 
+class AppMissing(RuntimeError):
+    """The app a step works in isn't connected."""
+
+
+async def _marketplaces(db: AsyncSession, user: User) -> list[str]:
+    """The user's connectors that reach many apps through one action (Composio, an MCP gateway)."""
+    from app.models import ToolIndex
+    from app.routing.retrieve import EXECUTE_TOOLS
+    from app.routing.select import user_connectors
+
+    conns = [c for c in await user_connectors(db, user.id) if c.server_key]
+    keys = set((await db.execute(select(ToolIndex.server_key).where(
+        ToolIndex.server_key.in_({c.server_key for c in conns}), ToolIndex.tool_name.in_(EXECUTE_TOOLS)
+    ))).scalars())  # fmt: skip
+    return [str(c.id) for c in conns if c.server_key in keys]
+
+
+async def app_scope(db: AsyncSession, user: User, app: str, scope: dict | None = None) -> dict:
+    """What a step that works in one app may use: that app's own connection, else the user's marketplaces, which may
+    have it. Raises AppMissing when the user has neither."""
+    scope = dict(scope or {})
+    if scope.get("connectors") or scope.get("apis"):
+        return scope  # chosen in the editor
+    cat = await catalog(db, user)
+    tool, api = find(cat["tools"], app), find(cat["apis"], app)
+    if tool:
+        return {**scope, "connectors": [tool["id"]], "apis": []}
+    if api:
+        return {**scope, "connectors": [], "apis": [api["id"]]}
+    if markets := await _marketplaces(db, user):
+        return {**scope, "connectors": markets, "apis": []}
+    raise AppMissing(f"{app} isn't connected. Connect it under Connectors, or add it under API connections, then run this again.")
+
+
 def _names(value: Any) -> list[str]:
     if isinstance(value, str):
         value = [v for v in value.split(",")]

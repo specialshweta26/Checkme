@@ -15,7 +15,7 @@ export type WorkflowProposal = {
   mode: string;
   trigger: string;
   lead?: { name: string; does: string } | null;
-  steps: { id?: string; after?: string[]; name: string; type?: string; who: string; does: string; extras?: string[] }[];
+  steps: { id?: string; after?: string[]; name: string; type?: string; app?: string; who: string; does: string; extras?: string[] }[];
   link: string;
 };
 

@@ -7,7 +7,7 @@ Defence in depth:
   a wall-clock timeout, with only a short list of builtins. Data goes in and out as JSON on stdin/stdout.
 
 Inside the code: `input` (the run's input, parsed JSON or text), `prev` (the previous step's JSON or text) and
-`steps` (earlier steps by id and by name). The result is the variable `result` if the code sets it, else the value of
+`steps` (earlier steps by id and by name), `today` (YYYY-MM-DD where the user is) and `days_between(start, end)`. The result is the variable `result` if the code sets it, else the value of
 its last expression.
 """
 
@@ -81,7 +81,16 @@ if tree.body and isinstance(tree.body[-1], ast.Expr):
     last = tree.body[-1]
     tree.body[-1] = ast.Assign(targets=[ast.Name(id="result", ctx=ast.Store())], value=last.value)
     ast.fix_missing_locations(tree)
-env = {"__builtins__": safe, **req["vars"]}
+def days_between(start, end):
+    # Whole days from one YYYY-MM-DD date to another; times of day are ignored.
+    def number(value):
+        y, m, d = (int(p) for p in str(value).strip()[:10].split("-"))
+        if not (1 <= m <= 12 and 1 <= d <= 31):
+            raise ValueError("Dates must look like 2026-01-31.")
+        y, m = (y - 1, m + 12) if m <= 2 else (y, m)
+        return 365 * y + y // 4 - y // 100 + y // 400 + (153 * (m - 3) + 2) // 5 + d
+    return number(end) - number(start)
+env = {"__builtins__": safe, "days_between": days_between, **req["vars"]}
 for alias, original in req.get("aliases", {}).items():
     if alias == "prev":
         env["prev"] = env["steps"][original]

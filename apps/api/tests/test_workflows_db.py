@@ -426,7 +426,7 @@ async def test_workflows_can_be_built_changed_and_run_from_chat(wired):
     async with factory() as db:
         ctx = SimpleNamespace(db=db, user=user, pending=[], confirmations=[], auto_confirm=False, job=None, injections=[])
         tpl = await wf.list_templates(ctx, "Operations")
-        assert {t["key"] for t in tpl["templates"]} >= {"vendor_followups", "kpi_digest"}
+        assert {t["key"] for t in tpl["templates"]} >= {"vendor_followups", "reorder_stock"}
 
         # From a template, adapted: a step for a named agent and a weekday schedule. It is saved as a proposal: off,
         # nothing armed, and it can't run until Save & enable on its card.

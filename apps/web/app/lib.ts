@@ -1196,6 +1196,8 @@ export type WorkflowStep = {
   name: string;
   agent_id?: string | null;
   role?: string;
+  /** The one app, database or API this step works in, by name. */
+  app?: string;
   instruction: string;
   scope?: StepScope;
   condition?: StepCondition | null;
@@ -1214,7 +1216,7 @@ export type WorkflowStep = {
   on_error?: "continue";
 };
 export type WorkflowAfter = { from: string; port?: string };
-export type WorkflowStepType = "agent" | "api" | "code" | "transform" | "dedup" | "sub_workflow" | "merge" | "if" | "switch";
+export type WorkflowStepType = "agent" | "prompt" | "filter" | "api" | "code" | "transform" | "dedup" | "sub_workflow" | "merge" | "if" | "switch";
 export type WorkflowBlockConfig = {
   method?: string; url?: string; body?: string; batch?: boolean; verify?: boolean;
   code?: string;
@@ -1229,6 +1231,14 @@ export type WorkflowBlockConfig = {
   condition?: StepCondition | null;
   instruction?: string;
   cases?: { id: string; name: string; when?: string }[];
+  /** if and prompt: work row by row. */
+  each?: boolean;
+  prompt?: string;
+  fields?: Record<string, { type: string; enum?: string[]; description?: string }>;
+  where?: StepCondition[];
+  sort?: string;
+  order?: "asc" | "desc";
+  limit?: number;
 };
 export type WorkflowNote = { text: string; at?: string; run_id?: string | null };
 export type WorkflowSchedule = { kind: "interval" | "daily" | "weekdays" | "weekly"; at?: string; weekday?: number; every_minutes?: number };
@@ -1324,6 +1334,7 @@ export type WorkflowTemplate = {
   needs: string[];
   sample_input: string;
   steps: string[];
+  apps?: string[];
 };
 
 async function wfJson<T>(url: string, init?: RequestInit): Promise<T> {

@@ -90,6 +90,13 @@ Step-by-step instructions for users are in [WORKFLOWS_GUIDE.md](WORKFLOWS_GUIDE.
 
 ## Templates
 
+The gallery has eight categories and a search. The templates in `template_library.py` are built from exact steps (app,
+filter, code, ask the model, if per row) for sales, support, operations, finance, marketing, HR, IT and security. Each
+is run from start to end with stand-in data in `tests/test_workflow_apps.py`. One that starts by itself and works in the
+user's apps is created switched off, so nothing runs before those are connected.
+
+The older ones, mostly agent steps:
+
 | Area | Template | Mode | Trigger |
 | --- | --- | --- | --- |
 | Marketing | Content calendar | sequential: research → plan → review | weekly |
@@ -275,8 +282,13 @@ JSON on (`apps/api/app/workflows/blocks.py`; OpenHuman parity, group 3 phase 2).
 | `transform` | `{from, pick?, rename?: {new: path}, template?}` | Takes a path, reshapes objects (or each item of a list), or writes a line per item with `{{field}}`. |
 | `dedup` | `{from, path?, key?}` | Keeps only the items (by key) this step hasn't let through in an earlier **successful** run. Keys are sha-256 hashes in `workflow_seen`, written when the run succeeds. |
 | `sub_workflow` | `{workflow_id, from}` | Runs another of the user's workflows as a child run (`trigger = "workflow"`, its own run history) and waits. At most 3 deep, never a workflow already in the chain. If the child parks for an approval, the parent parks too and wakes when the child ends. |
+| `prompt` | `{from, path?, prompt, each?, fields?}` | One question to the model, without tools. With `each` it answers for every row (at most 50, 4 at a time) and adds its `fields` to the row. A field with fixed choices always gets one of them; any other may be empty. |
+| `filter` | `{from, path?, where?, sort?, order?, limit?}` | Keeps the rows for which every `where` condition holds, sorts and limits them. |
 | `merge` | `{how: concat\|object\|zip, from: [ids]}` | Joins earlier outputs: one list (or stacked texts), one object by step name, or item by item. |
 
+- **If, row by row:** an `if` with `each: true` takes a list and a field condition. The Yes path gets the rows it holds
+  for, the No path the others, and a path without rows doesn't run.
+- **Dates in code:** `today` (YYYY-MM-DD, in the user's time zone) and `days_between(start, end)`.
 - **The code sandbox** (`sandbox.py`): the code is vetted before it is saved and again before it runs: no import,
   global, with, class or async, no name or attribute starting with `_`, and no `format`/`format_map`. It runs in a
   separate isolated Python process (`-I -S`) with 3 s of CPU, a 5 s wall clock, 256 MB of memory (Linux), no file
@@ -286,6 +298,19 @@ JSON on (`apps/api/app/workflows/blocks.py`; OpenHuman parity, group 3 phase 2).
   don't.
 - **Export:** a `sub_workflow` step keeps its workflow's id, so after importing into another account pick the workflow
   again.
+
+## App steps
+
+An app step is one job in one app: read a sheet, update a database or CRM, send a message. It is saved as an agent step
+with `app`, the app's name as people say it, so conditions, JSON output, loops, retries, approvals and resuming work as
+on any agent step. An agent carries it out; it is not a fixed API call. `plugins.app_scope` decides what it may use:
+
+1. the user's own connector of that name,
+2. else their API connection of that name,
+3. else the marketplaces they have connected (any connector with a search-and-run tool),
+4. else the step fails with "… isn't connected" and says where to connect it.
+
+No app is named in the code: any name works. Sends and changes still wait for the user's OK.
 
 ## Mail, meeting and page triggers
 

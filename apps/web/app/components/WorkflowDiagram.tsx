@@ -5,7 +5,7 @@
 import type { ReactNode } from "react";
 import { WfIcon } from "./WorkflowIcons";
 
-export type DiagramStep = { name: string; who?: string; type?: string; id?: string; after?: string[] };
+export type DiagramStep = { name: string; who?: string; type?: string; app?: string; id?: string; after?: string[] };
 
 export function triggerIcon(text: string): string {
   const t = text.toLowerCase();
@@ -33,7 +33,7 @@ const Line = ({ dashed }: { dashed?: boolean }) => <span className={`wfd-line${d
 
 export function WorkflowDiagram({ mode, trigger, steps, lead }: { mode: string; trigger: string; steps: DiagramStep[]; lead?: { name: string } | null }) {
   const tile = (s: DiagramStep, i: number): ReactNode => (
-    <Tile key={`${s.name}-${i}`} icon={s.type && s.type !== "agent" ? s.type : "agent"} name={s.name} sub={s.type && s.type !== "agent" ? undefined : s.who} tone={s.type && s.type !== "agent" ? "block" : "agent"} />
+    <Tile key={`${s.name}-${i}`} icon={s.app ? `app:${s.app}` : s.type && s.type !== "agent" ? s.type : "agent"} name={s.name} sub={s.app || (s.type && s.type !== "agent" ? undefined : s.who)} tone={s.app || (s.type && s.type !== "agent") ? "block" : "agent"} />
   );
   // A flow: one column per level, a step one further than the furthest step it runs after.
   const level = new Map<string, number>();
