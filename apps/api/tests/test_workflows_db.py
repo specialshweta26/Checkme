@@ -571,6 +571,8 @@ async def test_chat_builds_with_the_same_checked_builder_as_the_page(wired, monk
         answers.append(first)
         await wf.request_create(ctx, request="Write a proposal for PO messaging")
         assert "POs live in our ERP\n---\nSend them to vendors on WhatsApp" in asked[-1]
+        background, request = asked[-1].split("The request is what the user wrote")
+        assert "Write a proposal" in background and "Write a proposal" not in request  # the agent's wording is background
         assert "Noted by me" not in asked[-1] and "Not this chat" not in asked[-1]
 
         # What can't be built is an error for the agent, with no card.

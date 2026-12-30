@@ -160,13 +160,17 @@ def messages(prompt: str, cat: dict, current: dict | None = None, said: list[str
             "The workflow open in the canvas (JSON). Change only what the request asks for, keep every other step and its "
             f"id, and return the whole workflow:\n{json.dumps(_named(current, cat), ensure_ascii=False)}\n\n"
         )
+    label = "what to build" if not current else "what to change"
     if said:
+        # The user's words are the request. The agent that called the builder tends to add controls and phases of its own,
+        # and a second look that takes those for the request would insist on them.
         text += (
-            "The user's own messages in this chat, oldest first. They decide what is wanted. The request after them is an assistant's "
-            "note of it: use the facts it adds from the chat, leave out machinery, limits and phases the user never mentioned, and where it turns the work into a plan, a proposal or something narrower than "
-            f"they asked, follow the user.\n{engine._data_block('user_said', 'the user', SAID_BREAK.join(said))}\n\n"
+            "Background from the assistant in this chat. It is not the request: take from it only facts the request needs (names, "
+            "systems, times, addresses) and, when the user agrees to something the assistant offered, what that was. Leave out every "
+            "control, phase, document or piece of infrastructure the user didn't mention.\n"
+            f"{engine._data_block('background', 'the assistant', prompt)}\n\nThe request is what the user wrote, oldest first; the last message counts most.\n"
         )
-    text += engine._data_block("request", "what to build" if not current else "what to change", prompt)
+    text += engine._data_block("request", label, SAID_BREAK.join(said) if said else prompt)
     return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}]
 
 
