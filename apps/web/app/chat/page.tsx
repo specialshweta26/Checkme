@@ -465,8 +465,21 @@ export default function ChatPage() {
     // A link to one conversation (chatHref({ conversation }), e.g. from the admin test scenarios) opens it.
     const conversation = q.get("c") || q.get("conversation"); // notifications already on a phone may carry the older name
     if (conversation && /^[0-9a-f-]{36}$/i.test(conversation)) {
-      linkedRef.current = openSession(conversation).catch(() => false);
-      void linkedRef.current.then((found) => !found && setNotice("That conversation isn't here any more. You can carry on in this chat."));
+      const nudge = Number(q.get("nudge")) || null;
+      linkedRef.current = (async () => {
+        if (await openSession(conversation).catch(() => false)) return true;
+        // That chat was deleted. A notification still opens on what it said; anything else on a new chat, never on another one.
+        const res = await fetch("/api/nudges/open-chat", {
+          method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ nudge_id: nudge, conversation }),
+        }).catch(() => null);
+        const next = res?.ok ? (await res.json().catch(() => null))?.session_id : null;
+        if (next && (await openSession(next).catch(() => false))) return true;
+        freshRef.current = scopeKey(q.get("agent") || MAIN_CHAT, q.get("group"));
+        window.history.replaceState(null, "", chatHref({ agent: q.get("agent"), group: q.get("group"), fresh: true }));
+        setNotice("That conversation was deleted, so this is a new chat.");
+        return false;
+      })();
     }
   }, []);
 

@@ -46,8 +46,9 @@ schedule, docs/GOALS.md).
 **Opening one.** Every link to a Lumio page carries the nudge's id (`service.open_href`, `?nudge=<id>`), and the page shows
 a card at the top with what the notification was about, plus Done and Snooze for a reminder (`NudgeContext` in the app
 shell, so any page and any screen size). A system notification from the desktop app can't carry a link, so there the
-newest unseen nudge from the last 15 minutes shows as the card when the app opens. Work waiting for a yes opens on that
-item (`/needs?job=<id>`), not only the list.
+newest unseen nudge from the last 15 minutes shows as the card when the app opens. If the chat it came from was
+deleted, a new one starts with the notification's words (`service.open_chat`), so the assistant can go on from it. Work
+waiting for a yes opens on that item (`/needs?job=<id>`), not only the list.
 
 The last two are **pushes**. Each can be turned off. At most 6 pushes go out per hour; the rest stay in the app.
 

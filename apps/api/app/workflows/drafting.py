@@ -55,6 +55,8 @@ Then build only the steps that work needs.
 - Work that keeps coming needs a trigger that finds it: when the request gives no time or event, pick the one that work normally has (a webhook when a system can announce it, else a schedule that looks for what is new or due) and say so in "summary". Manual is for work a person starts with something in hand.
 - A run can't sleep. Waiting for days, a due date or someone's reply is a schedule: each run finds what is due now from the dates and what was already done, acts on that, and stops for items that are finished. Use dedup on a stable id, or "memory": true, to know what was done.
 - Judgement that belongs to a qualified or accountable person (clinical, legal, credit, hiring, a payment, a policy exception) goes to that person with the facts. The workflow collects, checks and passes on; it doesn't decide.
+- Size it the way that person would draw it on a whiteboard: usually 3 to 8 steps, each something they would name (find the orders, check them, send, tell the buyer). Looking for an earlier send, recording this one and noting a failed one belong in the instruction of the step that sends, not in steps or branches of their own. When items in one run need different acts (ask, remind, release, escalate), each act is its own step, told which items it takes; never one step that "processes" everything.
+- Matching or comparing amounts, quantities or dates is a code step on fields that a reading step returned through its output_schema, never an agent's reading of them.
 - A run with nothing to do, or an item that isn't its concern, needs no step of its own beyond one short result.
 
 Rules:

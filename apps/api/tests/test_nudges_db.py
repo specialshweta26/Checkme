@@ -312,3 +312,37 @@ async def test_the_page_can_ask_what_a_notification_was_about(factory):
         assert got["title"] == "Record my weight" and got["href"] == f"/chat?c=abc&nudge={nid}" and got["seen"]
         with pytest.raises(HTTPException):
             await routes.one(nid, user=other, db=db)
+
+
+async def test_a_notification_whose_chat_was_deleted_starts_one_with_its_words(factory):
+    from fastapi import HTTPException
+
+    from app.models import ChatMessage, ChatSession
+    from app.nudges import engine, routes, service
+
+    user, other = await _user(factory), await _user(factory)
+    gone = uuid.uuid4()
+    async with factory() as db:
+        here = ChatSession(user_id=user.id, title="Weight", state={})
+        db.add(here)
+        await db.commit()
+        kept = await service.set_reminder(db, user, "Weigh in", NOON, href=f"/chat?c={here.id}")
+        lost = await service.set_reminder(db, user, "Record my weight", NOON, href=f"/chat?conversation={gone}")
+        kept_id, lost_id, here_id = kept.id, lost.id, str(here.id)
+    await engine.send_due(factory, NOON)
+
+    async def ask(who, **body):
+        async with factory() as db:
+            return (await routes.open_chat(routes.OpenChatIn(**body), user=who, db=db))["session_id"]
+
+    assert await ask(user, nudge_id=kept_id) == here_id  # still there: that chat
+    # An old link names only the chat. The new chat is made once, and is used from then on.
+    made = await ask(user, conversation=str(gone))
+    assert made != str(gone) and await ask(user, nudge_id=lost_id) == made
+    async with factory() as db:
+        said = (await db.execute(select(ChatMessage).where(ChatMessage.session_id == uuid.UUID(made)))).scalars().all()
+        assert [(m.role, m.content) for m in said] == [("assistant", "Reminder: **Record my weight**")]
+        assert (await db.get(ChatSession, uuid.UUID(made))).channel == "main"
+    for who, body in ((other, {"nudge_id": lost_id}), (user, {"conversation": str(uuid.uuid4())}), (user, {"conversation": "x"})):
+        with pytest.raises(HTTPException):
+            await ask(who, **body)
