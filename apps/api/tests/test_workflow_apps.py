@@ -202,3 +202,10 @@ def test_a_template_that_starts_by_itself_waits_until_its_apps_are_connected():
 async def test_a_value_typed_in_the_editor_matches_a_yes_or_no():
     kept, _ = await blocks.filter_rows({"where": [{"type": "field", "path": "ok", "op": "==", "value": "true"}]}, [{"ok": True}, {"ok": False}])
     assert kept == [{"ok": True}]
+
+
+async def test_an_app_that_could_not_be_reached_fails_the_run_instead_of_looking_done():
+    body = service.clean_workflow(service.template_body("lead_whatsapp_welcome"))
+    res, recs, prompts, _ = await _run(body, given={"Read new leads": {"app_error": "Google Sheets isn't connected"}})
+    assert res["status"] == "failed" and "Google Sheets isn't connected" in res["error"]
+    assert "Send on WhatsApp" not in prompts
