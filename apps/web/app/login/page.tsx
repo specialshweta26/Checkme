@@ -4,13 +4,15 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { AuthProviders } from "../components/AuthProviders";
 import { EmailSignIn } from "../components/EmailSignIn";
-import { AuthVisual, authStatus, type AuthStatus } from "../components/AuthShell";
+import { TwoStepEntry } from "../components/TwoStep";
+import { AuthVisual, LegalLinks, authStatus, type AuthStatus } from "../components/AuthShell";
 import { applySavedTheme, errorFromQuery, getMe } from "../lib";
 
 export default function Login() {
   const [error, setError] = useState("");
   const [deleted, setDeleted] = useState(false);
   const [status, setStatus] = useState<AuthStatus | null>(null);
+  const [needsCode, setNeedsCode] = useState(false);
   const devLogin = Boolean(status?.dev_login);
 
   useEffect(() => applySavedTheme(), []);
@@ -20,6 +22,11 @@ export default function Login() {
     setDeleted(new URLSearchParams(window.location.search).get("deleted") === "1");
     getMe().then((me) => {
       if (me) window.location.replace("/chat");
+      else
+        fetch("/api/auth/two-step", { credentials: "include", cache: "no-store" })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => setNeedsCode(Boolean(d?.pending)))
+          .catch(() => undefined);
     });
     authStatus().then(setStatus);
   }, []);
@@ -29,7 +36,7 @@ export default function Login() {
       <main className="auth-shell">
         <AuthVisual />
         <section className="auth-action">
-          <div className="auth-form">
+          {needsCode ? <TwoStepEntry /> : <div className="auth-form">
             <h2>Sign in to Lumio</h2>
             <p className="auth-intro">Use your work or personal account, your company's single sign-on, or your email and password.</p>
             {deleted ? <p className="notice">Your account and all its data were deleted.</p> : null}
@@ -67,7 +74,8 @@ export default function Login() {
               </p>
             </details>
             <p className="trust">By signing in, you agree this is a private workspace for your accounts.</p>
-          </div>
+            <LegalLinks />
+          </div>}
         </section>
       </main>
     </div>

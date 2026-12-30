@@ -27,7 +27,7 @@ from sqlalchemy import select
 from app.auth.tokens import ReauthRequired
 from app.automations import service
 from app.config import get_settings
-from app.models import Account, Automation
+from app.models import Account, Automation, working
 from app.security import decrypt_json, encrypt
 
 GOOGLE = {"gmail", "sheets", "drive"}
@@ -631,6 +631,7 @@ async def run_due(factory):
                     Automation.enabled.is_(True),
                     Automation.trigger_type == "source",
                     due <= int(now().timestamp()),
+                    working(Automation.user_id),
                 )
                 .order_by(due, Automation.id)
                 .limit(60)

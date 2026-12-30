@@ -67,7 +67,7 @@ async def _poll(user_id):
             return False
         async with SessionLocal() as db:
             current = await db.get(User, user_id)
-            if current is None or current.suspended_at:
+            if current is None or current.stopped:
                 return None
             return await service.badge(db, current)
 

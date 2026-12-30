@@ -37,6 +37,7 @@ dependencies = [
     "daytona>=0.226",
     "e2b-desktop>=2.7",
     "tldextract>=5.3",
+    "segno>=1.6",
 ]
 
 [dependency-groups]

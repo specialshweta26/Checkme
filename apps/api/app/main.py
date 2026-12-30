@@ -15,6 +15,9 @@ from app.account.routes import router as account_router
 from app.agents.routes import router as agents_router
 from app.automations.routes import router as automations_router, webhook_router
 from app.auth.email import router as email_auth_router
+from app.auth.two_step import router as two_step_router
+from app.privacy.routes import admin as privacy_admin_router
+from app.privacy.routes import router as privacy_router
 from app.auth.routes import me_router, router as auth_router
 from app.auth.sso import router as sso_router
 from app.channels.routes import hub as channels_hub
@@ -193,9 +196,11 @@ async def lifespan(_app: FastAPI):
         from app.inbox.worker import start_wake_listener
         from app.agent import catalog_sync
         from app.ops import tidy
+        from app.privacy import incidents
 
         workers += [
             asyncio.create_task(tidy.loop(), name="tidy-logs"),
+            asyncio.create_task(incidents.loop(), name="privacy-reminders"),
             asyncio.create_task(catalog_sync.worker(), name="gateway-metadata-sync"),
             asyncio.create_task(_reclaim_redis_later(), name="redis-reclaim"),
             await start_inbox_worker(),
@@ -276,6 +281,9 @@ async def lumio_client_kind(request: Request, call_next):
         reset_client_kind(token)
 
 
+app.include_router(two_step_router, prefix="/api")
+app.include_router(privacy_router, prefix="/api")
+app.include_router(privacy_admin_router, prefix="/api")
 app.include_router(email_auth_router, prefix="/api")  # before /auth/{provider}/… so these paths win
 app.include_router(sso_router, prefix="/api")
 app.include_router(auth_router, prefix="/api")

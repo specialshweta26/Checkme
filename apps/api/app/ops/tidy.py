@@ -42,6 +42,9 @@ async def loop() -> None:
     while True:
         try:
             log.info("internal logs tidied: %s", await tidy(SessionLocal))
+            from app.privacy import service as privacy
+
+            log.info("old security log entries deleted: %s", await privacy.tidy(SessionLocal))
         except Exception:  # noqa: BLE001
             log.exception("tidying internal logs failed")
         await asyncio.sleep(EVERY_S)

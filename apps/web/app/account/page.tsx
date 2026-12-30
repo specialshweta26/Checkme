@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { ChangePassword } from "../components/ChangePassword";
+import { PrivacyChoices, PrivacyRequests } from "../components/Privacy";
+import { TwoStepCard } from "../components/TwoStep";
 import { apiError, getMe, type Me } from "../lib";
 import { PageHead } from "../components/PageHead";
 
@@ -77,6 +79,7 @@ export default function AccountPage() {
             lead={<>Download everything your assistant holds about you, or delete your account and all of it.</>}
           />
           <div className="task-list">
+            {me ? <TwoStepCard needed={me.two_step_needed} /> : null}
             {me?.primary_provider === "email" ? <ChangePassword /> : null}
             <div className="task-card">
               <div className="task-main">
@@ -120,13 +123,17 @@ export default function AccountPage() {
               </div>
             </div>
 
+            {me ? <PrivacyChoices /> : null}
+            {me ? <PrivacyRequests /> : null}
+
             <div className="task-card">
               <div className="task-main stack">
                 <strong>Delete your account</strong>
                 <span className="muted">
                   This permanently deletes your account and everything in it: chats, memory, inbox cards, tasks, automations, files and your
                   cloud computer. Your actual Gmail or Outlook mailbox is not touched. This can't be undone, so download your data first if you
-                  might want it.
+                  might want it. Only a security log without your name (what happened, when and from which IP address) is kept for a year or more, as
+                  the law asks.
                 </span>
                 <label className="faint" htmlFor="confirm-email">
                   To confirm, type your email address{me?.email ? ` (${me.email})` : ""}

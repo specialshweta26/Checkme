@@ -97,3 +97,8 @@ passwords, tokens or message text.
   5,000 rows). Filter with `action=` or `user=<id>`.
 - Everyone: **Your data → Your activity** downloads their own log (`/api/me/audit?fmt=csv`).
 - CSV cells that start with `=`, `+`, `-` or `@` are quoted, so opening the file in a spreadsheet can't run a formula.
+
+## Privacy and security
+
+`/admin/privacy` has the privacy notice, privacy requests, the breach register, the companies that receive data, and
+the two-step rule for admins: docs/PRIVACY.md.

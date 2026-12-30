@@ -546,10 +546,10 @@ async def due(db: Any, now: datetime | None = None) -> list:
     """Scheduled bots whose meeting starts within the next two minutes."""
     from sqlalchemy import select
 
-    from app.models import Meeting
+    from app.models import Meeting, working
 
     now = now or datetime.now(timezone.utc)
-    rows = (await db.execute(select(Meeting).where(Meeting.bot["state"].astext == "scheduled"))).scalars().all()
+    rows = (await db.execute(select(Meeting).where(Meeting.bot["state"].astext == "scheduled", working(Meeting.user_id)))).scalars().all()
     out = []
     for m in rows:
         try:

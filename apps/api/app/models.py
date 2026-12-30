@@ -61,6 +61,14 @@ class User(Base):
     assistant_prefs: Mapped[dict] = mapped_column(JSONB, default=dict)
     # Memory was wiped at this moment: agents no longer look things up in chats from before it.
     memory_reset_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The privacy notice this person accepted, 0 for none, and when they withdrew (docs/PRIVACY.md).
+    consent_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    consent_withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    @property
+    def stopped(self) -> bool:
+        """No work may be done on this person's data: suspended by an admin, or they withdrew their consent."""
+        return self.suspended_at is not None or self.consent_withdrawn_at is not None
 
 
 class BrowserProfile(Base):
@@ -173,6 +181,13 @@ class Account(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
 
+def working(user_id):
+    """SQL: the person a row belongs to isn't ``User.stopped``. For the loops that pick up work nobody asked for just now."""
+    from sqlalchemy import exists
+
+    return exists().where(User.id == user_id, User.suspended_at.is_(None), User.consent_withdrawn_at.is_(None))
+
+
 class AuthSession(Base):
     __tablename__ = "auth_sessions"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
@@ -181,6 +196,120 @@ class AuthSession(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked: Mapped[bool] = mapped_column(Boolean, default=False)
     user_agent: Mapped[str] = mapped_column(String(300), default="")
+    # Waits for a two-step code: counts as signed out until then (app/auth/two_step.py).
+    needs_code: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+
+
+class TwoStepLogin(Base):
+    """Two-step sign-in with an authenticator app (app/auth/two_step.py). On once ``confirmed_at`` is set."""
+
+    __tablename__ = "two_step_logins"
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    secret_enc: Mapped[str] = mapped_column(Text, default="")
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_counter: Mapped[int] = mapped_column(BigInteger, default=0)  # the last code used, so none works twice
+    recovery_hash: Mapped[list] = mapped_column(JSONB, default=list)
+    failed_count: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PrivacySettings(Base):
+    """One row: who the company is, its contact, and the draft texts (app/privacy/service.py DEFAULTS)."""
+
+    __tablename__ = "privacy_settings"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    data: Mapped[dict] = mapped_column(JSONB, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class PrivacyNotice(Base):
+    """A published privacy notice and terms. Never changed: a new text is a new version."""
+
+    __tablename__ = "privacy_notices"
+    version: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    privacy_text: Mapped[str] = mapped_column(Text)
+    terms_text: Mapped[str] = mapped_column(Text)
+    ask_again: Mapped[bool] = mapped_column(Boolean, default=True)
+    published_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class ConsentRecord(Base):
+    """Proof of one consent or withdrawal. Rows are only added."""
+
+    __tablename__ = "consent_records"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    action: Mapped[str] = mapped_column(String(20))  # accepted | withdrawn
+    version: Mapped[int] = mapped_column(Integer)
+    adult: Mapped[bool] = mapped_column(Boolean, default=False)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    ip: Mapped[str] = mapped_column(String(64), default="")
+    user_agent: Mapped[str] = mapped_column(String(300), default="")
+
+
+class PrivacyRequest(Base):
+    """What a person asked about their data, or complained about, and the answer."""
+
+    __tablename__ = "privacy_requests"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))
+    message: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="open")  # open | answered
+    answer: Mapped[str] = mapped_column(Text, default="")
+    reminded: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RetainedEvent(Base):
+    """The security log of a deleted account, without its name (app/privacy/service.py ``retain``)."""
+
+    __tablename__ = "retained_events"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    person_key: Mapped[str] = mapped_column(String(64), index=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    action: Mapped[str] = mapped_column(String(60))
+    ip: Mapped[str] = mapped_column(String(64), default="")
+
+
+class Incident(Base):
+    """One entry in the breach register (app/privacy/incidents.py)."""
+
+    __tablename__ = "incidents"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    title: Mapped[str] = mapped_column(String(200))
+    found_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    happened: Mapped[str] = mapped_column(String(300), default="")
+    what: Mapped[str] = mapped_column(Text, default="")
+    cause: Mapped[str] = mapped_column(Text, default="")
+    data_kinds: Mapped[str] = mapped_column(Text, default="")
+    consequences: Mapped[str] = mapped_column(Text, default="")
+    measures: Mapped[str] = mapped_column(Text, default="")
+    prevention: Mapped[str] = mapped_column(Text, default="")
+    advice: Mapped[str] = mapped_column(Text, default="")
+    everyone: Mapped[bool] = mapped_column(Boolean, default=False)
+    emails: Mapped[list] = mapped_column(JSONB, default=list)
+    reminded: Mapped[list] = mapped_column(JSONB, default=list)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    board_told_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    board_reported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    telling_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    people_told_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class IncidentNotice(Base):
+    """That one person was told about one breach, and whether the email went out."""
+
+    __tablename__ = "incident_notices"
+    incident_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    ok: Mapped[bool] = mapped_column(Boolean, default=False)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 class Team(Base):

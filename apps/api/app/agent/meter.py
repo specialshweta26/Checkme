@@ -366,8 +366,8 @@ async def day_spend(db, user_id) -> dict:
 
 async def over_user_cap(db, user) -> bool:
     """True when this user is past today's cap on all model use. Cached for a minute; exempt emails never are."""
-    if user is not None and getattr(user, "suspended_at", None) is not None:
-        return True  # a suspended user's tasks and background work stop too (docs/ADMIN.md)
+    if user is not None and getattr(user, "stopped", False):
+        return True  # suspended (docs/ADMIN.md) or withdrew their consent (docs/PRIVACY.md): background work stops too
     if user is None or cap_exempt(getattr(user, "email", "")):
         return False
     usd_limit, token_limit = await cap_for(db, user)

@@ -10,7 +10,7 @@ from sqlalchemy import select, update
 
 from app.agent.memory_extract import process_job
 from app.db import SessionLocal
-from app.models import MemoryExtractJob
+from app.models import MemoryExtractJob, working
 
 log = logging.getLogger(__name__)
 
@@ -49,7 +49,7 @@ async def claim(limit: int = 4) -> list:
         rows = (
             await db.execute(
                 select(MemoryExtractJob)
-                .where(MemoryExtractJob.status == "queued", MemoryExtractJob.user_id.not_in(running))
+                .where(MemoryExtractJob.status == "queued", MemoryExtractJob.user_id.not_in(running), working(MemoryExtractJob.user_id))
                 .order_by(MemoryExtractJob.created_at)
                 .with_for_update(skip_locked=True)
                 .limit(limit * 4)

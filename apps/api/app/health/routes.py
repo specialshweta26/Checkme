@@ -63,6 +63,8 @@ async def receive(request: Request, db: AsyncSession = Depends(get_db)):
     user = await service.owner(db, _key(request))
     if user is None:
         raise HTTPException(401, "That key isn't linked. Make a new one on Lumio's Health page.")
+    if user.stopped:
+        raise HTTPException(403, "Lumio isn't working on this person's data right now, so nothing was saved.")
     redis, slot = get_redis(), f"health:sends:{user.id}:{datetime.now(timezone.utc):%Y%m%d%H}"
     sends = await redis.incr(slot)
     if sends == 1:

@@ -15,7 +15,7 @@ from app.config import get_settings
 from app.jobs.dispatch import workflow_ready
 from app.jobs.handover import superseded
 from app.db import SessionLocal
-from app.models import AgentJob, ChatMessage, ChatSession, User, Workflow, WorkflowRun, WorkflowSeen, WorkspaceAgent
+from app.models import AgentJob, ChatMessage, ChatSession, User, Workflow, WorkflowRun, WorkflowSeen, WorkspaceAgent, working
 from app.security import random_token
 from app.workflows import blocks, engine, service
 
@@ -504,6 +504,8 @@ async def execute_run(run_id, *, run_step=None, decide=None) -> None:
         from app.jobs import builtin
         scope = builtin.workflow.set((user_id, run_id) if trigger in ("schedule", *service.UNTRUSTED_TRIGGERS) else None)
         try:
+            if (owner := await db.get(User, user_id)) is None or owner.stopped:
+                raise RuntimeError("Lumio is paused for this account, so the run didn't start.")
             from app import execution
             plans = [execution.plan(s.get("instruction"),step=s) for s in spec.get("steps", [])]
             if any(p.sources or p.stages==("explicit","api") for p in plans):
@@ -1006,7 +1008,7 @@ async def tick() -> int:
         rows = (
             await db.execute(
                 select(Workflow)
-                .where(Workflow.enabled.is_(True), Workflow.next_run_at.is_not(None), Workflow.next_run_at <= now)
+                .where(Workflow.enabled.is_(True), Workflow.next_run_at.is_not(None), Workflow.next_run_at <= now, working(Workflow.user_id))
                 .order_by(Workflow.next_run_at)
                 .limit(TICK_BATCH)
                 .with_for_update(skip_locked=True)

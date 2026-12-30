@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { BrandMark } from "./BrandMark";
 import { mascotFilter } from "./mascots";
@@ -82,4 +82,21 @@ export async function postJSON(path: string, body: unknown): Promise<{ ok: boole
 export function tokenFromQuery(): string {
   if (typeof window === "undefined") return "";
   return new URLSearchParams(window.location.search).get("token") || "";
+}
+
+/** Links to the published privacy notice and terms; nothing before there are any. */
+export function LegalLinks() {
+  const [show, setShow] = useState(false);
+  useEffect(() => {
+    fetch("/api/privacy/notice")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((n) => setShow(Boolean(n?.published)))
+      .catch(() => undefined);
+  }, []);
+  if (!show) return null;
+  return (
+    <p className="trust">
+      <Link href="/privacy">Privacy notice</Link> · <Link href="/terms">Terms of use</Link>
+    </p>
+  );
 }

@@ -113,3 +113,8 @@ A person with no Gmail or Outlook connected (email or SSO sign-ups) sees a **Get
 empty chat (`apps/web/app/components/GetStarted.tsx`): Connect Gmail or Outlook (shown when that sign-in is set up),
 Add other apps, and Tell Lumio about you. **Hide** keeps it hidden in that browser. On the first visit, the account's
 time zone is also set from the browser, since every new account starts on the server default.
+
+## Two-step sign-in
+
+A code from an authenticator app after any way of signing in: docs/PRIVACY.md "Two-step sign-in". Create every session
+with `auth.routes.open_session`, so it is never skipped.

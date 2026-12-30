@@ -567,6 +567,10 @@ async def _handle(db: AsyncSession, msg: Inbound) -> str:
     user = await db.get(User, link.user_id)
     if user is None:
         return "no_user"
+    if user.stopped and cmd.kind != "unlink":  # suspended, or withdrew their consent: read and answer nothing
+        if not await _limited(_rl(channel, "stopped", msg.address), 1, 3600):
+            await reply(link, "Lumio is paused for your account. Open Lumio on the web to see why.")
+        return "stopped"
 
     if msg.kind == "button":
         return await _button(db, user, link, msg.button_id)
