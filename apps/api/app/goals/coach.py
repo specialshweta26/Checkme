@@ -762,7 +762,9 @@ async def loop() -> None:
     while True:
         try:
             if getattr(get_settings(), "background_loop", True):
-                await run_once(SessionLocal, calendar=calendar_next_day)
+                for _ in range(20):  # while check-ins keep going out, more may be due
+                    if not await run_once(SessionLocal, calendar=calendar_next_day):
+                        break
         except Exception:  # noqa: BLE001
             log.exception("goal coach pass failed")
         await asyncio.sleep(TICK_S)

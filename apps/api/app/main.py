@@ -164,6 +164,9 @@ async def lifespan(_app: FastAPI):
         if _s.watch_encryption_key:
             workers.append(asyncio.create_task(migrate_watch_keys(), name="upgrade-watch-keys"))
         workers.append(asyncio.create_task(_sync_builtins_later(), name="startup-sync"))
+        from app.desktop.agent import index_tokens_later
+
+        workers.append(asyncio.create_task(index_tokens_later(), name="desktop-tokens"))
         from app.channels.registry import startup as channels_startup
 
         workers.append(asyncio.create_task(channels_startup(), name="channels-startup"))
@@ -189,8 +192,10 @@ async def lifespan(_app: FastAPI):
     if role in ("all", "worker", "services"):
         from app.inbox.worker import start_wake_listener
         from app.agent import catalog_sync
+        from app.ops import tidy
 
         workers += [
+            asyncio.create_task(tidy.loop(), name="tidy-logs"),
             asyncio.create_task(catalog_sync.worker(), name="gateway-metadata-sync"),
             asyncio.create_task(_reclaim_redis_later(), name="redis-reclaim"),
             await start_inbox_worker(),

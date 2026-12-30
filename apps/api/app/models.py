@@ -323,6 +323,8 @@ class Connector(Base):
     auth_type: Mapped[str] = mapped_column(String(20), default="provider")  # provider | oauth | bearer | header | none
     credentials_enc: Mapped[str | None] = mapped_column(Text)
     server_key: Mapped[str | None] = mapped_column(String(300), index=True)
+    # The desktop app's token, hashed, so a call from the app finds its row directly (app/desktop/agent.py).
+    agent_token_hash: Mapped[str | None] = mapped_column(String(64))
     tags: Mapped[list[str]] = mapped_column(ARRAY(String), default=list)
     default_for: Mapped[list[str]] = mapped_column(ARRAY(String), default=list)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)

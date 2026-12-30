@@ -16,6 +16,7 @@ from sqlalchemy import select, text
 
 from app.db import SessionLocal
 from app.inbox.service import classify_pending, refresh_mailboxes
+from app.jobs.drain import drain
 from app.models import Connector, User
 
 log = logging.getLogger(__name__)
@@ -23,9 +24,9 @@ INTERVAL_SEC = 90
 INTERVAL = timedelta(seconds=INTERVAL_SEC)
 WAKE_GAP_SEC = 5  # new mail often comes in bursts, so let them collect into one check
 JOB = "inbox"
-LEASE = timedelta(minutes=3)  # a check takes seconds; a stopped instance's lease frees up quickly
-PARALLEL_USERS = 8  # mailbox and model calls are I/O: several users at once
-USERS_PER_TICK = 200
+LEASE = timedelta(minutes=6)  # longer than a claimed user can wait plus their check; a stopped instance's frees up after it
+ROUND_S = 60  # then mail triggers get their turn, and the round goes on
+_behind = False  # the last round ended with users still due
 _wake = asyncio.Event()
 _urgent: set = set()  # users whose mailbox reported new mail since the last tick
 
@@ -93,6 +94,8 @@ async def start_wake_listener() -> asyncio.Task:
 
 
 async def _wait_for_next_check() -> None:
+    if _behind:
+        return
     try:
         await asyncio.wait_for(_wake.wait(), timeout=INTERVAL_SEC)
         await asyncio.sleep(WAKE_GAP_SEC)
@@ -117,25 +120,39 @@ async def _mail_user_ids() -> list:
         )
 
 
-async def due_user_ids(db, limit: int = USERS_PER_TICK) -> list:
-    """Users with a mailbox whose inbox check is due and not held by another instance; longest-waiting first."""
+async def ensure_states(db) -> None:
+    """Every user with a mailbox gets a row to take turns on."""
+    await db.execute(text(
+        "INSERT INTO memory_learner_state (user_id, job, last_error) "
+        "SELECT DISTINCT c.user_id, CAST(:job AS VARCHAR), '' FROM connectors c "
+        "WHERE c.enabled AND c.provider IN ('gmail', 'outlook') AND NOT EXISTS "
+        "(SELECT 1 FROM memory_learner_state s WHERE s.user_id = c.user_id AND s.job = :job) ON CONFLICT DO NOTHING"
+    ), {"job": JOB})
+    await db.commit()
+
+
+async def claim_due(db, limit: int) -> list:
+    """Take the lease of up to ``limit`` users whose inbox check is due, longest-waiting first. Rows another process is
+    taking are skipped, so each process added checks different mailboxes."""
     now = datetime.now(timezone.utc)
     rows = await db.execute(text(
-        "SELECT c.user_id FROM (SELECT DISTINCT user_id FROM connectors "
-        "    WHERE enabled AND provider IN ('gmail', 'outlook')) c "
-        "LEFT JOIN memory_learner_state s ON s.user_id = c.user_id AND s.job = :job "
-        "WHERE (s.last_run_at IS NULL OR s.last_run_at < :due) AND (s.lease_until IS NULL OR s.lease_until < :now) "
-        "ORDER BY s.last_run_at NULLS FIRST LIMIT :lim"
-    ), {"job": JOB, "due": now - INTERVAL, "now": now, "lim": limit})
-    return [r[0] for r in rows.all()]
+        "UPDATE memory_learner_state SET lease_until = :lease WHERE job = :job AND user_id IN ("
+        "SELECT s.user_id FROM memory_learner_state s WHERE s.job = :job "
+        "AND (s.last_run_at IS NULL OR s.last_run_at < :due) AND (s.lease_until IS NULL OR s.lease_until < :now) "
+        "AND EXISTS (SELECT 1 FROM connectors c WHERE c.user_id = s.user_id AND c.enabled AND c.provider IN ('gmail', 'outlook')) "
+        "ORDER BY s.last_run_at NULLS FIRST LIMIT :lim FOR UPDATE OF s SKIP LOCKED) RETURNING user_id"
+    ), {"job": JOB, "due": now - INTERVAL, "now": now, "lease": now + LEASE, "lim": limit})
+    ids = [r[0] for r in rows.all()]
+    await db.commit()
+    return ids
 
 
-async def check_user(session_factory, user_id, *, urgent: bool = False) -> int | None:
+async def check_user(session_factory, user_id, *, urgent: bool = False, claimed: bool = False) -> int | None:
     """Sync and triage one user's inbox under their lease. None when another instance has it or it isn't due."""
     from app.memory_engine.learn import claim_job, finish_job
 
     async with session_factory() as db:
-        if not await claim_job(db, user_id, JOB, timedelta(0) if urgent else INTERVAL - timedelta(seconds=10), LEASE):
+        if not claimed and not await claim_job(db, user_id, JOB, timedelta(0) if urgent else INTERVAL - timedelta(seconds=10), LEASE):
             return None
         from app.agent.meter import metered, over_budget
 
@@ -157,21 +174,34 @@ async def check_user(session_factory, user_id, *, urgent: bool = False) -> int |
 
 
 async def check_due(session_factory=None) -> int:
-    """One tick: users who reported new mail first, then everyone due, PARALLEL_USERS at a time."""
+    """Users who reported new mail first, then everyone due, inbox_parallel_users at a time."""
+    global _behind
+    from app.config import get_settings
+
     session_factory = session_factory or SessionLocal
-    urgent = set(_urgent)
-    _urgent.difference_update(urgent)
     async with session_factory() as db:
-        due = await due_user_ids(db)
-    order = list(urgent) + [u for u in due if u not in urgent]
-    gate = asyncio.Semaphore(PARALLEL_USERS)
+        await ensure_states(db)
 
-    async def one(uid):
-        async with gate:
-            return await check_user(session_factory, uid, urgent=uid in urgent)
+    async def take(n: int) -> list:
+        if _urgent:  # looked at every time, so new mail doesn't wait for a long round to end
+            now = list(_urgent)
+            _urgent.difference_update(now)
+            return [(u, True) for u in now]
+        async with session_factory() as db:
+            return [(u, False) for u in await claim_due(db, n)]
 
-    results = await asyncio.gather(*(one(uid) for uid in order), return_exceptions=True)
-    return sum(r for r in results if isinstance(r, int))
+    async def check(item) -> int:
+        user_id, urgent = item
+        try:
+            return await check_user(session_factory, user_id, urgent=urgent, claimed=not urgent) or 0
+        except Exception:  # noqa: BLE001 - one user's mailbox must not stop the others
+            log.exception("inbox check failed for user %s", user_id)
+            return 0
+
+    counts, _behind = await drain(take, check, parallel=get_settings().inbox_parallel_users, for_s=ROUND_S)
+    if _behind:
+        log.warning("inbox: %s mailboxes checked in %ss and more are waiting; add a background process", len(counts), ROUND_S)
+    return sum(counts)
 
 
 async def _check_mail_triggers() -> int:

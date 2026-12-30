@@ -189,6 +189,7 @@ async def pair(db: AsyncSession, user: User, *, hostname: str = "", os_name: str
             auth_type="platform",
             credentials_enc=encrypt(creds),
             server_key=server_key_for("builtin", LOCAL_PROVIDER, None),
+            agent_token_hash=digest,
             tags=["computer", "local", "desktop"],
             default_for=["local"],
             enabled=True,
@@ -204,6 +205,7 @@ async def pair(db: AsyncSession, user: User, *, hostname: str = "", os_name: str
         row.health = "ok"
         row.alias = host or row.alias
         row.credentials_enc = encrypt(creds)
+        row.agent_token_hash = digest
         row.server_key = row.server_key or server_key_for("builtin", LOCAL_PROVIDER, None)
     from app.connectors.platform import LOCAL_COMPUTER_TOOLS
     from app.connectors.registry import upsert_tool_index
@@ -243,17 +245,59 @@ async def set_prefer(db: AsyncSession, user: User, target: str) -> dict:
 
 
 async def authorize_token(db: AsyncSession, token: str) -> tuple[User, Connector]:
+    """The user and row a desktop app's token belongs to. Releases the database connection before returning: the app's
+    job poll then waits, and a waiting app must not hold one."""
     if not (token or "").strip():
         raise LookupError("missing agent token")
     digest = _token_hash(token.strip())
-    rows = (await db.execute(select(Connector).where(Connector.slug == LOCAL_SLUG, Connector.enabled.is_(True)))).scalars().all()
-    for row in rows:
-        if stored_hash(row) == digest:
-            user = await db.get(User, row.user_id)
-            if user is None:
-                break
-            return user, row
-    raise LookupError("unknown agent token")
+    here = select(Connector).where(Connector.slug == LOCAL_SLUG, Connector.enabled.is_(True))
+    row = (await db.execute(here.where(Connector.agent_token_hash == digest).limit(1))).scalars().first()
+    if row is None:
+        # Paired before the hash had its own column. Only those rows are read, and each is filled in once (index_tokens).
+        old = (await db.execute(here.where(Connector.agent_token_hash.is_(None)))).scalars().all()
+        row = next((r for r in old if stored_hash(r) == digest), None)
+        if row is not None:
+            row.agent_token_hash = digest
+    user = await db.get(User, row.user_id) if row is not None else None
+    await db.commit()
+    if user is None or row is None:
+        raise LookupError("unknown agent token")
+    return user, row
+
+
+async def index_tokens(session_factory, batch: int = 200) -> int:
+    """Give every paired computer its ``agent_token_hash``. Compares, not only fills in: during a deploy the previous
+    version can still pair a computer without setting it."""
+    fixed, last = 0, None
+    while True:
+        async with session_factory() as db:
+            q = select(Connector).where(Connector.slug == LOCAL_SLUG).order_by(Connector.id).limit(batch)
+            rows = (await db.execute(q.where(Connector.id > last) if last is not None else q)).scalars().all()
+            for row in rows:
+                last = row.id
+                try:
+                    digest = stored_hash(row)
+                except Exception:  # noqa: BLE001 - unreadable credentials: that computer has to pair again anyway
+                    digest = ""
+                if row.agent_token_hash != digest:
+                    row.agent_token_hash = digest
+                    fixed += 1
+            await db.commit()
+        if len(rows) < batch:
+            return fixed
+
+
+async def index_tokens_later() -> None:
+    from app.db import SessionLocal
+
+    for wait_s in (5, 900):  # again once the previous version is gone
+        await asyncio.sleep(wait_s)
+        try:
+            fixed = await index_tokens(SessionLocal)
+            if fixed:
+                log.info("desktop tokens indexed: %s", fixed)
+        except Exception:  # noqa: BLE001 - authorize_token still finds rows without one
+            log.warning("indexing desktop tokens failed", exc_info=True)
 
 
 async def heartbeat(user_id, token_hash: str) -> None:
@@ -266,17 +310,78 @@ async def enqueue(user_id, tool: str, args: dict) -> str:
     r = get_redis()
     await r.rpush(_jobs_key(user_id), payload.encode())
     await r.expire(_jobs_key(user_id), 300)
+    try:
+        await r.publish(WAKE_CHANNEL, str(user_id))
+    except Exception:  # noqa: BLE001 - the waiting poll looks again by itself
+        log.info("desktop wake not sent")
     return job_id
 
 
+# One Redis subscription per server wakes the desktop apps waiting on it. Each used to hold a Redis connection of its own.
+WAKE_CHANNEL = "desktop:wake"
+LOOK_AGAIN_S = 5.0  # in case a wake was missed
+_waiting: dict[str, set[asyncio.Event]] = {}
+_listener: asyncio.Task | None = None
+_listening = False
+
+
+async def _listen() -> None:
+    global _listening
+    while True:
+        try:
+            async with get_redis().pubsub() as bus:
+                await bus.subscribe(WAKE_CHANNEL)
+                _listening = True
+                for events in _waiting.values():  # anything queued while not listening
+                    for e in events:
+                        e.set()
+                async for message in bus.listen():
+                    if message.get("type") == "message":
+                        raw = message.get("data")
+                        for e in _waiting.get(raw.decode() if isinstance(raw, bytes) else str(raw), ()):
+                            e.set()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - reconnect after a Redis blip
+            log.info("desktop wake listener reconnecting")
+        finally:
+            _listening = False
+        await asyncio.sleep(1)
+
+
+def _ensure_listening() -> None:
+    global _listener
+    loop = asyncio.get_running_loop()
+    if _listener is None or _listener.done() or _listener.get_loop() is not loop:
+        _listener = loop.create_task(_listen(), name="desktop-wake")
+
+
 async def take_job(user_id, wait_s: int = 20) -> dict | None:
+    """The next command for this user's computer, waiting up to ``wait_s`` for one. Holds no connection while waiting."""
+    _ensure_listening()
+    key, woke = str(user_id), asyncio.Event()
+    _waiting.setdefault(key, set()).add(woke)
+    until = time.monotonic() + max(1, min(int(wait_s), 25))
     try:
-        hit = await get_redis().blpop(_jobs_key(user_id), timeout=max(1, min(int(wait_s), 25)))
+        while True:
+            woke.clear()
+            raw = await get_redis().lpop(_jobs_key(user_id))
+            left = until - time.monotonic()
+            if raw or left <= 0:
+                break
+            try:
+                await asyncio.wait_for(woke.wait(), min(left, LOOK_AGAIN_S if _listening else 1.0))
+            except asyncio.TimeoutError:
+                pass
     except Exception:  # noqa: BLE001
+        await asyncio.sleep(1)  # Redis is down: the app asks again at once, so don't let it spin
         return None
-    if not hit:
+    finally:
+        _waiting[key].discard(woke)
+        if not _waiting[key]:
+            _waiting.pop(key, None)
+    if not raw:
         return None
-    raw = hit[1] if isinstance(hit, (list, tuple)) else hit
     try:
         job = json.loads(raw.decode() if isinstance(raw, (bytes, bytearray)) else raw)
     except Exception:  # noqa: BLE001

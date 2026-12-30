@@ -25,6 +25,7 @@ from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.jobs.drain import drain
 from app.models import AuthSession, Nudge, NudgeState, User
 from app.nudges import collect
 from app.nudges import service as nudges
@@ -36,9 +37,11 @@ SCAN_EVERY = timedelta(minutes=5)
 CALENDAR_EVERY = timedelta(minutes=10)
 CALENDAR_TIMEOUT_S = 25.0
 LEASE = timedelta(minutes=4)
-SCAN_BATCH = 25
+SCAN_FOR_S = 50
 SEND_BATCH = 100
 PUSH_BATCH = 50
+PUSH_PARALLEL = 10
+MAX_BATCHES = 200  # per pass, so one pass always ends
 MAX_PUSH_PER_HOUR = 6
 CALENDAR_KINDS = ("meeting", "brief")
 
@@ -74,17 +77,22 @@ async def ensure_states(db: AsyncSession, now: datetime) -> None:
     await db.commit()
 
 
-async def due_users(db: AsyncSession, now: datetime, limit: int = SCAN_BATCH) -> list:
-    rows = (
+async def claim_due(db: AsyncSession, now: datetime, limit: int) -> list:
+    """Take the scan lease of up to ``limit`` people whose scan is due, longest-waiting first. Rows another process is
+    taking are skipped, so each process added looks after different people."""
+    ids = (
         await db.execute(
             select(NudgeState.user_id).where(
                 or_(NudgeState.scanned_at.is_(None), NudgeState.scanned_at <= now - SCAN_EVERY),
                 or_(NudgeState.lease_until.is_(None), NudgeState.lease_until < now),
                 _live_session(now),
-            ).order_by(NudgeState.scanned_at.asc().nullsfirst()).limit(limit)
+            ).order_by(NudgeState.scanned_at.asc().nullsfirst()).limit(limit).with_for_update(skip_locked=True)
         )
     ).scalars().all()  # fmt: skip
-    return list(rows)
+    if ids:
+        await db.execute(update(NudgeState).where(NudgeState.user_id.in_(ids)).values(lease_until=now + LEASE))
+    await db.commit()
+    return list(ids)
 
 
 async def claim(db: AsyncSession, user_id, now: datetime, force: bool = False) -> bool:
@@ -155,24 +163,33 @@ async def _drop_moved(db: AsyncSession, user_id, keys: set[str], start: datetime
 
 
 async def scan_due(session_factory: Callable, now: datetime, calendar: Calendar | None = read_calendar) -> int:
+    """Scan everyone who is due, several at once, for up to SCAN_FOR_S; the next pass goes on from there."""
+    from app.config import get_settings
+
     async with session_factory() as db:
         await ensure_states(db, now)
-        users = await due_users(db, now)
-    made = 0
-    for user_id in users:
+
+    async def take(n: int) -> list:
+        async with session_factory() as db:
+            return await claim_due(db, now, n)
+
+    async def scan(user_id) -> int:
         try:
             async with session_factory() as db:
-                if not await claim(db, user_id, now):
-                    continue
                 user = await db.get(User, user_id)
                 if user is None or user.suspended_at is not None:
                     await db.execute(update(NudgeState).where(NudgeState.user_id == user_id).values(scanned_at=now, lease_until=None))
                     await db.commit()
-                    continue
-                made += await scan_user(db, user, now, calendar)
+                    return 0
+                return await scan_user(db, user, now, calendar)
         except Exception:  # noqa: BLE001 - one user must not stop the others
             log.exception("nudges: scan for %s failed", user_id)
-    return made
+            return 0
+
+    made, late = await drain(take, scan, parallel=get_settings().nudge_parallel_users, for_s=SCAN_FOR_S)
+    if late:
+        log.warning("nudges: %s people scanned in %ss and more are waiting; add a background process", len(made), SCAN_FOR_S)
+    return sum(made)
 
 
 # ---------------------------------------------------------------- send and push
@@ -188,6 +205,16 @@ async def _settings_for(db: AsyncSession, cache: dict, user_id) -> tuple[dict, s
 
 async def send_due(session_factory: Callable, now: datetime) -> int:
     """Pending nudges whose time has come become visible in the app and are marked for a push."""
+    total = 0
+    for _ in range(MAX_BATCHES):
+        found, sent = await _send_batch(session_factory, now)
+        total += sent
+        if found < SEND_BATCH:
+            break
+    return total
+
+
+async def _send_batch(session_factory: Callable, now: datetime) -> tuple[int, int]:
     sent = 0
     async with session_factory() as db:
         rows = (
@@ -212,7 +239,7 @@ async def send_due(session_factory: Callable, now: datetime) -> int:
                 n.push_state, n.push_at = "held", nudges.quiet_ends(settings, tz, now)
             sent += 1
         await db.commit()
-    return sent
+    return len(rows), sent
 
 
 def push_text(n: Nudge) -> str:
@@ -262,6 +289,16 @@ async def push_one(db: AsyncSession, n: Nudge, settings: dict) -> dict:
 
 async def push_due(session_factory: Callable, now: datetime) -> int:
     """Push nudges whose push time has come. Marked done before sending: at most once."""
+    total = 0
+    for _ in range(MAX_BATCHES):
+        found, pushed = await _push_batch(session_factory, now)
+        total += pushed
+        if found < PUSH_BATCH:
+            break
+    return total
+
+
+async def _push_batch(session_factory: Callable, now: datetime) -> tuple[int, int]:
     claimed: list[tuple[int, dict]] = []
     async with session_factory() as db:
         rows = (
@@ -299,16 +336,20 @@ async def push_due(session_factory: Callable, now: datetime) -> int:
                 n.push_state, n.pushed_at = "done", now
                 claimed.append((n.id, settings))
         await db.commit()
-    for nudge_id, settings in claimed:
+    slots = asyncio.Semaphore(PUSH_PARALLEL)
+
+    async def push(nudge_id: int, settings: dict) -> None:
         try:
-            async with session_factory() as db:
+            async with slots, session_factory() as db:
                 n = await db.get(Nudge, nudge_id)
                 result = await push_one(db, n, settings)
                 await db.execute(update(Nudge).where(Nudge.id == nudge_id).values(delivered={**(n.delivered or {}), **result}))
                 await db.commit()
         except Exception:  # noqa: BLE001
             log.warning("nudges: push %s failed", nudge_id, exc_info=True)
-    return len(claimed)
+
+    await asyncio.gather(*(push(*c) for c in claimed))
+    return len(rows), len(claimed)
 
 
 async def run_once(session_factory: Callable, now: datetime | None = None, calendar: Calendar | None = read_calendar) -> dict:
@@ -330,16 +371,30 @@ async def check_now(db: AsyncSession, session_factory: Callable, user: User) -> 
     return {"made": made, "sent": sent, "pushed": pushed}
 
 
-async def loop() -> None:
+async def _every_tick(name: str, work: Callable[[Any], Awaitable[Any]]) -> None:
     from app.db import SessionLocal
 
     await asyncio.sleep(15)
     while True:
         try:
-            await run_once(SessionLocal)
+            await work(SessionLocal)
         except Exception:  # noqa: BLE001
-            log.exception("nudges tick failed")
+            log.exception("nudges: %s failed", name)
         await asyncio.sleep(TICK_S)
+
+
+async def _scan_pass(session_factory: Callable) -> None:
+    await scan_due(session_factory, nudges.now_utc())
+
+
+async def _deliver_pass(session_factory: Callable) -> None:
+    await send_due(session_factory, nudges.now_utc())
+    await push_due(session_factory, nudges.now_utc())
+
+
+async def loop() -> None:
+    """Two loops: looking for new reminders can take a while, and one that is due must not wait for it."""
+    await asyncio.gather(_every_tick("scan", _scan_pass), _every_tick("delivery", _deliver_pass))
 
 
 async def start_nudges() -> asyncio.Task:

@@ -282,6 +282,8 @@ class Settings(BaseSettings):
     job_pool: str = "all"  # all, automation, interactive, connector, computer
     job_concurrency: int = 4
     workflow_concurrency: int = 2
+    inbox_parallel_users: int = 8  # mailboxes one background process checks at once
+    nudge_parallel_users: int = 8  # people one background process looks for reminders for at once
     daily_computer_seconds: int = 0
     pro_daily_computer_seconds: int = 0
     job_computer_limit: int = 0  # concurrent computer turns across replicas, zero disables

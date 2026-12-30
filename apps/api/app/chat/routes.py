@@ -1193,9 +1193,9 @@ async def _settle_running(user, sess, mode: str | None) -> dict | None:
 
     Returns what the interrupted turn had done, for the new turn's context."""
     runs = [r for r in run_cancel.find(user.id, session_id=sess.id, kind="turn") if not r.cancelled]
-    if not runs:
-        return None
     interrupt = mode == "interrupt" or (mode != "queue" and get_settings().chat_interrupt_on_new_message)
+    if not runs:
+        return await _settle_elsewhere(user, sess, interrupt)
     if not interrupt:
         await _wait_done(runs, QUEUE_WAIT_S)
         return None
@@ -1204,6 +1204,44 @@ async def _settle_running(user, sess, mode: str | None) -> dict | None:
     last = runs[-1]
     stopped = (getattr(last, "extra", None) or {}).get("stopped") or {}
     return {"text": (getattr(last, "extra", None) or {}).get("text", ""), "partial": stopped.get("partial", ""), "steps": stopped.get("steps", [])}
+
+
+async def _settle_elsewhere(user, sess, interrupt: bool) -> dict | None:
+    """The same for a turn another server is running: the stored reply says it is in progress, and its alive mark says
+    its server still is. Without this, two replies ran in one chat as soon as there were two servers."""
+    from app.agent.progress import turn_alive
+    from app.db import SessionLocal
+
+    async def latest():
+        async with SessionLocal() as other:
+            q = select(ChatMessage).where(ChatMessage.session_id == session_id, ChatMessage.role == "assistant")
+            return (await other.execute(q.order_by(ChatMessage.id.desc()).limit(1))).scalars().first()
+
+    session_id = _pk(sess)
+    user_id = _pk(user)
+    try:
+        msg = await latest()
+        meta = (msg.meta or {}) if msg is not None else {}
+        pid = str(meta.get("progress_id") or "")
+        if not meta.get("in_progress") or not pid or await turn_alive(user_id, pid) is not True:
+            return None
+        if interrupt:
+            await run_cancel.request_remote(user_id, [msg.request_id, pid], reason="interrupted")
+        until = time.monotonic() + (STOP_WAIT_S + run_cancel.WATCH_EVERY_S if interrupt else QUEUE_WAIT_S)
+        while time.monotonic() < until:
+            await asyncio.sleep(0.5 if interrupt else 2)
+            now = await latest()
+            if now is None or now.id != msg.id or not (now.meta or {}).get("in_progress"):
+                break
+            if not interrupt and await turn_alive(user_id, pid) is False:
+                break
+        if not interrupt:
+            return None
+        async with SessionLocal() as other:
+            return await _resume_context(other, sess, msg.request_id)
+    except Exception:  # noqa: BLE001 - the new message is answered either way
+        log.warning("could not settle a turn on another server", exc_info=True)
+        return None
 
 
 def _after_stop_note(agent_text: str, history_rows: list) -> str:
