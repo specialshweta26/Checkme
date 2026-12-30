@@ -23,7 +23,7 @@ from typing import Any
 from sqlalchemy import select
 
 from app.config import get_settings
-from app.models import Workflow, WorkspaceAgent
+from app.models import ChatMessage, Workflow, WorkspaceAgent
 from app.workflows import flow, plugins, service, templates
 
 SLUG = "__lumio_workflows__"
@@ -253,6 +253,23 @@ async def start_run(ctx, workflow: str, run_input: str = "") -> dict:
 # ---------------------------------------------------------------- create and change (confirmed on a card)
 
 
+SAID, SAID_CHARS = 6, 4000  # the user's last messages, and how much of each, the builder reads beside the request
+
+
+async def _said(ctx) -> list[str]:
+    """What the user wrote in this chat, oldest first: the builder follows it where the agent's request says less."""
+    rows: list[str] = []
+    if getattr(ctx, "session_id", None):
+        rows = list((await ctx.db.execute(
+            select(ChatMessage.content).where(ChatMessage.session_id == ctx.session_id, ChatMessage.user_id == ctx.user.id, ChatMessage.role == "user")
+            .order_by(ChatMessage.id.desc()).limit(SAID)
+        )).scalars())[::-1]  # fmt: skip
+    now = str(getattr(ctx, "query", "") or "").strip()
+    if now and (not rows or rows[-1].strip() != now):
+        rows.append(now)  # this turn's message may not be stored yet
+    return [r.strip()[:SAID_CHARS] for r in rows if (r or "").strip()][-SAID:]
+
+
 async def _drafted(ctx, request: str, current: dict | None) -> dict:
     """{"body", "summary", "needs"} for what the user asked, by the builder the Workflows page uses."""
     from app.cache import rate_limited
@@ -261,7 +278,7 @@ async def _drafted(ctx, request: str, current: dict | None) -> dict:
     if await rate_limited(f"wf-draft:{ctx.user.id}", drafting.PER_HOUR, 3600):
         raise service.WorkflowError("That's a lot of drafts in an hour. Try again a little later.")
     try:
-        return await drafting.draft(ctx.db, ctx.user, request, current)
+        return await drafting.draft(ctx.db, ctx.user, request, current, said=await _said(ctx))
     except drafting.DraftError as exc:
         raise service.WorkflowError(str(exc)) from exc
 
@@ -316,7 +333,10 @@ async def request_create(ctx, template: str = "", name: str = "", mode: str = ""
         row, _ = await service.create(ctx.db, ctx.user, cleaned, template_key=template or "", proposed=True)
     except service.WorkflowError as exc:
         return {"error": str(exc)}
-    return {**_proposal_card(ctx, row, agents), **{k: built[k] for k in ("summary", "needs") if built.get(k)}}
+    out = {**_proposal_card(ctx, row, agents), **{k: built[k] for k in ("summary", "needs") if built.get(k)}}
+    out["note"] += (" If they also asked how something works or connects, answer that first, step by step, from summary and needs. "
+                    "Say what is still to connect and where.")  # fmt: skip
+    return out
 
 
 async def request_update(ctx, workflow: str, name: str = "", mode: str = "", steps: list | None = None, merge: dict | None = None,

@@ -108,3 +108,17 @@ def test_reminder_time():
     for bad in ((None, None), ("2026-12-20T10:00", None), ("soon", None), (None, 0)):
         with pytest.raises(ValueError):
             reminder_time(user, *bad, IST_1200)
+
+
+def test_a_notification_opens_what_it_was_about():
+    from app.models import Nudge
+    from app.nudges.service import open_href
+
+    def href(value):
+        return open_href(Nudge(id=7, title="t", href=value))
+
+    assert href("/chat?c=abc") == "/chat?c=abc&nudge=7"
+    assert href("/chat?conversation=abc") == "/chat?c=abc&nudge=7"  # reminders set before the page read ``c``
+    assert href("/meetings") == "/meetings?nudge=7" and href("") == "/digest?nudge=7"
+    assert href("/needs?item=action:1:x") == "/needs?item=action%3A1%3Ax&nudge=7"
+    assert href("https://meet.google.com/a?b=1") == "https://meet.google.com/a?b=1"  # not ours: as it is

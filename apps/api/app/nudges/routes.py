@@ -60,6 +60,19 @@ async def list_nudges(user: User = Depends(current_user), db: AsyncSession = Dep
     }
 
 
+@router.get("/{nudge_id}")
+async def one(nudge_id: int, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """The notification the user just opened, so the page can say what it was about. Opening it counts as seen."""
+    try:
+        row = await service.get_own(db, user.id, nudge_id)
+    except KeyError as exc:
+        raise HTTPException(404, "Nudge not found.") from exc
+    if row.status == "sent" and not row.seen:
+        row.seen = True
+        await db.commit()
+    return {"nudge": service.serialize(row)}
+
+
 @router.patch("/settings")
 async def save_settings(body: SettingsPatch, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     try:

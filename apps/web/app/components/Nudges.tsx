@@ -221,3 +221,63 @@ export function BellNudges({ nudges }: { nudges: Nudge[] }) {
     </div>
   );
 }
+
+const RECENT_MS = 15 * 60_000;
+
+/** What the notification the user just opened was about, on whichever page it opened (docs/NUDGES.md "Opening one").
+ *  Links carry ?nudge=<id>. A system notification from the desktop app can't carry a link, so there the newest unseen one
+ *  from the last minutes shows instead. */
+export function NudgeContext({ latest }: { latest?: Nudge }) {
+  const [opened, setOpened] = useState<Nudge | null>(null);
+  const [closed, setClosed] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("nudge");
+    if (!id || !/^\d+$/.test(id)) return;
+    fetch(`/api/nudges/${id}`, { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.nudge?.status !== "sent") return; // already dealt with
+        setOpened(d.nudge);
+        window.dispatchEvent(new CustomEvent("nudges-changed"));
+      })
+      .catch(() => undefined);
+  }, []);
+
+  const recent = latest && !latest.seen && isLumioDesktop() && Date.now() - new Date(latest.sent_at || 0).getTime() < RECENT_MS ? latest : null;
+  const n = opened || recent;
+  if (!n || n.id === closed) return null;
+  const closable = n.kind === "commitment" || n.kind === "bill" || n.kind === "reminder";
+
+  async function act(action: "snooze" | "done") {
+    setBusy(true);
+    setError("");
+    try {
+      await nudgeAction(n!.id, action, "1h");
+      setClosed(n!.id);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="nudge-context" role="status" aria-label="The notification you opened">
+      <div className="nudge-context-text">
+        <span className="nudge-kind">{n.kind_label} · {relativeTime(n.sent_at || "")}</span>
+        <strong className="nudge-title">{n.title}</strong>
+        {n.body ? <span className="nudge-body">{n.body}</span> : null}
+        {error ? <span className="nudge-error">{error}</span> : null}
+      </div>
+      <span className="nudge-actions">
+        {!opened && n.href ? <a className="nudge-go" href={n.href}>{n.action || "Open"}</a> : null}
+        {closable ? <button type="button" disabled={busy} onClick={() => act("done")}>Done</button> : null}
+        {n.kind === "reminder" ? <button type="button" disabled={busy} onClick={() => act("snooze")}>Snooze 1h</button> : null}
+        <button type="button" onClick={() => setClosed(n.id)} aria-label="Close this note">Close</button>
+      </span>
+    </section>
+  );
+}

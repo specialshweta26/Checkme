@@ -228,6 +228,11 @@ different models can't be searched together. A linked knowledge base uses its ow
 
 - **Workflows page:** a sentence becomes a workflow (`POST /api/workflows/draft`, `drafting.py`). It is saved as a
   proposal: off, unable to run, deleted after 7 days. The canvas opens with a summary and what still needs connecting.
+- **It does the work, not a plan of it.** The drafter first settles what one run handles, what starts it, what must be
+  true, who gets what and what usually goes wrong, for any trade. Steps never research or propose the automation itself;
+  what has to be connected goes in `needs`. Sending is a real step, because it stops for the user's yes by itself. The
+  second look sends back a draft that ends in a plan. From chat, the drafter also reads the user's own last messages
+  (`chat_tools._said`), which win over the agent's wording of the request.
 - **Tried before it is shown:** the model also gives an example of what a run would start with and of what each step
   hands on. Every calculation is run on those, and a draft that fails goes back to the model with the error
   (`drafting._trial`). A second look then lists each thing the request asks for with the step that does it, and walks the

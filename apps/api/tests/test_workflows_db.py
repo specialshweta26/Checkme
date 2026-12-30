@@ -557,6 +557,22 @@ async def test_chat_builds_with_the_same_checked_builder_as_the_page(wired, monk
         sub = await db.get(Workflow, __import__("uuid").UUID(weekly["id"]))
         assert sub.steps[0]["config"]["workflow_id"] == str(row.id) and "Job advert" in asked[-1]
 
+        # The builder reads what the user wrote in the chat, not only the agent's wording of it.
+        from app.models import ChatMessage, ChatSession
+
+        chat, elsewhere = ChatSession(user_id=user.id, title="POs", state={}), ChatSession(user_id=user.id, title="Other", state={})
+        db.add_all([chat, elsewhere])
+        await db.flush()
+        db.add_all([ChatMessage(session_id=chat.id, user_id=user.id, role="user", content="POs live in our ERP", request_id="1"),
+                    ChatMessage(session_id=chat.id, user_id=user.id, role="assistant", content="Noted by me", request_id="1"),
+                    ChatMessage(session_id=elsewhere.id, user_id=user.id, role="user", content="Not this chat", request_id="2")])  # fmt: skip
+        await db.commit()
+        ctx.session_id, ctx.query = chat.id, "Send them to vendors on WhatsApp"
+        answers.append(first)
+        await wf.request_create(ctx, request="Write a proposal for PO messaging")
+        assert "POs live in our ERP\n---\nSend them to vendors on WhatsApp" in asked[-1]
+        assert "Noted by me" not in asked[-1] and "Not this chat" not in asked[-1]
+
         # What can't be built is an error for the agent, with no card.
         ctx.pending.clear()
         answers.extend([{"name": "Bad", "steps": []}] * 3)

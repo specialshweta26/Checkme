@@ -319,6 +319,19 @@ async def listing(db: AsyncSession, user_id, *, limit: int = 30) -> dict:
     return {"nudges": [serialize(n) for n in sent], "upcoming": [serialize(n) for n in upcoming], "unseen": int(unseen or 0)}
 
 
+def open_href(n: Nudge) -> str:
+    """Where a notification opens. Lumio's own pages also get the nudge's id, so the page can say what it was about
+    (web: NudgeContext). Older rows named a chat ``conversation``; the page reads ``c``."""
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+    href = n.href or "/digest"
+    if not href.startswith("/") or href.startswith("//"):
+        return href  # a call link or another site opens as it is
+    at = urlsplit(href)
+    query = [("c" if at.path == "/chat" and k == "conversation" else k, v) for k, v in parse_qsl(at.query) if k != "nudge"]
+    return urlunsplit(("", "", at.path, urlencode([*query, *([("nudge", str(n.id))] if n.id else [])]), at.fragment))
+
+
 def serialize(n: Nudge) -> dict:
     def iso(v):
         return v.isoformat() if v else None
@@ -329,7 +342,7 @@ def serialize(n: Nudge) -> dict:
         "kind_label": KIND_LABELS.get(n.kind, n.kind),
         "title": n.title,
         "body": n.body or "",
-        "href": n.href or "",
+        "href": open_href(n) if n.href else "",
         "action": n.action or "Open",
         "status": n.status,
         "seen": bool(n.seen),

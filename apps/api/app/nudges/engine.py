@@ -218,7 +218,7 @@ async def send_due(session_factory: Callable, now: datetime) -> int:
 def push_text(n: Nudge) -> str:
     from app.config import get_settings
 
-    link = n.href or ""
+    link = nudges.open_href(n) if n.href else ""
     if link.startswith("/"):
         link = (get_settings().public_web_url or "").rstrip("/") + link
     if (n.source or {}).get("checkin"):
@@ -251,7 +251,7 @@ async def push_one(db: AsyncSession, n: Nudge, settings: dict) -> dict:
         from app.nudges import webpush
 
         out["web"] = await webpush.send_user(db, n.user_id, {
-            "title": n.title, "body": n.body or "", "url": n.href or "/digest", "tag": f"nudge-{n.id}",
+            "title": n.title, "body": n.body or "", "url": nudges.open_href(n), "tag": f"nudge-{n.id}",
         }, phones_only=out.get("desktop") == "sent")
     if settings.get("channel"):
         from app.channels.service import notify_user

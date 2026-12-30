@@ -20,6 +20,7 @@ export default function NeedsPage() {
   const { items, ready, error, notice, busy, act, reload, setError, setNotice } = useNeeds();
   const [show, setShow] = useState<Show>("all");
   const [chosen, setChosen] = useState("");
+  const [job, setJob] = useState(""); // a notification about background work names the job, not the item
   const [open, setOpen] = useState(false); // phones: the item is on screen, not the list
   const [several, setSeveral] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -34,13 +35,25 @@ export default function NeedsPage() {
       setChosen(q.get("item") || "");
       setOpen(true);
     }
+    if (q.get("job")) {
+      setJob(q.get("job") || "");
+      setOpen(true);
+    }
     const back = () => setOpen(false);
     window.addEventListener("popstate", back);
     return () => window.removeEventListener("popstate", back);
   }, []);
 
+  const answered = ready && Boolean(job) && !items.some((i) => i.job_id === job);
+  useEffect(() => {
+    if (!answered) return; // the notification's item was already dealt with: show the list, not another item
+    setJob("");
+    setOpen(false);
+    if (!chosen) setNotice("That one has already been dealt with.");
+  }, [answered, chosen, setNotice]);
+
   const shown = items.filter((i) => show === "all" || i.group === show);
-  const index = Math.max(0, shown.findIndex((i) => i.id === chosen));
+  const index = Math.max(0, shown.findIndex((i) => (chosen ? i.id === chosen : Boolean(job) && i.job_id === job)));
   const current = shown[index] as NeedItem | undefined;
   const pickable = shown.filter(batchable);
   const ticked = pickable.filter((i) => picked.has(i.id));

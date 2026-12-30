@@ -463,8 +463,11 @@ export default function ChatPage() {
       window.history.replaceState(null, "", chatHref({ agent: q.get("agent"), group: q.get("group"), fresh: true }));
     }
     // A link to one conversation (chatHref({ conversation }), e.g. from the admin test scenarios) opens it.
-    const conversation = q.get("c");
-    if (conversation && /^[0-9a-f-]{36}$/i.test(conversation)) linkedRef.current = openSession(conversation).catch(() => false);
+    const conversation = q.get("c") || q.get("conversation"); // notifications already on a phone may carry the older name
+    if (conversation && /^[0-9a-f-]{36}$/i.test(conversation)) {
+      linkedRef.current = openSession(conversation).catch(() => false);
+      void linkedRef.current.then((found) => !found && setNotice("That conversation isn't here any more. You can carry on in this chat."));
+    }
   }, []);
 
   useEffect(() => {
