@@ -67,6 +67,13 @@ It finishes what it has. The note expires after 20 seconds, so if the new worker
 
 ## Scaling out
 
+Reminders and inbox checks work through everyone who is due (`app/jobs/drain.py`), `NUDGE_PARALLEL_USERS` and
+`INBOX_PARALLEL_USERS` at a time (8 each). Users are claimed with SKIP LOCKED, so a second `PROCESS_ROLE=services`
+process takes different users. When a round runs out of time the log says "more are waiting; add a background process".
+A waiting desktop app holds neither a database nor a Redis connection: one Redis subscription per server wakes it.
+Recording a skill by demonstration still lives in one server's memory (`app/skills/service.py`), so with several API
+servers its calls must reach the same one.
+
 The first extra replica can run PROCESS_ROLE=executor with JOB_POOL=all alongside the
 combined worker. This adds execution slots without duplicating inbox polling or schedules.
 For a fully split installation run web, scheduler (tasks and workflow recovery), services

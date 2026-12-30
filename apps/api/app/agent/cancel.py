@@ -166,7 +166,7 @@ def _remote_key(user_id: Any, ref: Any) -> str:
     return f"cancel:{user_id}:{ref}"
 
 
-async def request_remote(user_id: Any, refs: list[Any], redis_client: Any = None) -> bool:
+async def request_remote(user_id: Any, refs: list[Any], redis_client: Any = None, reason: str = "") -> bool:
     """Ask another process to stop a turn. The flag holds the time Stop was pressed, so a turn that starts later in the
     same chat never mistakes it for its own (a stop with no running turn used to stop every message for 10 minutes)."""
     try:
@@ -174,7 +174,7 @@ async def request_remote(user_id: Any, refs: list[Any], redis_client: Any = None
             from app.cache import get_redis
 
             redis_client = get_redis()
-        stamp = f"{time.time():.6f}".encode()
+        stamp = f"{time.time():.6f} {reason}".strip().encode()
         for ref in refs:
             if ref:
                 await redis_client.set(_remote_key(user_id, ref), stamp, ex=REMOTE_TTL_S)
@@ -195,6 +195,9 @@ async def remote_requested(run: Run, redis_client: Any = None) -> bool:
                 continue
             raw = await redis_client.get(_remote_key(run.user_id, ref))
             if raw and stop_applies(raw, run, by_session=ref == run.session_id):
+                said = (raw.decode() if isinstance(raw, (bytes, bytearray)) else str(raw)).split()
+                if len(said) > 1:
+                    run.reason = run.reason or said[1]  # why, when it isn't the user pressing Stop
                 return True
     except Exception:  # noqa: BLE001
         return False
@@ -206,8 +209,8 @@ def stop_applies(raw: Any, run: Run, *, by_session: bool) -> bool:
     progress id always applies; an old-style flag ("1", no time) on the chat itself is treated as stale."""
     text = raw.decode() if isinstance(raw, (bytes, bytearray)) else str(raw)
     try:
-        stamp = float(text)
-    except ValueError:
+        stamp = float(text.split()[0])
+    except (ValueError, IndexError):
         return not by_session
     if stamp < 1e9:  # the old "1"
         return not by_session

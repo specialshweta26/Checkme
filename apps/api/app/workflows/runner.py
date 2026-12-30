@@ -22,6 +22,7 @@ from app.workflows import engine, service
 log = logging.getLogger(__name__)
 
 MAX_ACTIVE_PER_USER = 3
+TICK_BATCH = 50
 SCHEDULER_EVERY_S = 30
 APPROVAL_EXPIRES = timedelta(days=3)
 HEARTBEAT_S = 30  # a running run writes heartbeat_at this often, even while one long step is going
@@ -971,7 +972,7 @@ async def tick() -> int:
                 select(Workflow)
                 .where(Workflow.enabled.is_(True), Workflow.next_run_at.is_not(None), Workflow.next_run_at <= now)
                 .order_by(Workflow.next_run_at)
-                .limit(10)
+                .limit(TICK_BATCH)
                 .with_for_update(skip_locked=True)
             )
         ).scalars().all()
@@ -1000,7 +1001,9 @@ async def scheduler_loop() -> None:
             await recover_runs()
             async with SessionLocal() as db:
                 await service.delete_stale_proposals(db)
-            await tick()
+            for _ in range(20):  # everything due starts now, in batches
+                if not await tick():
+                    break
         except Exception:  # noqa: BLE001
             log.exception("workflow scheduler tick failed")
         await asyncio.sleep(SCHEDULER_EVERY_S)

@@ -249,6 +249,12 @@ async def _migrate_jobs(conn) -> None:
         "ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS claim_token UUID",
         "CREATE INDEX IF NOT EXISTS ix_workflow_queue ON workflow_runs (created_at) WHERE status='queued'",
         "CREATE INDEX IF NOT EXISTS ix_job_events_root_id_id ON job_events (root_id, id)",
+        "ALTER TABLE connectors ADD COLUMN IF NOT EXISTS agent_token_hash VARCHAR(64)",
+        "CREATE INDEX IF NOT EXISTS ix_connectors_agent_token ON connectors (agent_token_hash) WHERE agent_token_hash IS NOT NULL",
+        "CREATE INDEX IF NOT EXISTS ix_connectors_agent_token_missing ON connectors (slug) WHERE agent_token_hash IS NULL AND slug = 'laptop'",
+        # Whose turn it is in the background loops (app/nudges/engine.py, app/inbox/worker.py).
+        "CREATE INDEX IF NOT EXISTS ix_nudge_states_scanned ON nudge_states (scanned_at NULLS FIRST)",
+        "CREATE INDEX IF NOT EXISTS ix_memory_learner_job_run ON memory_learner_state (job, last_run_at NULLS FIRST)",
         "CREATE INDEX IF NOT EXISTS ix_agent_jobs_user_status ON agent_jobs (user_id, status)",
         "ALTER TABLE IF EXISTS run_checkpoints DROP COLUMN IF EXISTS writes",  # now run_checkpoint_writes
     ):

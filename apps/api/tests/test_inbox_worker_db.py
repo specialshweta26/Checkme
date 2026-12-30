@@ -61,11 +61,7 @@ async def test_a_mailbox_is_checked_again_only_when_due(factory, mailbox):
     from app.inbox import worker
 
     user = await _mail_user(factory)
-    async with factory() as db:
-        assert user.id in await worker.due_user_ids(db, limit=100_000)
     assert await worker.check_user(factory, user.id) == 1
-    async with factory() as db:
-        assert user.id not in await worker.due_user_ids(db, limit=100_000)  # checked just now
     assert await worker.check_user(factory, user.id) is None
     assert await worker.check_user(factory, user.id, urgent=True) == 1  # new mail: check now anyway
 
@@ -78,11 +74,23 @@ async def test_a_notification_checks_only_that_users_mailbox(factory, mailbox, m
         await worker.check_user(factory, uid)  # both checked recently: nothing is due
     mailbox.clear()
 
-    async def nothing_due(db, limit=worker.USERS_PER_TICK):
+    async def nothing_due(db, limit):
         return []
 
-    monkeypatch.setattr(worker, "due_user_ids", nothing_due)
+    monkeypatch.setattr(worker, "claim_due", nothing_due)
     worker.wake_inbox({a.id})
     assert await worker.check_due(factory) == 1
     assert mailbox == [a.id]  # b's mailbox was not touched
     assert worker._urgent == set()
+
+
+async def test_two_processes_check_different_mailboxes_in_one_round(factory, mailbox):
+    from app.inbox import worker
+
+    users = {(await _mail_user(factory)).id for _ in range(30)}
+    await asyncio.gather(worker.check_due(factory), worker.check_due(factory))
+    seen = [u for u in mailbox if u in users]
+    assert sorted(map(str, seen)) == sorted(map(str, users))  # everyone, and nobody twice
+    mailbox.clear()
+    await worker.check_due(factory)
+    assert not users & set(mailbox)  # all checked just now
