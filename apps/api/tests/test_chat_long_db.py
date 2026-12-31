@@ -156,8 +156,13 @@ async def test_a_request_not_to_save_holds_for_the_rest_of_the_chat(factory, mon
 
     seen: list = []
 
-    async def turn(rid, text, answer, back=None, session=None):
-        """One turn learned from. ``back``: whether it takes the request back, asked only while one stands."""
+    async def turn(rid, text, answer, back=None, session=None, asks=False):
+        """One turn learned from. ``back``: whether it takes the request back, asked only while one stands. ``asks``: whether it
+        asks to keep something out."""
+
+        async def asks_keep_out(user_text):
+            assert user_text == text
+            return asks
 
         async def extract(user_text, assistant_text, known=None, notes=None, instructed=False):
             return answer
@@ -169,6 +174,7 @@ async def test_a_request_not_to_save_holds_for_the_rest_of_the_chat(factory, mon
 
         monkeypatch.setattr(memory_extract, "_extract_json", extract)
         monkeypatch.setattr(memory_extract, "_taken_back", taken_back)
+        monkeypatch.setattr(memory_extract, "_asks_keep_out", asks_keep_out)
         async with factory() as db:
             where = session or sid
             db.add(ChatMessage(session_id=where, user_id=user.id, role="user", content=text, request_id=rid, meta={}))
@@ -183,20 +189,66 @@ async def test_a_request_not_to_save_holds_for_the_rest_of_the_chat(factory, mon
         return {"facts": [{"text": text}], **more}
 
     asked = "A story, please don't save it"
-    await turn("k1", asked, fact("Runs a bakery", keep_out=True))
+    await turn("k1", asked, {"discard": True}, asks=True)  # found live: nothing worth keeping, so the request itself was missed
     await turn("k2", "The landlord is Teodora", fact("Teodora is the landlord"), False)
     await turn("k3", "I moved to Pune", fact("Lives in Pune"), False)  # may or may not belong to it: not learned by itself
     assert learned == [] and seen == [[asked], [asked]]
     await turn("o1", "My dog is Bruno", fact("Has a dog, Bruno"), session=other.id)  # another chat isn't affected
     await turn("k5", "You can save things again", fact("Likes figs"), True)
     await turn("k6", "The oven is new", fact("Has a new oven"))
-    await turn("k7", "Keep the surprise party out of memory", fact("Plans a party", keep_out=True))
+    await turn("k7", "Keep the surprise party out of memory", fact("Plans a party"), asks=True)
     await turn("k8", "It is on Friday", fact("Party on Friday"), False)
     assert seen[-1] == ["Keep the surprise party out of memory"]  # not the one taken back
     async with factory() as db:
         saved = set((await db.execute(select(MemoryPassage.text).where(MemoryPassage.user_id == user.id))).scalars())
     assert saved == {"Has a dog, Bruno", "Likes figs", "Has a new oven"}
     assert [x for x in learned if x.startswith("memoryx")] == ["memoryx o1", "memoryx k5", "memoryx k6"]
+
+
+async def test_a_line_chosen_for_something_is_not_how_the_user_wants_answers(factory, monkeypatch):
+    """Found live: "I prefer 'Pour slow, stay long'. Use that one." chose a tea house's tagline and became a rule for every answer."""
+    from types import SimpleNamespace
+
+    from app.agent import memory_extract
+    from app.agent.memory import read_core
+    from app.agents.service import ensure_default_agent
+    from app.models import ChatMessage, MemoryExtractJob, User
+
+    asked: list[str] = []
+    said: list[str] = []
+
+    async def judge(messages, **_kw):
+        asked.append(messages[0]["content"])
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=said.pop(0)))])
+
+    async def extract(user_text, assistant_text, known=None, notes=None, instructed=False):
+        return {"prefs": user_text}
+
+    async def no(_text):
+        return False
+
+    monkeypatch.setattr(memory_extract, "chat_complete", judge)
+    monkeypatch.setattr(memory_extract, "_extract_json", extract)
+    monkeypatch.setattr(memory_extract, "_asks_keep_out", no)
+    user, sid = await _chat(factory, ["Write a tagline for my tea house"])
+
+    async def prefs_after(rid, text, *answers) -> str:
+        said[:] = answers
+        async with factory() as db:
+            me = await db.get(User, user.id)
+            agent = await ensure_default_agent(db, me)
+            db.add(ChatMessage(session_id=sid, user_id=user.id, role="user", content=text, request_id=rid, meta={}))
+            job = MemoryExtractJob(user_id=user.id, agent_id=agent.id, session_id=sid, request_id=rid, payload={"user_text": text})
+            db.add(job)
+            await db.flush()
+            assert await memory_extract.process_job(db, job) == "done"
+            await db.commit()
+            return (await read_core(db, me, "prefs", agent) or "").strip()
+
+    assert await prefs_after("p1", "Pour slow, stay long. Use that one", '{"applies_everywhere": false}') == ""
+    assert "Write a tagline for my tea house" in asked[0]  # judged with what came before
+    assert await prefs_after("p2", "Always answer briefly", "not json", "{}") == ""  # no clear answer: not kept
+    assert "Always answer briefly" in await prefs_after("p3", "Always answer briefly", "not json", '{"applies_everywhere": true}')
 
 
 async def test_a_deleted_chat_is_not_recalled_in_another(factory, monkeypatch):
