@@ -719,6 +719,7 @@ async def chat(
                         assistant_text=result.get("text") or "",
                         thread=result.get("thread"),
                         used_tools=result.get("used_tools"),
+                        shared=result.get("shared"),
                         files=[{"key": u["key"], "filename": u.get("filename") or ""} for u in public_uploads],
                     )
                     await mem_db.commit()

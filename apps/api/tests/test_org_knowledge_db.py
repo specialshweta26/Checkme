@@ -328,3 +328,29 @@ async def test_a_personal_key_connects_and_says_so(env, monkeypatch):
     _memoryx(monkeypatch, kind="personal")
     out = (await env["c"]["ana"].post(URL_CONNECT, json=CONNECT)).json()
     assert out["personal_key"] is True and out["documents"] is True and out["default"] == out["connected"]
+
+
+async def test_an_owner_connects_memoryx_for_the_team_without_moving_anyones_memory(env, monkeypatch):
+    ana, ben, cy = env["c"]["ana"], env["c"]["ben"], env["c"]["cy"]
+    _memoryx(monkeypatch)
+    body = {**CONNECT, "team_id": str(env["team"].id)}
+    for other in (ben, cy):  # a member, and someone outside the team
+        r = await other.post(URL_CONNECT, json=body)
+        assert r.status_code == 400 and "owner or admin" in r.json()["detail"]
+    out = (await ana.post(URL_CONNECT, json=body)).json()
+    assert out["team"] is True and out["default"] == "lumio"
+    seen = (await ben.get("/api/memory-providers")).json()
+    assert seen["default"] == "lumio" and [(o["id"], o["team_name"]) for o in seen["options"]] == [(out["connected"], env["team"].name)]
+    # Ben may choose to keep his own memory there.
+    assert (await ben.put("/api/memory-providers", json={"default": out["connected"]})).status_code == 200
+    assert (await ana.get("/api/memory-providers")).json()["default"] == "lumio"
+    # Her own link to the same project is a separate one.
+    own = (await ana.post(URL_CONNECT, json=CONNECT)).json()
+    assert own["connected"] != out["connected"] and own["default"] == own["connected"]
+
+
+async def test_a_personal_key_cant_serve_a_team(env, monkeypatch):
+    _memoryx(monkeypatch, kind="personal")
+    r = await env["c"]["ana"].post(URL_CONNECT, json={**CONNECT, "team_id": str(env["team"].id)})
+    assert r.status_code == 400 and "personal Memoryx key" in r.json()["detail"]
+    assert (await env["c"]["ana"].get("/api/knowledge-bases")).json()["knowledge_bases"] == []

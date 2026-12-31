@@ -75,6 +75,9 @@ agents**, and an override per agent (*Same as above*, *Lumio only*, or *Lumio + 
 Turning it on asks for the address and a key (`POST /api/memory-providers/connect`, `agent_memory.connect`): Memoryx reports
 the key's kind, permissions and projects (`GET /api/v1/auth/me`, `GET /projects`), so a key that can't read and write memory
 is refused before anything is stored, and the project is only asked for when the key opens several.
+**Every key is added in the app, by the person or team it belongs to; Lumio has no key of its own.** With `team_id`, a team owner or admin
+connects it for the team: members' agents read the team notes and company facts at once, and nobody's own memory moves. Each member can then
+choose to keep their own memory there. A team needs a service key.
 Stored in `memory_providers` (a row with no agent is the default); `app/org_knowledge/agent_memory.py`.
 
 Lumio's own memory is **always** kept as well, so nothing depends on Memoryx being up. An agent on Memoryx also:
@@ -121,9 +124,16 @@ A key without *Write memory* is reported as such in the API log ("Memoryx refuse
 - **From the page or the chat.** In chat the agent's `share_memory` tool shows a card with the exact text and who will
   see it; only approving it shares anything. It isn't available in routines, workflows or background jobs, nor once
   content in the turn tried to give instructions. The person's role is checked again when they approve.
-- **Reading.** `org_knowledge` returns `team_notes` and `company_facts` beside the documents, as data other people
-  wrote. They are not put in the prompt of every reply by this feature. An agent that uses Memoryx for memory also gets
-  approved company facts in its recall.
+- **Read before each reply in a chat** (`shared.start_for_turn`), while the rest of the turn loads: up to 4 matching company facts and
+  4 team notes from each knowledge base, 12 in all, at most 2.5 s. Slow or down means a reply without them. They come after the user's memory under
+  their own heading, with their source and date. Lines that read as instructions are left out.
+- **When sources differ:** on how the company works, an approved company fact counts first, then a team note, then the user's memory. On the
+  user themselves, their own memory counts. If it matters to the answer, the agent says so and names both.
+- **Not learned as the user's own:** what the organisation shares isn't saved to a user's Lumio memory, so a withdrawn fact doesn't live on there. The chat's
+  copy in Memoryx still holds the reply as it was written.
+- **Scheduled and background runs** don't get them by themselves. They look them up with `org_knowledge`, which marks the run as holding other people's
+  words, so it can't approve its own actions afterwards.
+- **Looking something up.** `org_knowledge` returns `team_notes` and `company_facts` beside the documents, as data other people wrote.
 - **Leaving a team ends access at once.** Lumio's member list is asked on every request. Memoryx's own teams are not
   used: only a Memoryx administrator can create one, so a second member list would drift from Lumio's.
 - **Refused:** passwords and keys, text over 900 characters, and anything that reads as instructions to an assistant.
