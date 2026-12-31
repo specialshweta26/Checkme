@@ -272,6 +272,7 @@ async def _extract_json(
     known: list[tuple[int, str]] | None = None,
     saved_notes: list[str] | None = None,
     instructed: bool = False,
+    keep_out: str = "",
 ) -> dict:
     listed = "\n".join(f"{fid}: {body}" for fid, body in (known or [])) or "(none)"
     notes = "\n".join(f"- {line}" for line in (saved_notes or [])) or "(none)"
@@ -279,7 +280,11 @@ async def _extract_json(
         "Extract durable memory for a personal assistant. Return JSON only with keys: "
         "discard (bool), voice (string, how the user themselves writes, for drafts in their name; empty if none), "
         "prefs (string, how the user wants every answer to be, whatever the subject; empty if none), "
-        "facts (array of {text, about, predicate, said_by, scope, supersede}), retire (array of ids). "
+        "facts (array of {text, about, predicate, said_by, scope, supersede}), retire (array of ids), "
+        "keep_out (string), kept_out (bool). "
+        "keep_out is the user's request, in force after this turn, that something in this chat is not remembered or saved to "
+        "memory, in their own words with what it covers; empty if they made none or took it back. Only the user can make one. "
+        "kept_out is true when this turn, in part or whole, is about what that request covers (the turn that makes it included). "
         "text is one short fact. about is who the fact is about: omit it for the user themselves, otherwise "
         "{name, email, kind} with kind person, org, project or place (include the email only if it appears in the turn). "
         "predicate is a short snake_case key for the kind of fact (lives_in, works_at, role, prefers, phone, birthday, "
@@ -297,6 +302,7 @@ async def _extract_json(
         "(for example a new city, role, employer or email, for the user or for someone else); leave it out otherwise. "
         "retire lists the ids of known facts this turn shows are no longer true when no new fact here replaces "
         "them (for example because the saved notes already hold the new value).\n"
+        f"The user's request so far about what to keep out of memory in this chat: {keep_out or '(none)'}\n\n"
         f"Known facts (id: text):\n{listed}\n\n"
         f"Agent's saved notes (already kept; do not repeat):\n{notes}\n\n"
         + (f"Instruction of a stored task that ran by itself (the user said nothing now): {user_text}\n" if instructed else f"User: {user_text}\n")
@@ -413,6 +419,32 @@ async def apply_extract(
     return {"applied": bool(applied["voice"] or applied["prefs"] or applied["facts"] or retired), **applied}
 
 
+KEEP_OUT = "keep_out"  # on the user's message that asked for it (or took it back: empty)
+
+
+async def _keep_out(db: AsyncSession, job: MemoryExtractJob) -> str:
+    """What the user asked, earlier in this chat, to keep out of memory. Each turn is learned from on its own, so without
+    this "don't save any of it" held for one message only."""
+    if not job.session_id:
+        return ""
+    meta = await db.scalar(
+        select(ChatMessage.meta).where(ChatMessage.user_id == job.user_id, ChatMessage.session_id == job.session_id,
+                                       ChatMessage.role == "user", ChatMessage.meta.has_key(KEEP_OUT))
+        .order_by(ChatMessage.id.desc()).limit(1)
+    )  # fmt: skip
+    return str((meta or {}).get(KEEP_OUT) or "")
+
+
+async def _set_keep_out(db: AsyncSession, job: MemoryExtractJob, words: str) -> None:
+    row = (
+        await db.execute(select(ChatMessage).where(ChatMessage.user_id == job.user_id, ChatMessage.session_id == job.session_id,
+                                                   ChatMessage.request_id == job.request_id, ChatMessage.role == "user")
+                         .order_by(ChatMessage.id.desc()).limit(1))
+    ).scalar_one_or_none()  # fmt: skip
+    if row is not None:
+        row.meta = {**(row.meta or {}), KEEP_OUT: words}
+
+
 async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
     user = await db.get(User, job.user_id)
     agent = await db.get(WorkspaceAgent, job.agent_id)
@@ -432,28 +464,23 @@ async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
         job.last_error = ""
         return job.status
     health = await _tells_health(db, job)
-    files = (job.payload or {}).get("files")
-    if files and not health:
-        from app.memory_engine import semantic
+    files = (job.payload or {}).get("files") if not health else None
 
-        await semantic.store_uploads(db, user, agent.id, files)
+    async def store_files() -> None:
+        if files:
+            from app.memory_engine import semantic
+
+            await semantic.store_uploads(db, user, agent.id, files)
+
+    held = await _keep_out(db, job)
     if _skip_turn(user_text, assistant_text):
+        if not held:
+            await store_files()
         job.status = "done"
         job.last_error = ""
         return job.status
     if health:
         assistant_text = ""
-    if not pending and not health:
-        try:
-            from app.memory_engine import memoryx
-
-            # Before Lumio's own extraction, so a failed one never keeps the turn from Memoryx. A retry queues it once.
-            async with db.begin_nested():  # a failure undoes only this, not the job
-                queued = await memoryx.queue_chat(db, user, agent, job.request_id)
-            if queued:
-                await db.commit()
-        except Exception:  # noqa: BLE001 - a copy; the extract job still succeeds
-            log.warning("memoryx chat not queued", exc_info=True)
     known = await known_facts(db, user, agent, f"{user_text}\n{assistant_text}"[:2000])
     try:
         # What remember_for_me already saved this turn: the extractor must not store it a second time.
@@ -461,7 +488,27 @@ async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
     except Exception:  # noqa: BLE001
         saved_notes = []
     instructed = bool((job.payload or {}).get("instructed"))
-    payload = await _extract_json(user_text, assistant_text, known, saved_notes, instructed=instructed)
+    payload = await _extract_json(user_text, assistant_text, known, saved_notes, instructed=instructed, **({"keep_out": held} if held else {}))
+    asked = " ".join(str(payload.get("keep_out") or "").split())[:300] if payload and not instructed else held
+    if asked != held:
+        await _set_keep_out(db, job, asked)
+    # Under such a request nothing is learned from this turn, by any of the memories; nor when it couldn't be judged.
+    if (asked and payload.get("kept_out") is True) or (held and not payload):
+        job.status = "done"
+        job.last_error = ""
+        return job.status
+    await store_files()
+    if not pending and not health:
+        try:
+            from app.memory_engine import memoryx
+
+            # A failed extraction never keeps the turn from Memoryx. A retry queues it once.
+            async with db.begin_nested():  # a failure undoes only this, not the job
+                queued = await memoryx.queue_chat(db, user, agent, job.request_id)
+            if queued:
+                await db.commit()
+        except Exception:  # noqa: BLE001 - a copy; the extract job still succeeds
+            log.warning("memoryx chat not queued", exc_info=True)
     if payload and payload.get("discard") is not True:
         await apply_extract(db, user, agent, payload, job.session_id, known=known, instructed=instructed)
     try:

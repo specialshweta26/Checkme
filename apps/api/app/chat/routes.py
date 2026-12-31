@@ -646,6 +646,7 @@ async def chat(
         if run.cancelled:
             raise run_cancel.TurnCancelled("stopped")
         run_cancel.unregister(request_id, run)
+        await _usable(db, user, sess, working_message, workspace_agent)
         try:
             if result.get("source"):
                 working["last_source"] = result["source"]
@@ -1079,6 +1080,21 @@ async def _last_event_id(db, job) -> int:
         return int((await db.execute(select(func.max(JobEvent.id)).where(JobEvent.root_id == (job.root_id or job.id)))).scalar() or 0)
     except Exception:  # noqa: BLE001
         return 0
+
+
+async def _usable(db, *rows) -> None:
+    """The turn's session ready to save the reply. A database connection that dropped while the agent worked leaves it
+    refusing everything until it is rolled back, and a finished answer would be lost with a 500."""
+    if not isinstance(db, AsyncSession):
+        return
+    try:
+        await db.execute(select(1))
+    except Exception:  # noqa: BLE001
+        log.warning("the turn's database session was cut off; saving the reply on a new connection", exc_info=True)
+        await db.rollback()
+        for row in rows:  # a rollback forgets what was loaded
+            if row is not None and row in db:
+                await db.refresh(row)
 
 
 async def _start_turn(db, sess, user_id, request_id, user_text, user_meta=None, progress_id=None, agent=None, group=None):
