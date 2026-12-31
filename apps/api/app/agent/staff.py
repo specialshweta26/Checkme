@@ -280,22 +280,41 @@ async def _link_goal(db, user, args: dict, kind: str, ref: str, title: str) -> N
         await coach.link(db, user.id, str(args["goal_id"]), kind, ref, title)
 
 
+def _ids(value) -> list[int]:
+    """Reminder ids as a model may give them: 12, "12" or [12, "13"]."""
+    given = value if isinstance(value, (list, tuple)) else [value]
+    return [int(x) for x in given if str(x).strip().isdigit()]
+
+
 async def set_reminder(db, user, args: dict, session_id=None) -> dict:
-    """A plain reminder: at the time, Lumio notifies the user (app, desktop, their default channel). No work runs."""
+    """A plain reminder: at the time, Lumio notifies the user (app, desktop, their default channel). No work runs.
+    Reminders already set close to that time are shown to the assistant first: only it can tell whether they mean the same."""
     from app.nudges import service as nudges
     from app.nudges.routes import reminder_time
 
+    def shown(row) -> dict:
+        local = row.notify_at.astimezone(nudges.zone(user.timezone or ""))
+        return {"id": row.id, "text": row.title, "at": local.isoformat(), "day": f"{local:%A %d %B %Y}"}
+
+    replaces = next(iter(_ids(args.get("replaces"))), None)
+    if args.get("replaces") and replaces is None:
+        return {"error": "replaces takes the id of a reminder that is waiting."}
     try:
         minutes = args.get("in_minutes")
         at = reminder_time(user, args.get("when"), int(minutes) if minutes not in (None, "") else None, nudges.now_utc())
         href = f"/chat?c={session_id}" if session_id else ""
         row = await nudges.set_reminder(db, user, str(args.get("text") or ""), at, href=href,
-                                        source={"session_id": str(session_id)} if session_id else {})  # fmt: skip
+                                        source={"session_id": str(session_id)} if session_id else {},
+                                        replaces=replaces, different_from=_ids(args.get("different_from")))  # fmt: skip
+    except nudges.AlreadySet as exc:
+        return {"created": False, "already_set": [shown(r) for r in exc.rows],
+                "note": "Nothing was set yet: the user already has these around that time. Compare what they are for, not their words. "
+                        "If one already covers this, you are done: tell the user it is set. If this changes one (its time or text), call again "
+                        "with replaces = its id. If it is about something else, call again with different_from = the ids above."}  # fmt: skip
     except ValueError as exc:
         return {"error": str(exc)}
-    local = at.astimezone(nudges.zone(user.timezone or ""))
     await _link_goal(db, user, args, "reminder", str(row.id), row.title)
-    return {"created": True, "reminder": {"id": row.id, "text": row.title, "at": local.isoformat(), "day": f"{local:%A %d %B %Y}"},
+    return {"created": replaces is None, **({"changed": True} if replaces else {}), "reminder": shown(row),
             "note": "The user can see, snooze or cancel it from the bell in the app."}  # fmt: skip
 
 
