@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -286,8 +287,7 @@ async def _extract_json(
         "Extract durable memory for a personal assistant. Return JSON only with keys: "
         "discard (bool), voice (string, how the user themselves writes, for drafts in their name; empty if none), "
         "prefs (string, how the user wants every answer to be, whatever the subject; empty if none), "
-        "facts (array of {text, about, predicate, said_by, scope, supersede}), retire (array of ids), "
-        "keep_out (bool: in this turn the user asks that something in this chat is not remembered or saved to memory). "
+        "facts (array of {text, about, predicate, said_by, scope, supersede}), retire (array of ids). "
         "text is one short fact. about is who the fact is about: omit it for the user themselves, otherwise "
         "{name, email, kind} with kind person, org, project or place (include the email only if it appears in the turn). "
         "predicate is a short snake_case key for the kind of fact (lives_in, works_at, role, prefers, phone, birthday, "
@@ -458,6 +458,58 @@ async def _set_keep_out(db: AsyncSession, job: MemoryExtractJob, on: bool) -> No
         row.meta = {**(row.meta or {}), KEEP_OUT: on}
 
 
+async def _judge(prompt: str, key: str) -> bool | None:
+    """One yes-or-no question to the small model; None when it gave no clear answer twice."""
+    for _ in range(2):
+        try:
+            resp = await chat_complete([{"role": "user", "content": prompt}], response_format={"type": "json_object"}, max_tokens=100, temperature=0,
+                                       model=small_model())  # fmt: skip
+            said = json.loads((resp.choices[0].message.content or "").strip()).get(key)
+            if isinstance(said, bool):
+                return said
+        except Exception as exc:  # noqa: BLE001
+            log.warning("memory check %s failed: %s", key, type(exc).__name__)
+    return None
+
+
+async def _asks_keep_out(user_text: str) -> bool | None:
+    """Whether the user asks for this chat, or something in it, to stay out of memory. A question of its own: as one field
+    among many in the extraction it was left out when the turn held nothing worth keeping, and the chat was learned from."""
+    return await _judge(
+        "A user wrote this message to their assistant, which has a long-term memory. Does the message ask, in any words and any "
+        "language, that this chat or something in it is not saved, remembered or added to memory? Asking to forget something saved "
+        "earlier, or only talking about memory, is not that. "
+        'Return JSON only: {"why": "a few words", "keep_out": bool}.\n\n'
+        f"Message:\n{user_text[:4000]}",
+        "keep_out",
+    )
+
+
+async def _lasting_rule(db: AsyncSession, job: MemoryExtractJob, label: str, note: str, user_text: str) -> bool:
+    """Whether ``note``, about to be read in every later chat, is really about how the user writes or wants answers. The
+    turn alone doesn't show what "use that one" chose; the messages before it do. No clear answer means no."""
+    before: list[str] = []
+    if job.session_id:
+        rows = (
+            await db.execute(select(ChatMessage.role, ChatMessage.content)
+                             .where(ChatMessage.user_id == job.user_id, ChatMessage.session_id == job.session_id,
+                                    ChatMessage.role.in_(("user", "assistant")), ChatMessage.request_id != job.request_id,
+                                    ChatMessage.created_at <= job.created_at)
+                             .order_by(ChatMessage.id.desc()).limit(6))
+        ).all()  # fmt: skip
+        before = [f"{role}: {' '.join((content or '').split())[:400]}" for role, content in reversed(rows)]
+    meaning = "how the user themselves writes" if label == "voice" else "how the user wants every answer to be"
+    return await _judge(
+        f"An assistant is about to keep a note as {meaning}. It will be applied in every later chat, whatever the subject. Is it "
+        "really that: the user describing their own writing, or how they want to be answered from now on? It is not when it is "
+        "wording, a name or a choice for something they are making or talking about, or an instruction for this chat or task only. "
+        'Return JSON only: {"why": "a few words", "applies_everywhere": bool}.\n\n'
+        + ("Earlier in the chat:\n" + "\n".join(before) + "\n\n" if before else "")
+        + f"The user's message:\n{user_text[:2000]}\n\nNote:\n{note[:500]}",
+        "applies_everywhere",
+    ) is True
+
+
 async def _taken_back(asked: list[str], user_text: str) -> bool:
     """Whether the user now says saving is fine again. Only asked while such a request stands; not judged means no."""
     prompt = (
@@ -466,13 +518,7 @@ async def _taken_back(asked: list[str], user_text: str) -> bool:
         'Return JSON only: {"why": "a few words", "saving_is_fine_again": bool}.\n\n'
         "Earlier:\n" + "\n".join(f"- {t}" for t in asked) + f"\n\nNewest message:\n{user_text[:2000]}"
     )
-    try:
-        resp = await chat_complete([{"role": "user", "content": prompt}], response_format={"type": "json_object"}, max_tokens=100, temperature=0,
-                                   model=small_model())  # fmt: skip
-        return json.loads((resp.choices[0].message.content or "").strip()).get("saving_is_fine_again") is True
-    except Exception as exc:  # noqa: BLE001
-        log.warning("memory keep-out check failed: %s", type(exc).__name__)
-        return False
+    return await _judge(prompt, "saving_is_fine_again") is True
 
 
 async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
@@ -531,8 +577,12 @@ async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
         saved_notes = []
     instructed = bool((job.payload or {}).get("instructed"))
     told = [str(t) for t in (job.payload or {}).get("shared") or []]
-    payload = await _extract_json(user_text, assistant_text, known, saved_notes, instructed=instructed, **({"shared": told} if told else {}))
-    if payload.get("keep_out") is True and not instructed:
+    extract = _extract_json(user_text, assistant_text, known, saved_notes, instructed=instructed, **({"shared": told} if told else {}))
+    if instructed:
+        payload, keep_out = await extract, False
+    else:
+        payload, keep_out = await asyncio.gather(extract, _asks_keep_out(user_text))
+    if keep_out:
         await _set_keep_out(db, job, True)
         job.status = "done"
         job.last_error = ""
@@ -550,6 +600,10 @@ async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
         except Exception:  # noqa: BLE001 - a copy; the extract job still succeeds
             log.warning("memoryx chat not queued", exc_info=True)
     if payload and payload.get("discard") is not True:
+        for label in ("voice", "prefs"):
+            note = _clean_fact(str(payload.get(label) or ""))
+            if note and not instructed and not await _lasting_rule(db, job, label, note, user_text):
+                payload[label] = ""
         await apply_extract(db, user, agent, payload, job.session_id, known=known, instructed=instructed)
     try:
         from app.memory_engine.episodes import record_turn
