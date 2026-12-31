@@ -300,6 +300,9 @@ async def delete_session(session_id: uuid.UUID, user: User = Depends(current_use
     sess = await db.get(ChatSession, session_id)
     if sess is None or sess.user_id != user.id:
         raise HTTPException(404, "Not found")
+    from app.memory_engine.episodes import forget_chats
+
+    await forget_chats(db, user.id, [sess.id])
     await db.delete(sess)
     await db.commit()
     return {"ok": True}

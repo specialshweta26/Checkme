@@ -494,6 +494,9 @@ async def _delete_agent_history(db: AsyncSession, user_id, agent_id) -> None:
     ).scalars().all()
     if sessions:
         await db.execute(sql_delete(ChatMessage).where(ChatMessage.session_id.in_(sessions)))
+        from app.memory_engine.episodes import forget_chats
+
+        await forget_chats(db, user_id, list(sessions))
         await db.execute(sql_delete(ChatSession).where(ChatSession.id.in_(sessions)))
     await db.execute(sql_delete(AgentJob).where(AgentJob.user_id == user_id, AgentJob.agent_id == agent_id))
     await db.execute(sql_delete(AgentSkill).where(AgentSkill.user_id == user_id, AgentSkill.agent_id == agent_id))
@@ -518,6 +521,9 @@ async def purge_deleted_agent_history(db: AsyncSession, user: User) -> None:
     ).scalars().all()
     if orphan_sessions:
         await db.execute(sql_delete(ChatMessage).where(ChatMessage.session_id.in_(orphan_sessions)))
+        from app.memory_engine.episodes import forget_chats
+
+        await forget_chats(db, user.id, list(orphan_sessions))
         await db.execute(sql_delete(ChatSession).where(ChatSession.id.in_(orphan_sessions)))
     jobs = (
         await db.execute(select(AgentJob).where(AgentJob.user_id == user.id, AgentJob.parent_id.is_(None)))
@@ -649,6 +655,9 @@ async def clear_conversation(db: AsyncSession, user: User, agent_id: uuid.UUID) 
     ids = [s.id for s in sessions]
     if ids:
         await db.execute(sql_delete(ChatMessage).where(ChatMessage.session_id.in_(ids)))
+        from app.memory_engine.episodes import forget_chats
+
+        await forget_chats(db, user.id, list(ids))
         await db.execute(sql_delete(ChatSession).where(ChatSession.id.in_(ids)))
     agent.unread = False
     await db.commit()

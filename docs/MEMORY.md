@@ -186,6 +186,8 @@ the original messages are kept too. How it is done, and how it stays safe:
   is kept on the message that made it (`meta.keep_out`) until the user takes it back. If a turn can't be judged, nothing is learned from it.
 - Not sent: turns that told or repeated a "just for you" note, asked to forget something, mention a password or key, or
   still wait for an approval; and anything an agent set to "Lumio only" said or heard.
+- Deleting a chat or its agent also deletes the episodes retold from it, and a chat deleted before it was learned from teaches nothing.
+  Facts learned from it stay on the Memory page until the user deletes them. In a chat, what was said there comes before memory.
 - Forgetting something, or deleting a chat or its agent, takes the messages and what Memoryx drew from them out again, by
   message id. For "forget", turns are matched by words, leaning towards removing one too many.
 - Memoryx keeps messages only when it also extracts memories from them: one model call per turn on its model key, as before

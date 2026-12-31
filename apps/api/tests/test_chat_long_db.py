@@ -190,3 +190,54 @@ async def test_a_request_not_to_save_holds_for_the_rest_of_the_chat(factory, mon
         saved = set((await db.execute(select(MemoryPassage.text).where(MemoryPassage.user_id == user.id))).scalars())
     assert saved == {"Lives in Pune", "Has a dog, Bruno", "Likes figs", "Has a new oven"}
     assert [x for x in learned if x.startswith("memoryx")] == ["memoryx k4", "memoryx o1", "memoryx k5", "memoryx k6"]
+
+
+async def test_a_deleted_chat_is_not_recalled_in_another(factory, monkeypatch):
+    """Found live: "you shut at 5 on Saturday" came from a chat that had been deleted."""
+    from sqlalchemy import select
+
+    from app import llm
+    from app.agent import memory_extract
+    from app.agents import service as agents
+    from app.chat.routes import delete_session
+    from app.memory_engine import episodes, recall
+    from app.models import ChatSession, MemoryEpisode, MemoryExtractJob, User
+
+    async def no_vector(_text):
+        raise RuntimeError("off")
+
+    monkeypatch.setattr(llm, "embed_one", no_vector)
+    user, sid = await _chat(factory, ["hello"])
+
+    async def recalled() -> str:
+        async with factory() as db:
+            return "\n".join(await recall._episodes(db, user.id, None, "when does the shop close"))
+
+    async with factory() as db:
+        me = await db.get(User, user.id)
+        agent = await agents.ensure_default_agent(db, me)
+        agent_chat = ChatSession(user_id=user.id, title="Agent", state={}, agent_id=agent.id)
+        db.add(agent_chat)
+        await db.commit()
+        for text, session in (("The shop closes at 5", sid), ("The shop sells tea", agent_chat.id), ("The shop from an old chat", uuid.uuid4()),
+                              ("The shop task done", None)):
+            await episodes.save_episode(db, user.id, agent.id, {"observation": text}, session_id=session)
+    got = await recalled()
+    assert "closes at 5" in got and "sells tea" in got and "task done" in got
+    assert "old chat" not in got  # its chat was deleted before episodes went with it
+
+    async with factory() as db:
+        await delete_session(sid, user=await db.get(User, user.id), db=db)
+        await agents._delete_agent_history(db, user.id, agent.id)
+        await db.commit()
+        left = (await db.execute(select(MemoryEpisode.observation).where(MemoryEpisode.user_id == user.id))).scalars().all()
+        assert sorted(left) == ["The shop from an old chat", "The shop task done"]
+
+        async def must_not_run(*_a, **_k):
+            raise AssertionError("learned from a deleted chat")
+
+        monkeypatch.setattr(memory_extract, "_extract_json", must_not_run)
+        job = MemoryExtractJob(user_id=user.id, agent_id=agent.id, session_id=sid, request_id="gone", payload={"user_text": "I live in Pune"})
+        db.add(job)
+        await db.flush()
+        assert await memory_extract.process_job(db, job) == "done"

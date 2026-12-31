@@ -252,3 +252,22 @@ async def save_outcome(state: dict, *, ok: bool) -> None:
         if standing.gives_away(" ".join(str(v) for v in episode.values()), kept):
             return  # every agent reads episodes; this one repeats a note kept for one agent
         await save_episode(db, uid, aid, episode, session_id=sid)
+
+
+def chat_still_there():
+    """An episode retells a chat, so it goes with it. For the ones whose chat was deleted before that was so."""
+    from sqlalchemy import exists
+
+    from app.models import ChatSession, MemoryEpisode
+
+    return MemoryEpisode.source_session_id.is_(None) | exists().where(ChatSession.id == MemoryEpisode.source_session_id)
+
+
+async def forget_chats(db, user_id, session_ids: list) -> None:
+    """Deleting chats takes what was retold of them too (no commit). Memoryx's copies follow with its next sweep."""
+    from sqlalchemy import delete
+
+    from app.models import MemoryEpisode
+
+    if session_ids:
+        await db.execute(delete(MemoryEpisode).where(MemoryEpisode.user_id == user_id, MemoryEpisode.source_session_id.in_(session_ids)))

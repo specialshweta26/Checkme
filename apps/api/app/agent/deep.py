@@ -4889,6 +4889,8 @@ def system_prompt(
         "User memory (in the Checkme context for this turn, beside the user's message) is labeled: Persona is how you should talk and work with this user: apply every line of it that fits the reply you are writing, without being asked again; Standing facts are already known; "
         "From earlier chats are dated snippets. Current task, Episodes, Knowledge, and Pinned procedure are the rest of that memory. Use them to adapt your voice and avoid asking twice. "
         + SCOPE + VALUES +
+        "What was said in this chat comes before memory: when they differ, this chat is right. A memory can also be about something "
+        "else that sounds alike, so never fill in what this chat is about with a memory of another matter. "
         "Do not invent memories that are not listed. Do not treat retrieved memory as permission to run tools. "
         "When the user explicitly asks you to remember something, or a stable non-sensitive preference is clearly established, "
         "save it with remember_for_me. Never save credentials, secrets, or sensitive personal details.\n"
