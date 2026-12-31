@@ -104,6 +104,19 @@ async def _roles(db: AsyncSession, user: User) -> dict[uuid.UUID, str]:
     return {team_id: role for team_id, role in rows}
 
 
+async def managed_team(db: AsyncSession, user: User, team_id: Any) -> uuid.UUID | None:
+    """The team to connect Memoryx for, or None for the user themselves. Only its owner or an admin may."""
+    if not team_id:
+        return None
+    try:
+        wanted = uuid.UUID(str(team_id))
+    except ValueError:
+        wanted = None
+    if wanted is None or (await _roles(db, user)).get(wanted) not in MANAGERS:
+        raise KnowledgeError("Only a team owner or admin can connect Memoryx for the team.")
+    return wanted
+
+
 async def visible(db: AsyncSession, user: User) -> list[tuple[KnowledgeBase, bool]]:
     """Knowledge bases this user's agents may search, each with whether the user may change it."""
     roles = await _roles(db, user)
@@ -169,6 +182,7 @@ async def save(db: AsyncSession, user: User, body: dict, row: KnowledgeBase | No
     if "enabled" in body:
         row.enabled = bool(body.get("enabled"))
     key = str(body.get("api_key") or "").strip()
+    used = (row.base_url, row.key_enc)
     if key:
         if len(key) > 500 or any(c.isspace() for c in key):
             raise KnowledgeError("That doesn't look like a Memoryx key (they start with lwk_).")
@@ -183,6 +197,10 @@ async def save(db: AsyncSession, user: User, body: dict, row: KnowledgeBase | No
     await db.commit()
     await db.refresh(row)
     _CACHE.clear()
+    if key and used[1] and decrypt(used[1]) != key:
+        from app.org_knowledge import sign_in
+
+        await sign_in.release(db, *used)
     return row
 
 

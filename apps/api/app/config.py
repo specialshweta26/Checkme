@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     )
 
     public_web_url: str = "http://localhost:3000"
+    memoryx_url: str = "https://memoryx.onrender.com"  # what the connect form suggests; the user can type another
     # Local development only: a one-click "Local demo account" sign-in (POST /api/auth/dev/login) so the app can be
     # used and changed without Google or Microsoft. It has no password, and the API refuses it unless PUBLIC_WEB_URL
     # is a local address, so it can never be switched on in production by accident (docs/DESIGN.md "Sign-in").

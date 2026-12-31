@@ -693,6 +693,10 @@ async def erase_due(factory, *, transport=None) -> int:
                     log.error("memoryx erase given up after %s days: %s", ERASE_KEEP_DAYS, error)
                 await db.execute(delete(MemoryErasure).where(MemoryErasure.id == row_id))
             await db.commit()
+            if not error:
+                from app.org_knowledge import sign_in
+
+                await sign_in.release(db, kb.base_url, kb.key_enc)  # the link may have gone before its last erasure
     return erased
 
 

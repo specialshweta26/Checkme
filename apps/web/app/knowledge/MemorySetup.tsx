@@ -1,14 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { apiError } from "../lib";
+import { apiError, isLumioDesktop } from "../lib";
 import { SelectBox } from "../components/SelectBox";
 
 // Where each agent's memory is kept (docs/ORG_KNOWLEDGE.md "Memory provider"). Lumio's own memory is always kept too.
 
 type Link = { id: string; name: string; base_url: string; enabled: boolean; last_error: string };
 type Choices = { default: string; agents: Record<string, string> };
-type Providers = Choices & { agent_list: { id: string; name: string }[]; options: { id: string; name: string; team_name: string; enabled: boolean }[] };
+type Providers = Choices & { agent_list: { id: string; name: string }[]; options: { id: string; name: string; team_name: string; enabled: boolean }[]; memoryx_url: string };
 type Team = { id: string; name: string };
 type Project = { id: string; name: string };
 type Connected = Choices & { projects?: undefined; connected: string; team: boolean; personal_key: boolean; documents: boolean };
@@ -33,6 +33,7 @@ export function MemorySetup({ knowledge, teams, onChange }: { knowledge: Link[];
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState("");
+  const [waiting, setWaiting] = useState(""); // a sign-in to Memoryx that isn't finished
   const load = useCallback(async () => {
     try {
       setP(await api<Providers>());
@@ -43,6 +44,58 @@ export function MemorySetup({ knowledge, teams, onChange }: { knowledge: Link[];
   useEffect(() => {
     load();
   }, [load, knowledge]);
+
+  const connected = useCallback(
+    async (out: Connected) => {
+      setP((x) => (x ? { ...x, default: out.default, agents: out.agents } : x));
+      setOpen(false);
+      setError("");
+      setSaved(
+        out.team
+          ? "Connected for the team. Members' agents now read its team notes and company facts. Nobody's own memory was moved; each member can turn that on here."
+          : [
+              "Memory is on. Lumio is copying what it already knows; this can take a few minutes.",
+              out.personal_key ? "This is a personal key, so notes meant for one agent stay in Lumio." : "",
+              out.documents ? "" : "The key can't read documents (Read knowledge), so agents can't search this project's documents.",
+            ]
+              .filter(Boolean)
+              .join(" "),
+      );
+      await onChange();
+    },
+    [onChange],
+  );
+
+  // Back from Memoryx's sign-in page: the address says which sign-in this was.
+  useEffect(() => {
+    const attempt = new URLSearchParams(window.location.search).get("memoryx");
+    if (!attempt) return;
+    window.history.replaceState(null, "", window.location.pathname);
+    setWaiting(attempt);
+  }, []);
+
+  // The desktop app signs in in the normal browser, so this page asks until it is done.
+  useEffect(() => {
+    if (!waiting) return;
+    let stop = false;
+    const until = Date.now() + 15 * 60_000;
+    async function ask() {
+      const out = await api<Partial<Connected> & { error?: string }>(`/sign-in/${encodeURIComponent(waiting)}`).catch(() => null);
+      if (stop) return;
+      if (out?.error || Date.now() > until) {
+        setWaiting("");
+        setError(out?.error || "The sign-in wasn't finished. Start it again.");
+      } else if (out?.connected) {
+        setWaiting("");
+        await connected(out as Connected);
+      } else timer = window.setTimeout(ask, 2500);
+    }
+    let timer = window.setTimeout(ask, 0);
+    return () => {
+      stop = true;
+      window.clearTimeout(timer);
+    };
+  }, [waiting, connected]);
 
   async function save(body: unknown, what: string) {
     setBusy(true);
@@ -101,7 +154,7 @@ export function MemorySetup({ knowledge, teams, onChange }: { knowledge: Link[];
         </button>
         <button type="button" className={`kb-provider ${on || open ? "on" : ""}`} aria-pressed={on} aria-expanded={open} disabled={busy} onClick={() => (on || open ? undefined : openSetup())}>
           <strong>Lumio + Memoryx</strong>
-          <span className="faint">Also keeps a long-term copy in Memoryx and recalls it before replies. You add your own service key here, or use your team&apos;s.</span>
+          <span className="faint">Also keeps a long-term copy in Memoryx and recalls it before replies. You sign in to your Memoryx account, or use your team&apos;s.</span>
         </button>
       </div>
 
@@ -111,7 +164,7 @@ export function MemorySetup({ knowledge, teams, onChange }: { knowledge: Link[];
             <strong>On</strong> · {current?.name || "Memoryx"} {current ? <span className="faint">{current.base_url}</span> : null}
           </span>
           <button className="btn small secondary" type="button" onClick={openSetup}>
-            Change project or key
+            Change project or account
           </button>
           <a className="btn small secondary" href="/memory">
             See what is saved
@@ -133,26 +186,24 @@ export function MemorySetup({ knowledge, teams, onChange }: { knowledge: Link[];
       {on && !open && current?.last_error ? <p className="err">Last problem: {current.last_error}</p> : null}
 
       {open && !showForm ? <UseLinked options={others.map((o) => ({ id: o.id, name: label(o) }))} busy={busy} onUse={(id, name) => save({ default: id }, `Memory is on, in ${name}.`)} onNew={() => setFresh(true)} onCancel={() => setOpen(false)} /> : null}
-      {open && showForm ? (
+      {waiting ? (
+        <div className="wf-run-row" role="status">
+          <span>Waiting for you to sign in to Memoryx and choose Allow…</span>
+          <button className="btn small secondary" type="button" onClick={() => setWaiting("")}>
+            Stop waiting
+          </button>
+        </div>
+      ) : null}
+      {open && showForm && !waiting ? (
         <ConnectForm
           teams={teams}
-          address={current?.base_url || knowledge[0]?.base_url || ""}
+          address={current?.base_url || knowledge[0]?.base_url || p.memoryx_url}
           onCancel={() => setOpen(false)}
-          onDone={async (out) => {
-            setP((x) => (x ? { ...x, default: out.default, agents: out.agents } : x));
-            setOpen(false);
-            setSaved(
-              out.team
-                ? "Connected for the team. Members' agents now read its team notes and company facts. Nobody's own memory was moved; each member can turn that on here."
-                : [
-                "Memory is on. Lumio is copying what it already knows; this can take a few minutes.",
-                out.personal_key ? "This is a personal key, so notes meant for one agent stay in Lumio." : "",
-                out.documents ? "" : "The key can't read documents (Read knowledge), so agents can't search this project's documents.",
-              ]
-                .filter(Boolean)
-                .join(" "),
-            );
-            await onChange();
+          onDone={connected}
+          onSignIn={(attempt) => {
+            setError("");
+            setSaved("");
+            setWaiting(attempt);
           }}
         />
       ) : null}
@@ -215,7 +266,7 @@ function UseLinked({ options, busy, onUse, onNew, onCancel }: { options: Project
           {busy ? "Turning on…" : "Turn on"}
         </button>
         <button className="btn secondary" type="button" onClick={onNew}>
-          Use another address or key
+          Connect another project
         </button>
         <button className="btn secondary" type="button" onClick={onCancel}>
           Cancel
@@ -225,7 +276,8 @@ function UseLinked({ options, busy, onUse, onNew, onCancel }: { options: Project
   );
 }
 
-function ConnectForm({ address, teams, onDone, onCancel }: { address: string; teams: Team[]; onDone: (out: Connected) => Promise<void>; onCancel: () => void }) {
+function ConnectForm({ address, teams, onDone, onSignIn, onCancel }: { address: string; teams: Team[]; onDone: (out: Connected) => Promise<void>; onSignIn: (attempt: string) => void; onCancel: () => void }) {
+  const [byKey, setByKey] = useState(false);
   const [url, setUrl] = useState(address);
   const [key, setKey] = useState("");
   const [projects, setProjects] = useState<Project[]>([]);
@@ -245,6 +297,12 @@ function ConnectForm({ address, teams, onDone, onCancel }: { address: string; te
     try {
       const typed = url.trim();
       const base_url = typed && !typed.includes("://") ? `https://${typed}` : typed;
+      if (!byKey) {
+        const go = await api<{ url: string; attempt: string }>("/sign-in", "POST", { base_url, ...(team ? { team_id: team } : {}) });
+        if (isLumioDesktop()) onSignIn(go.attempt); // the app opens other sites in the normal browser and stays here
+        window.location.href = go.url;
+        return;
+      }
       const out = await api<Connected | { projects: Project[] }>("/connect", "POST", { base_url, api_key: key.trim(), ...(project ? { project_id: project } : {}), ...(team ? { team_id: team } : {}) });
       if (out.projects) {
         setProjects(out.projects);
@@ -260,8 +318,8 @@ function ConnectForm({ address, teams, onDone, onCancel }: { address: string; te
     <form className="kb-connect" onSubmit={submit} aria-label="Connect Memoryx">
       {teams.length ? (
         <label className="wf-field">
-          <span>Who is this key for</span>
-          <SelectBox aria-label="Who is this key for" value={team} onChange={(e) => setTeam(e.target.value)}>
+          <span>Who is it for</span>
+          <SelectBox aria-label="Who is it for" value={team} onChange={(e) => setTeam(e.target.value)}>
             <option value="">Only me: my own long-term memory</option>
             {teams.map((t) => (
               <option key={t.id} value={t.id}>
@@ -286,7 +344,7 @@ function ConnectForm({ address, teams, onDone, onCancel }: { address: string; te
             required
           />
         </label>
-        <label className="wf-field">
+        {byKey ? <label className="wf-field">
           <span>Service key (stored encrypted)</span>
           <input
             type="password"
@@ -299,11 +357,15 @@ function ConnectForm({ address, teams, onDone, onCancel }: { address: string; te
             autoComplete="off"
             required
           />
-        </label>
+        </label> : null}
       </div>
-      <p className="faint">
-        In Memoryx: Settings → API + MCP → Manage keys → <strong>Service key</strong>, with Read memory, Write memory and Read knowledge.
-      </p>
+      {byKey ? (
+        <p className="faint">
+          In Memoryx: Settings → API + MCP → Manage keys → <strong>Service key</strong>, with Read memory, Write memory and Read knowledge.
+        </p>
+      ) : (
+        <p className="faint">You sign in on Memoryx&apos;s own page and pick the project Lumio may use. You can disconnect it there or here at any time.</p>
+      )}
       {projects.length ? (
         <label className="wf-field">
           <span>This key opens {projects.length} projects. Keep memory in</span>
@@ -327,8 +389,21 @@ function ConnectForm({ address, teams, onDone, onCancel }: { address: string; te
       )}
       {error ? <p className="err" role="alert">{error}</p> : null}
       <div className="wf-run-row">
-        <button className="btn" type="submit" disabled={busy || !url.trim() || !key.trim()}>
-          {busy ? "Checking…" : team ? "Connect for the team" : "Connect and turn on"}
+        <button className="btn" type="submit" disabled={busy || !url.trim() || (byKey && !key.trim())}>
+          {!byKey ? (busy ? "Opening Memoryx…" : "Sign in to Memoryx") : busy ? "Checking…" : team ? "Connect for the team" : "Connect and turn on"}
+        </button>
+        <button
+          className="btn secondary"
+          type="button"
+          disabled={busy}
+          onClick={() => {
+            setByKey(!byKey);
+            setKey("");
+            setError("");
+            forget();
+          }}
+        >
+          {byKey ? "Sign in instead" : "Use a service key instead"}
         </button>
         <button className="btn secondary" type="button" onClick={onCancel}>
           Cancel

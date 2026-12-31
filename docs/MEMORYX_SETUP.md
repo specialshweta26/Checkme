@@ -9,14 +9,16 @@ How it works inside: [MEMORY.md](MEMORY.md) (design) and [ORG_KNOWLEDGE.md](ORG_
 
 | You are | Do | Key |
 | --- | --- | --- |
-| One person, for your own agents | Steps 1 and 2 | Service key (recommended) |
-| A team owner or admin | Steps 1 and 3. Each member then turns memory on for themselves | Service key (required) |
+| One person, for your own agents | Step 2 | None: you sign in to Memoryx |
+| A team owner or admin | Step 2, choosing the team under *Who is it for*. Each member then turns memory on for themselves | None: you sign in to Memoryx |
 | A team member | Step 2, choosing the project already linked | None: you never see the key |
 | Building another agent, not in Lumio | "Any other agent framework" below | Service key |
 
 Each company needs its own Memoryx organisation. Never link two companies with keys from the same one.
 
-## Step 1. In Memoryx: create the key
+## Step 1. Only if you don't want to sign in: create a key
+
+Signing in (step 2) needs no key. Make one only for an older Memoryx, or when someone else has to hand you access.
 
 **Settings → API + MCP → Manage keys**, then:
 
@@ -40,21 +42,28 @@ Memoryx account and is not moved.
 
 Open **Memory and knowledge** (`/knowledge`) → **Memory** → **Lumio + Memoryx**:
 
-1. Enter the **Memoryx address** (`https://memoryx.onrender.com`, or your own server; public https, not localhost) and the
-   **service key**. The key is stored encrypted and never shown again.
-2. Choose **Connect and turn on**. Lumio checks the key and what it may do. If it opens more than one project, pick one.
+1. Check the **Memoryx address** (`https://memoryx.onrender.com`, or your own server; public https, not localhost) and choose
+   **Sign in to Memoryx**.
+2. On Memoryx's own page, sign in, pick the **project** Lumio may use and choose **Allow**. You come back to Lumio with memory
+   on. In the desktop app this happens in your normal browser; if you aren't signed in to Lumio there, it asks you to confirm
+   which Lumio account to connect.
+
+To disconnect, unlink it in Lumio, or revoke *Connected app: Lumio* in Memoryx under **API + MCP → Manage keys**.
+
+With a key instead: **Use a service key instead**, paste the key from step 1 (stored encrypted, never shown again), then
+**Connect and turn on**. Lumio checks the key and what it may do. If it opens more than one project, pick one.
 
 That is all: the project is linked and is the memory of all your agents. Nothing is saved if a check fails. If a project is
 already linked (by your team, say), Lumio offers that first, without a key.
 
 - **Choose differently for one agent** sets an agent apart. To try Memoryx on one agent only, don't turn it on for all:
   link the project with step 3 instead, then choose it here for that agent.
-- **Lumio only** turns it off. **Change project or key** replaces the key.
+- **Lumio only** turns it off. **Change project or account** signs in again.
 
 **Choosing Memoryx copies what those agents already saved**, not only new things. As the default it copies all your shared
 memories.
 
-## Step 3. For a team, or for documents only: link documents
+## Step 3. For documents only: link documents with a key
 
 On the same page choose **Link documents**. Agents can then search the project. **Nothing is saved to it as memory** until
 someone turns memory on.
@@ -103,7 +112,7 @@ someone turns memory on.
 
 | You see | Do |
 | --- | --- |
-| "Memoryx refused the key" | It expired or was revoked. Make a new one, then **Edit** the link and paste it |
+| "Memoryx refused the key" | It expired or was revoked. Choose **Change project or account** and sign in again (or **Edit** the link and paste a new key) |
 | "This key can't be used for memory: it doesn't have…" | Make a key with the permissions in step 1 |
 | "Give the key Write memory access" | Make a key with *Write memory* |
 | "The key works, but it can't open that project" | Check the project id, or the key's project limits |
