@@ -156,19 +156,19 @@ async def test_a_request_not_to_save_holds_for_the_rest_of_the_chat(factory, mon
 
     seen: list = []
 
-    async def turn(rid, text, answer, judged=None, session=None):
-        """One turn learned from. ``judged``: what the check says while a request stands."""
+    async def turn(rid, text, answer, back=None, session=None):
+        """One turn learned from. ``back``: whether it takes the request back, asked only while one stands."""
 
         async def extract(user_text, assistant_text, known=None, notes=None, instructed=False):
             return answer
 
-        async def judge(asked, before, user_text, assistant_text):
-            assert judged is not None, "asked without a request standing"
-            seen.append((asked, before))
-            return judged
+        async def taken_back(asked, user_text):
+            assert back is not None, "asked without a request standing"
+            seen.append(asked)
+            return back
 
         monkeypatch.setattr(memory_extract, "_extract_json", extract)
-        monkeypatch.setattr(memory_extract, "_judge_keep_out", judge)
+        monkeypatch.setattr(memory_extract, "_taken_back", taken_back)
         async with factory() as db:
             where = session or sid
             db.add(ChatMessage(session_id=where, user_id=user.id, role="user", content=text, request_id=rid, meta={}))
@@ -184,21 +184,19 @@ async def test_a_request_not_to_save_holds_for_the_rest_of_the_chat(factory, mon
 
     asked = "A story, please don't save it"
     await turn("k1", asked, fact("Runs a bakery", keep_out=True))
-    await turn("k2", "The landlord is Teodora", fact("Teodora is the landlord"), {"separate": False})
-    assert seen[-1][0] == [asked] and seen[-1][1][-2:] == [f"user: {asked}", "assistant: Noted."]  # judged with what it is about
-    await turn("k3", "The cat is Ampersand", fact("Has a cat"), {})  # the check failed: nothing is learned
-    assert learned == []
-    await turn("k4", "By the way, I moved to Pune", fact("Lives in Pune"), {"separate": True})
+    await turn("k2", "The landlord is Teodora", fact("Teodora is the landlord"), False)
+    await turn("k3", "I moved to Pune", fact("Lives in Pune"), False)  # may or may not belong to it: not learned by itself
+    assert learned == [] and seen == [[asked], [asked]]
     await turn("o1", "My dog is Bruno", fact("Has a dog, Bruno"), session=other.id)  # another chat isn't affected
-    await turn("k5", "You can save things again", fact("Likes figs"), {"separate": False, "taken_back": True})
+    await turn("k5", "You can save things again", fact("Likes figs"), True)
     await turn("k6", "The oven is new", fact("Has a new oven"))
     await turn("k7", "Keep the surprise party out of memory", fact("Plans a party", keep_out=True))
-    await turn("k8", "It is on Friday", fact("Party on Friday"), {"separate": False})
-    assert seen[-1][0] == ["Keep the surprise party out of memory"]  # not the one taken back
+    await turn("k8", "It is on Friday", fact("Party on Friday"), False)
+    assert seen[-1] == ["Keep the surprise party out of memory"]  # not the one taken back
     async with factory() as db:
         saved = set((await db.execute(select(MemoryPassage.text).where(MemoryPassage.user_id == user.id))).scalars())
-    assert saved == {"Lives in Pune", "Has a dog, Bruno", "Likes figs", "Has a new oven"}
-    assert [x for x in learned if x.startswith("memoryx")] == ["memoryx k4", "memoryx o1", "memoryx k5", "memoryx k6"]
+    assert saved == {"Has a dog, Bruno", "Likes figs", "Has a new oven"}
+    assert [x for x in learned if x.startswith("memoryx")] == ["memoryx o1", "memoryx k5", "memoryx k6"]
 
 
 async def test_a_deleted_chat_is_not_recalled_in_another(factory, monkeypatch):
