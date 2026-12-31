@@ -7,7 +7,7 @@ import logging
 import re
 import uuid
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.memory import (
@@ -447,42 +447,21 @@ async def _set_keep_out(db: AsyncSession, job: MemoryExtractJob, on: bool) -> No
         row.meta = {**(row.meta or {}), KEEP_OUT: on}
 
 
-async def _judge_keep_out(asked: list[str], before: list[str], user_text: str, assistant_text: str) -> dict:
-    """Whether this turn may be learned from, given what the user asked to keep out. Only asked while such a request stands."""
+async def _taken_back(asked: list[str], user_text: str) -> bool:
+    """Whether the user now says saving is fine again. Only asked while such a request stands; not judged means no."""
     prompt = (
-        "A user asked their assistant not to save something from this chat to memory. Decide whether the newest turn may be saved. "
-        'Return JSON only: {"separate": bool, "taken_back": bool}. '
-        "separate is true only when the newest turn is clearly about another matter than what they asked to keep out, such as a fact "
-        "about their real life in a chat about a story. A turn that goes on with that matter, adds to it, asks about it, or could belong "
-        "to it is not separate, even when it doesn't name it: names, dates and details in such a chat belong to it unless shown otherwise. "
-        "taken_back is true only when the user says in the newest turn that saving is fine again.\n\n"
-        "What the user asked:\n" + "\n".join(f"- {t}" for t in asked) + "\n\n"
-        "The chat just before the newest turn:\n" + ("\n".join(before) or "(none)") + "\n\n"
-        f"Newest turn\nUser: {user_text[:2000]}\nAssistant: {assistant_text[:2000]}"
+        "Earlier in this chat a user asked their assistant not to save something to memory. Does their newest message say that saving "
+        "from this chat is fine again? Asking to remember one particular thing is not that, and neither is just going on with the chat. "
+        'Return JSON only: {"why": "a few words", "saving_is_fine_again": bool}.\n\n'
+        "Earlier:\n" + "\n".join(f"- {t}" for t in asked) + f"\n\nNewest message:\n{user_text[:2000]}"
     )
     try:
         resp = await chat_complete([{"role": "user", "content": prompt}], response_format={"type": "json_object"}, max_tokens=100, temperature=0,
                                    model=small_model())  # fmt: skip
-        data = json.loads((resp.choices[0].message.content or "").strip())
-        return data if isinstance(data, dict) else {}
-    except Exception as exc:  # noqa: BLE001 - not judged: not saved
+        return json.loads((resp.choices[0].message.content or "").strip()).get("saving_is_fine_again") is True
+    except Exception as exc:  # noqa: BLE001
         log.warning("memory keep-out check failed: %s", type(exc).__name__)
-        return {}
-
-
-async def _held_back(db: AsyncSession, job: MemoryExtractJob, asked: list[str], user_text: str, assistant_text: str) -> bool:
-    rows = (
-        await db.execute(select(ChatMessage.role, ChatMessage.content).where(
-            ChatMessage.user_id == job.user_id, ChatMessage.session_id == job.session_id, ChatMessage.role.in_(("user", "assistant")),
-            ChatMessage.id < select(func.min(ChatMessage.id)).where(ChatMessage.session_id == job.session_id, ChatMessage.request_id == job.request_id)
-            .scalar_subquery()).order_by(ChatMessage.id.desc()).limit(8))
-    ).all()  # fmt: skip
-    before = [f"{role}: {' '.join((content or '').split())[:300]}" for role, content in reversed(rows)]
-    said = await _judge_keep_out(asked, before, user_text, assistant_text)
-    if said.get("taken_back") is True:
-        await _set_keep_out(db, job, False)
         return False
-    return said.get("separate") is not True
 
 
 async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
@@ -523,10 +502,14 @@ async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
         job.status = "done"
         job.last_error = ""
         return job.status
-    if held and await _held_back(db, job, held, user_text, assistant_text):
-        job.status = "done"
-        job.last_error = ""
-        return job.status
+    if held:
+        # Which turns belong to what they asked to keep out can't be told reliably, so nothing more is learned from this chat
+        # by itself. What they ask to remember is saved all the same: the agent does that with its own tool.
+        if not await _taken_back(held, user_text):
+            job.status = "done"
+            job.last_error = ""
+            return job.status
+        await _set_keep_out(db, job, False)
     if health:
         assistant_text = ""
     known = await known_facts(db, user, agent, f"{user_text}\n{assistant_text}"[:2000])

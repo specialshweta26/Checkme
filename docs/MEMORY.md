@@ -182,9 +182,9 @@ the original messages are kept too. How it is done, and how it stays safe:
 - Each finished turn is sent once, with the user, the agent's name and the conversation id, so Memoryx's **Admin console →
   Agent activity** shows it. Chats from before this change are not sent.
 - "Don't save any of this" holds for the rest of the chat, not for one message. The extractor notices the request and marks the message
-  that made it (`meta.keep_out`). While one stands, a small check reads the request, the last messages and the new turn, and only a turn
-  clearly about another matter is learned from; when in doubt or when the check fails, it isn't. That covers facts, people, episodes, files
-  and the Memoryx copy, until the user takes the request back.
+  that made it (`meta.keep_out`). From then on nothing is learned from that chat by itself: no facts, people, episodes, files or Memoryx copy.
+  Judging turn by turn which ones belong to the request let some through. What the user asks to remember is still saved (the agent's own
+  tool), and learning starts again when they say saving is fine.
 - Not sent: turns that told or repeated a "just for you" note, asked to forget something, mention a password or key, or
   still wait for an approval; and anything an agent set to "Lumio only" said or heard.
 - Deleting a chat or its agent also deletes the episodes retold from it, and a chat deleted before it was learned from teaches nothing.
