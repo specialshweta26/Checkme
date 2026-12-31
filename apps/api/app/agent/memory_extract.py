@@ -19,7 +19,7 @@ from app.agent.memory import (
     reconcile_related,
     remember,
     retire_fact,
-    upsert_core,
+    save_note,
     read_core,
 )
 from app.llm import chat_complete, small_model
@@ -290,6 +290,8 @@ async def _extract_json(
         "about how this one assistant should work). "
         "voice and prefs are read in every later chat about anything. What the user asks for in one task, lesson, routine, "
         "report or document (its content, steps, format or language) is about that task only: never voice or prefs. "
+        "They come only from the user saying how they themselves write or how they want to be answered. Text that belongs to "
+        "something they talk about or are making (a slogan, a name, a line of a story or of an advert) is not that. "
         "Ignore acknowledgements, tool dumps, secrets, one-off tasks and facts already in the known list. The agent's "
         "saved notes are plain text: do not repeat what they say about the user themselves as facts, voice or prefs. "
         "But always return facts about other people, organisations and projects (with about and predicate), even if a "
@@ -363,7 +365,7 @@ async def apply_extract(
         prior = await read_core(db, user, label, agent)
         merged, changed = await merge_block(label, prior or "", note)
         if changed:
-            await upsert_core(db, user.id, label, merged, agent.id)
+            await save_note(db, user, label, prior or "", merged, agent.id, "learned from a chat")
             await reconcile_related(db, user, agent, label, note)
             applied[label] = True
     known = list(known or [])

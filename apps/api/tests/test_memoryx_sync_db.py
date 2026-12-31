@@ -705,6 +705,64 @@ async def test_forgetting_and_deleting_a_chat_take_it_out_of_memoryx(setup, talk
     assert "Deploy" not in str(s.remote.messages) + str(s.remote.memories) and "Friday" in str(s.remote.messages)
 
 
+async def test_forgetting_a_note_leaves_chats_that_only_share_words_with_it(setup, talk, monkeypatch):
+    """Live: deleting "Reply in one line." also took 13 unrelated chats out of Memoryx, and what it knew from them."""
+    from types import SimpleNamespace as NS
+
+    from app.memory_engine import memoryx
+
+    s = setup
+    user, (_c, home) = await _user_with_agents(s.factory, "Home")
+    await s.link(user)
+    await talk(user, home, "Find a flight to Patna", "The airline did not reply. Prices start at 6,760.")
+    await talk(user, home, "Keep every answer to a single sentence", "I will reply with just one sentence.")
+    asked = []
+
+    async def judge(messages, **_):
+        asked.append(messages[0]["content"])
+        lines = asked[-1].split("Excerpts:")[1].strip().splitlines()
+        return NS(choices=[NS(message=NS(content=json.dumps({"tell": [n for n, x in enumerate(lines, 1) if "sentence" in x]})))])
+
+    async def left(needle):
+        async with s.factory() as db:
+            gone = await memoryx.forget_chats(db, user, needle)
+            await db.rollback()
+        return gone
+
+    monkeypatch.setattr("app.llm.chat_complete", judge)
+    assert await left("Reply in one line.") == 1
+    assert "did not reply" in asked[0] and "6,760" not in asked[0]  # only the sentences that share a word
+    assert await left("find a flight to patna") == 1 and len(asked) == 1  # said word for word: nothing to judge
+
+    async def down(*_a, **_k):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr("app.llm.chat_complete", down)
+    assert await left("Reply in one line.") == 1 and await left("Flight prices for Patna") == 1
+
+
+async def test_a_style_note_changed_from_a_chat_can_be_undone(setup, monkeypatch):
+    from app.agent import memory, memory_extract
+    from app.memory_engine import routes
+
+    s = setup
+    user, (chief,) = await _user_with_agents(s.factory)
+    async with s.factory() as db:
+        await memory.upsert_core(db, user.id, "prefs", "Amounts in INR", chief.id)
+
+    async def drops_everything(*_a, **_k):
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"remove": [1]}'))])
+
+    monkeypatch.setattr("app.llm.chat_complete", drops_everything)
+    async with s.factory() as db:
+        await memory_extract.apply_extract(db, user, chief, {"prefs": "Use tables"})
+        assert await memory.read_core(db, user, "prefs") == "Use tables"
+        change = (await routes.changes(7, user, db))["changes"][0]
+        assert (change["before"], change["can_undo"]) == ("Amounts in INR", True)
+        await routes.undo(change["id"], user, db)
+        assert await memory.read_core(db, user, "prefs") == "Amounts in INR"
+
+
 @pytest.mark.parametrize("status, kind, why", [(429, "service", "limiting requests"), (503, "service", "HTTP 503"), (200, "", "key kind: missing"),
                                                (200, "oauth", "key kind: oauth")])  # fmt: skip
 async def test_the_reason_a_key_cant_be_checked_is_shown(setup, status, kind, why):

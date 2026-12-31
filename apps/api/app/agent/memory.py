@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
 import uuid
@@ -296,6 +297,12 @@ async def merge_block(label: str, prior: str, addition: str) -> tuple[str, bool]
         return old, False
     if not old:
         return (new[:max_chars] if max_chars is not None else new), True
+    if label in ("voice", "prefs"):
+        # The user's standing rules: a new note may only remove a line it contradicts. A rewrite of the whole note could lose one.
+        lines = [*_block_note_lines(await _drop_contradicted(label, old, new)), new]
+        if len("\n".join(lines)) <= (max_chars or 10**9) and len(lines) <= (max_lines or 10**9):
+            value = "\n".join(lines)
+            return value, value != old
     lines = [*_block_note_lines(old), new]
     value = await _rewrite_block(label, lines, max_chars, max_lines) or _fit_block(lines, max_chars, max_lines)
     return value, value != old
@@ -307,39 +314,43 @@ RELATED_BLOCKS = ("voice", "prefs", "learned")
 
 
 async def _drop_contradicted(label: str, value: str, newer: str) -> str:
-    """``value`` without the lines that ``newer`` contradicts. The model may only remove lines: anything it returns
-    that is not an existing line is ignored, and an unclear answer leaves the block as it was."""
+    """``value`` without the lines that ``newer`` contradicts. The model names the lines to remove by number, so it can't
+    reword or lose one by accident, and an unclear answer leaves the block as it was."""
     from app.llm import chat_complete, small_model
 
     lines = _block_note_lines(value)
     if not lines:
         return (value or "").strip()
-    notes = "\n".join(f"{i + 1}. {line}" for i, line in enumerate(lines))
+    notes = "\n".join(f"{i}. {line}" for i, line in enumerate(lines, 1))
     prompt = (
         f"These notes are an assistant's '{label}' memory about one user. A newer note, which wins any conflict, "
-        f'says: "{newer}". Return the notes below with every note that the newer note fully contradicts or '
-        "replaces removed. Keep a note that is only partly out of date. Copy every note you keep exactly as "
-        "written. Do not add the newer note or anything else. "
-        "Return only the remaining notes, one per line, with no numbers or bullets, or the single word NONE if no "
-        "note remains.\n\n" + notes
+        f'says: "{newer}". Which notes does the newer note fully contradict or replace? Leave out a note that is only partly '
+        "out of date, and every note on another subject. "
+        'Return JSON only: {"remove": [numbers]}, with an empty list if none.\n\n' + notes
     )
     try:
-        resp = await chat_complete(
-            [{"role": "user", "content": prompt}],
-            max_tokens=max(300, len(notes) // 2 + 100),
-            temperature=0,
-            model=small_model(),
-        )
-        raw = (resp.choices[0].message.content or "").strip()
+        resp = await chat_complete([{"role": "user", "content": prompt}], response_format={"type": "json_object"}, max_tokens=200,
+                                   temperature=0, model=small_model())  # fmt: skip
+        gone = {int(n) for n in json.loads((resp.choices[0].message.content or "").strip())["remove"]}
     except Exception:  # noqa: BLE001 - leave the block alone
         log.info("memory block reconcile failed", exc_info=True)
         return (value or "").strip()
-    if raw.upper().strip(" .") == "NONE":
-        return ""
-    keep = {line.casefold() for line in _block_note_lines(raw)}
-    if not keep:
-        return (value or "").strip()
-    return "\n".join(line for line in lines if line.casefold() in keep)
+    return "\n".join(line for i, line in enumerate(lines, 1) if i not in gone)
+
+
+async def save_note(db: AsyncSession, user: User, label: str, before: str, after: str, agent_id, reason: str) -> None:
+    """``upsert_core`` for a note an agent changed by itself. A change to how the user writes or likes answers is kept in
+    the history, where they can see it and undo it."""
+    await upsert_core(db, user.id, label, after, agent_id)
+    if label not in PERSONA_LABELS:
+        return
+    try:
+        from app.memory_engine.consolidate import record
+
+        await record(db, user.id, "voice", f"block:{label}", before, after, reason)
+        await db.commit()
+    except Exception:  # noqa: BLE001 - the note itself is saved
+        log.warning("memory: history of %s not kept", label, exc_info=True)
 
 
 async def reconcile_related(db: AsyncSession, user: User, agent, changed: str, newer: str) -> list[str]:
@@ -360,7 +371,7 @@ async def reconcile_related(db: AsyncSession, user: User, agent, changed: str, n
                 continue
             kept = await _drop_contradicted(label, prior, newer)
             if kept != prior:
-                await upsert_core(db, user.id, label, kept, getattr(agent, "id", None))
+                await save_note(db, user, label, prior, kept, getattr(agent, "id", None), "a newer note replaced it")
                 updated.append(label)
         except Exception:  # noqa: BLE001 - the new note is saved; a stale line elsewhere is the worst case
             log.info("memory: reconciling %s failed", label, exc_info=True)
@@ -852,7 +863,7 @@ async def remember_fact(ctx, text: str, label: str = "", shared: bool = False, o
         existing = await read_core(ctx.db, ctx.user, tag, agent=owner)
         merged, changed = await merge_block(tag, existing, body)
         if changed:
-            await upsert_core(ctx.db, ctx.user.id, tag, merged, getattr(owner, "id", None))
+            await save_note(ctx.db, ctx.user, tag, existing or "", merged, getattr(owner, "id", None), "you asked an agent to remember it")
             await reconcile_related(ctx.db, ctx.user, owner, tag, body)
         return {"ok": True, "kind": "block", "label": tag, "shared": tag in USER_LABELS, "value": merged}
     await standing.keep(ctx.db, ctx.user, owner, body, source_session_id=ctx.session_id)

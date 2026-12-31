@@ -110,7 +110,7 @@ async def test_pressing_connect_switches_the_marketplace_on(market):
 async def test_a_routine_never_writes_the_users_style(monkeypatch):
     wrote, facts = [], []
 
-    async def upsert(db, user_id, label, value, agent_id):
+    async def upsert(db, user, label, before, value, agent_id, reason):
         wrote.append((label, value))
 
     async def read(db, user, label, agent=None):
@@ -122,7 +122,7 @@ async def test_a_routine_never_writes_the_users_style(monkeypatch):
     async def remember(*a, **k):
         facts.append(k["trust"])
 
-    monkeypatch.setattr(memory_extract, "upsert_core", upsert)
+    monkeypatch.setattr(memory_extract, "save_note", upsert)
     monkeypatch.setattr(memory_extract, "read_core", read)
     monkeypatch.setattr(memory_extract, "reconcile_related", none)
     monkeypatch.setattr(memory_extract, "remember", remember)
