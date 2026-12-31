@@ -203,22 +203,54 @@ async def add(
     return (await db.execute(stmt)).scalar_one_or_none()
 
 
-async def set_reminder(db: AsyncSession, user, text: str, when: datetime, *, href: str = "", source: dict | None = None) -> Nudge:
-    """A plain reminder the user asked for: it fires at ``when``, even in quiet hours (they picked the time)."""
+NEAR = timedelta(hours=2)  # reminders this close may be the same one in other words, or the one being changed
+
+
+class AlreadySet(Exception):
+    """Reminders the user already has around that time. Whoever asked decides by meaning whether this is one of them."""
+
+    def __init__(self, rows: list[Nudge]):
+        super().__init__("There are reminders around that time already.")
+        self.rows = rows
+
+
+async def set_reminder(db: AsyncSession, user, text: str, when: datetime, *, href: str = "", source: dict | None = None,
+                       replaces: int | None = None, different_from: list[int] | None = None) -> Nudge:  # fmt: skip
+    """A plain reminder the user asked for: it fires at ``when``, even in quiet hours (they picked the time).
+
+    ``replaces`` changes that waiting reminder instead of adding one. ``different_from`` (an assistant is asking) names the
+    reminders it knows to be about something else; any other one close to ``when`` raises ``AlreadySet``."""
     text = clip(text, 280)
     if not text:
         raise ValueError("Say what to remind you about.")
     if when.tzinfo is None:
         when = when.replace(tzinfo=zone(user.timezone or ""))
-    # The same words for the same minute are one reminder, not two notifications at once.
-    q = select(Nudge).where(Nudge.user_id == user.id, Nudge.kind == "reminder", Nudge.status == "pending",
-                            Nudge.notify_at >= when - timedelta(seconds=59), Nudge.notify_at <= when + timedelta(seconds=59))  # fmt: skip
-    for row in (await db.execute(q)).scalars():
-        if row.title.casefold() == text.casefold():
+    # One at a time per user, so two chats (or two calls in one reply) see each other's reminder. Commit or rollback ends it.
+    await get_state(db, user.id, lock=True)
+    try:
+        waiting = select(Nudge).where(Nudge.user_id == user.id, Nudge.kind == "reminder", Nudge.status == "pending",
+                                      Nudge.dedupe_key.like("reminder:%"))  # fmt: skip
+        if replaces is not None:
+            row = (await db.execute(waiting.where(Nudge.id == replaces).with_for_update())).scalar_one_or_none()
+            if row is None:
+                raise ValueError("That reminder isn't waiting any more. Set a new one.")
+            row.title, row.due_at, row.notify_at = text, when, when
+            await db.commit()
             return row
-    nid = await add(db, user.id, kind="reminder", key=f"reminder:{uuid.uuid4()}", title=text, body="",
-                    href=href or "/digest", action="Open", due_at=when, notify_at=when, source=source or {})  # fmt: skip
-    await db.commit()
+        near = (await db.execute(waiting.where(Nudge.notify_at >= when - NEAR, Nudge.notify_at <= when + NEAR)
+                                 .order_by(Nudge.notify_at, Nudge.id))).scalars().all()  # fmt: skip
+        for row in near:  # the same words for the same minute
+            if row.title.casefold() == text.casefold() and abs(row.notify_at - when) < timedelta(minutes=1):
+                await db.commit()
+                return row
+        if different_from is not None and (unknown := [r for r in near if r.id not in different_from]):
+            raise AlreadySet(unknown)
+        nid = await add(db, user.id, kind="reminder", key=f"reminder:{uuid.uuid4()}", title=text, body="",
+                        href=href or "/digest", action="Open", due_at=when, notify_at=when, source=source or {})  # fmt: skip
+        await db.commit()
+    except (AlreadySet, ValueError):
+        await db.commit()  # nothing was changed; lets the next one in
+        raise
     return await db.get(Nudge, nid)
 
 

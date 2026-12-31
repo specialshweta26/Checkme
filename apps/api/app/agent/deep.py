@@ -3390,7 +3390,7 @@ class StaffInput(BaseModel):
             "today_briefing, ask_inbox, scan_commitments, list_commitments, scan_admin, "
             "schedule_task, list_scheduled_tasks, update_scheduled_task (scheduled tasks: UUID ids), create_automation, "
             "update_automation (automations: the number ids list_automations shows), list_automations, learn_voice, or "
-            "set_reminder (a plain reminder at a time, when nothing needs doing: args text (a few words) plus when (ISO with offset) or in_minutes, and goal_id when it is for one of the user's goals; not for checking in on a goal, which goals_update sets)."
+            "set_reminder (a plain reminder at a time, when nothing needs doing: args text (a few words) plus when (ISO with offset) or in_minutes, goal_id when it is for one of the user's goals, replaces = the id of a waiting reminder to change instead of adding one, and different_from = ids it showed you that are about something else; not for checking in on a goal, which goals_update sets)."
         )
     )
     args: dict[str, Any] = Field(

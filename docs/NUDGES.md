@@ -26,6 +26,11 @@ Calendars are read through `app.meetings.service.upcoming`: Gmail and Outlook co
 Agents set reminders with the staff tool `set_reminder` (`text`, plus `when` as an ISO time or `in_minutes`). A
 reminder only notifies you; nothing runs. Work that should run at a time is still a routine (`schedule_task`).
 
+One thing, one reminder: when an agent sets a reminder within two hours of ones already waiting, nothing is set and it is
+shown those first. It then decides by meaning: already covered (done), a change (`replaces` = that reminder's id, which moves
+or rewords it), or something else (`different_from` = their ids). One user's reminders are set one at a time, so two chats
+or two calls in the same reply can't miss each other. A reminder typed on the Daily Digest is set as it is.
+
 Not nudged: routines that run on their own (they report when they finish), and the morning briefing (it has its own
 schedule, docs/GOALS.md).
 

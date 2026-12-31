@@ -77,7 +77,7 @@ CATALOG: list[dict[str, Any]] = [
         "name": "set_reminder",
         "kind": "staff",
         "blurb": "Remind the user at a time (a notification in the app, on the desktop and their default channel). Nothing runs.",
-        "args": {"text": "what to remind them about, in a few words", "when": "ISO time with offset", "in_minutes": "or minutes from now", "goal_id": "the goal it is for, if any"},
+        "args": {"text": "what to remind them about, in a few words", "when": "ISO time with offset", "in_minutes": "or minutes from now", "goal_id": "the goal it is for, if any", "replaces": "id of a waiting reminder to change instead", "different_from": "ids it showed you that are about something else"},
     },
     {
         "name": "learn_voice",

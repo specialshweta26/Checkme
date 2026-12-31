@@ -346,3 +346,42 @@ async def test_a_notification_whose_chat_was_deleted_starts_one_with_its_words(f
     for who, body in ((other, {"nudge_id": lost_id}), (user, {"conversation": str(uuid.uuid4())}), (user, {"conversation": "x"})):
         with pytest.raises(HTTPException):
             await ask(who, **body)
+
+
+async def test_an_assistant_sees_the_reminders_already_set_before_adding_one(factory):
+    """The same walk came three times, each in other words: only the assistant can tell they mean the same."""
+    import asyncio
+
+    from app.agent import staff
+    from app.nudges import service
+
+    user, other = await _user(factory), await _user(factory)
+    at = (service.now_utc() + timedelta(days=2)).replace(microsecond=0)
+
+    async def ask(who, text, when=at, **more):
+        async with factory() as db:
+            return await staff.set_reminder(db, who, {"text": text, "when": when.isoformat(), **more})
+
+    # Two chats at the same moment: one is set, the other is shown it.
+    got = await asyncio.gather(ask(user, "Your walk starts in 30 minutes"), ask(user, "Walk reminder: 6:30 PM"))
+    assert sorted(g["created"] for g in got) == [False, True]
+    first = next(g for g in got if g["created"])["reminder"]
+    assert [r["id"] for r in next(g for g in got if not g["created"])["already_set"]] == [first["id"]]
+
+    # Another person's reminders are never shown.
+    assert (await ask(other, "Walk"))["created"]
+
+    # Something else at the same time, said to be so.
+    call = await ask(user, "Call mom", different_from=[str(first["id"])])
+    assert call["created"] and call["reminder"]["id"] != first["id"]
+
+    # A change moves the one there is; someone else can't touch it.
+    earlier = at - timedelta(minutes=15)
+    moved = await ask(user, "Walk in 45 minutes", earlier, replaces=first["id"])
+    assert moved["changed"] and moved["reminder"]["id"] == first["id"]
+    assert "error" in await ask(other, "Mine now", earlier, replaces=first["id"])
+    rows = await _mine(factory, user, kind="reminder")
+    assert sorted((r.title, r.notify_at) for r in rows) == [("Call mom", at), ("Walk in 45 minutes", earlier)]
+
+    # Far enough away: set straight off.
+    assert (await ask(user, "Walk", at + timedelta(days=1)))["created"]
