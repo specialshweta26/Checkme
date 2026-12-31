@@ -132,9 +132,7 @@ async def connect(db: AsyncSession, user: User, body: dict, *, transport=None) -
         raise service.KnowledgeError("Paste a Memoryx service key.")
     if len(key) > 500 or any(c.isspace() for c in key):
         raise service.KnowledgeError("That doesn't look like a Memoryx key (they start with lwk_).")
-    team_id = _uuid(body.get("team_id"))
-    if body.get("team_id") and (team_id is None or (await service._roles(db, user)).get(team_id) not in service.MANAGERS):
-        raise service.KnowledgeError("Only a team owner or admin can connect Memoryx for the team.")
+    team_id = await service.managed_team(db, user, body.get("team_id"))
     trial = KnowledgeBase(user_id=user.id, base_url=base_url, project_id="", key_enc=encrypt(key))  # never added to the session
     me = await service.call(trial, "GET", service.ME_PATH, transport=transport, prefix="")
     grant = me.get("key") if isinstance(me.get("key"), dict) else {}

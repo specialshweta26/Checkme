@@ -75,6 +75,14 @@ agents**, and an override per agent (*Same as above*, *Lumio only*, or *Lumio + 
 Turning it on asks for the address and a key (`POST /api/memory-providers/connect`, `agent_memory.connect`): Memoryx reports
 the key's kind, permissions and projects (`GET /api/v1/auth/me`, `GET /projects`), so a key that can't read and write memory
 is refused before anything is stored, and the project is only asked for when the key opens several.
+**Signing in** (`org_knowledge/sign_in.py`) is what the form offers first: OAuth 2.1 with PKCE against the Memoryx the user
+named (`POST /api/memory-providers/sign-in`, then `GET …/sign-in/callback`). Lumio registers a client for each connection and
+asks for `users memory:read memory:write knowledge:read`; the person picks one project on Memoryx's page, and the answer is a
+service key for that project only, which then goes through the same `connect`. The sign-in is kept encrypted in Redis for 15
+minutes and works once. A browser that isn't signed in to Lumio as the person who started (the desktop app uses the normal
+browser) has to confirm which account it connects. A key that is replaced or unlinked is given back
+(`POST {memoryx}/oauth/revoke`, which ends only keys that came from signing in), after the last queued erasure that needs it.
+
 **Every key is added in the app, by the person or team it belongs to; Lumio has no key of its own.** With `team_id`, a team owner or admin
 connects it for the team: members' agents read the team notes and company facts at once, and nobody's own memory moves. Each member can then
 choose to keep their own memory there. A team needs a service key.

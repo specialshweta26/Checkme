@@ -354,3 +354,145 @@ async def test_a_personal_key_cant_serve_a_team(env, monkeypatch):
     r = await env["c"]["ana"].post(URL_CONNECT, json={**CONNECT, "team_id": str(env["team"].id)})
     assert r.status_code == 400 and "personal Memoryx key" in r.json()["detail"]
     assert (await env["c"]["ana"].get("/api/knowledge-bases")).json()["knowledge_bases"] == []
+
+
+# --- Signing in to Memoryx instead of pasting a key (org_knowledge/sign_in.py) ------------------------------------------
+
+
+class _SignIn:
+    """Memoryx's sign-in addresses."""
+
+    def __init__(self, monkeypatch, scopes="memory wiki users memory:read memory:write knowledge:read knowledge:write", token_host="memoryx.example.com"):
+        from app.org_knowledge import sign_in
+
+        from app import cache
+
+        monkeypatch.setattr(cache, "_client", None)  # a connection belongs to one test's loop
+        self.calls, self.back, self.answer = [], [], {"access_token": "lwk_signed", "project_id": "ws_2"}
+
+        async def http(method, url, *, json_body=None, form=None):
+            self.calls.append((method, url, json_body or form))
+            if url.endswith("/oauth-authorization-server"):
+                base = "https://memoryx.example.com/oauth"
+                return 200, {"scopes_supported": scopes.split(), "authorization_endpoint": f"{base}/authorize", "registration_endpoint": f"{base}/register",
+                             "token_endpoint": f"https://{token_host}/oauth/token"}  # fmt: skip
+            if url.endswith("/register"):
+                return 201, {"client_id": f"mcp_{len(self.calls)}"}
+            if url.endswith("/token"):
+                return (200, self.answer) if self.answer else (400, {"error": "invalid_grant"})
+            self.back.append(form["token"])
+            return 200, {}
+
+        monkeypatch.setattr(sign_in, "_http", http)
+
+
+def _as(client, user):
+    """Whether the browser that comes back is signed in to Lumio."""
+    from app.deps import optional_user
+
+    client._transport.app.dependency_overrides[optional_user] = lambda: user
+
+
+SIGN_IN = "/api/memory-providers/sign-in"
+
+
+async def _begin(client, **body):
+    from urllib.parse import parse_qs, urlparse
+
+    r = await client.post(SIGN_IN, json={"base_url": "https://memoryx.example.com", **body})
+    assert r.status_code == 200, r.text
+    return r.json()["attempt"], {k: v[0] for k, v in parse_qs(urlparse(r.json()["url"]).query).items()}
+
+
+async def test_memoryx_is_connected_by_signing_in(env, monkeypatch):
+    import base64
+    import hashlib
+
+    ana, me = env["c"]["ana"], env["people"]["ana"]
+    seen, mx = _memoryx(monkeypatch, projects=(("ws_1", "Handbook"), ("ws_2", "Private"))), _SignIn(monkeypatch)
+    _as(ana, me)
+    attempt, asked = await _begin(ana)
+    assert asked["scope"] == "users memory:read memory:write knowledge:read" and asked["code_challenge_method"] == "S256"
+    assert (await ana.get(f"{SIGN_IN}/{attempt}")).json() == {} and seen == []  # still signing in: nothing stored or read
+    back = await ana.get(f"{SIGN_IN}/callback", params={"code": "c1", "state": asked["state"]})
+    assert back.status_code == 303 and back.headers["location"].endswith(f"/knowledge?memoryx={attempt}")
+    sent = next(form for _, url, form in mx.calls if url.endswith("/token"))
+    assert base64.urlsafe_b64encode(hashlib.sha256(sent["code_verifier"].encode()).digest()).rstrip(b"=").decode() == asked["code_challenge"]
+    out = (await ana.get(f"{SIGN_IN}/{attempt}")).json()
+    assert out["connected"] == out["default"] and out["documents"] is True and "lwk_" not in str(out)
+    assert (await env["c"]["ben"].get(f"{SIGN_IN}/{attempt}")).json() == {}  # the outcome is hers
+    row = (await ana.get("/api/knowledge-bases")).json()["knowledge_bases"][0]
+    assert (row["project_id"], row["name"]) == ("ws_2", "Private")  # the project picked in Memoryx
+    assert (await ana.get(f"{SIGN_IN}/callback", params={"code": "c1", "state": asked["state"]})).status_code == 400  # once only
+
+    # Signing in again replaces the key; unlinking gives the last one back.
+    mx.answer = {"access_token": "lwk_second", "project_id": "ws_2"}
+    _, asked = await _begin(ana)
+    assert asked["project"] == "ws_2"  # Memoryx's page starts on the project in use
+    await ana.get(f"{SIGN_IN}/callback", params={"code": "c2", "state": asked["state"]})
+    assert mx.back == ["lwk_signed"] and len((await ana.get("/api/knowledge-bases")).json()["knowledge_bases"]) == 1
+    await ana.delete(f"/api/knowledge-bases/{row['id']}")
+    assert mx.back == ["lwk_signed", "lwk_second"]
+
+
+async def test_another_browser_has_to_confirm_whose_lumio_it_connects(env, monkeypatch):
+    ana, ben = env["c"]["ana"], env["people"]["ben"]
+    _memoryx(monkeypatch, projects=(("ws_2", "Private"),))
+    mx = _SignIn(monkeypatch)
+    for someone in (None, ben):
+        _as(ana, someone)
+        attempt, asked = await _begin(ana)
+        page = await ana.get(f"{SIGN_IN}/callback", params={"code": 'c"><b>', "state": asked["state"]})
+        assert page.status_code == 200 and env["people"]["ana"].email in page.text and "<b>" not in page.text
+        assert (await ana.get(f"{SIGN_IN}/{attempt}")).json() == {} and not [1 for _, url, _ in mx.calls if url.endswith("/token")]
+    no = await ana.post(f"{SIGN_IN}/confirm", data={"state": asked["state"], "code": "c", "go": "no"})
+    assert "Nothing was connected" in no.text and "cancelled" in (await ana.get(f"{SIGN_IN}/{attempt}")).json()["error"]
+    attempt, asked = await _begin(ana)
+    yes = await ana.post(f"{SIGN_IN}/confirm", data={"state": asked["state"], "code": "c", "go": "yes"})
+    assert "Memoryx is connected" in yes.text and (await ana.get(f"{SIGN_IN}/{attempt}")).json()["connected"]
+
+
+async def test_a_sign_in_that_goes_wrong_stores_nothing(env, monkeypatch):
+    ana = env["c"]["ana"]
+    mx = _SignIn(monkeypatch)
+    _as(ana, env["people"]["ana"])
+
+    async def result(answer, **params):
+        mx.answer = answer
+        attempt, asked = await _begin(ana)
+        await ana.get(f"{SIGN_IN}/callback", params={"state": asked["state"], **params})
+        return (await ana.get(f"{SIGN_IN}/{attempt}")).json()["error"]
+
+    assert "cancelled" in await result({}, error="access_denied")
+    assert "didn't complete" in await result({}, code="c")
+    _memoryx(monkeypatch, scopes=["memory:read"])
+    assert "Write memory" in await result({"access_token": "lwk_weak", "project_id": "ws_1"}, code="c")
+    assert mx.back == ["lwk_weak"]  # a key that can't be used isn't left behind
+    assert (await ana.get("/api/knowledge-bases")).json()["knowledge_bases"] == []
+
+    # Only a team's owner or admin starts one for the team; an older Memoryx or one that sends keys elsewhere is refused.
+    body = {"base_url": "https://memoryx.example.com"}
+    assert (await env["c"]["ben"].post(SIGN_IN, json={**body, "team_id": str(env["team"].id)})).status_code == 400
+    _SignIn(monkeypatch, scopes="memory wiki")
+    assert "service key" in (await ana.post(SIGN_IN, json=body)).json()["detail"]
+    _SignIn(monkeypatch, token_host="evil.example")
+    assert "another site" in (await ana.post(SIGN_IN, json=body)).json()["detail"]
+
+
+async def test_a_key_is_given_back_only_after_the_last_erasure(env, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from app.memory_engine import memoryx
+    from app.models import MemoryErasure
+    from app.org_knowledge import sign_in
+    from app.security import encrypt
+
+    mx, key = _SignIn(monkeypatch), encrypt("lwk_last")
+    _memoryx(monkeypatch)
+    async with env["factory"]() as db:
+        db.add(MemoryErasure(base_url="https://memoryx.example.com", project_id="ws_1", key_enc=key, identity="u1", next_at=datetime.now(timezone.utc) - timedelta(days=1)))
+        await db.commit()
+        await sign_in.release(db, "https://memoryx.example.com", key)
+    assert mx.back == []
+    await memoryx.erase_due(env["factory"])
+    assert mx.back == ["lwk_last"]

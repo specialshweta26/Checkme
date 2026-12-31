@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+import uuid
+from html import escape
+
+from fastapi import APIRouter, Body, Depends, Form, HTTPException
+from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
 from app.db import get_db
-from app.deps import current_user
+from app.deps import current_user, optional_user
 from app.models import Team, TeamMember, User
-from app.org_knowledge import service
+from app.org_knowledge import service, sign_in
 
 router = APIRouter(prefix="/knowledge-bases", tags=["knowledge-bases"])
 
@@ -63,9 +68,11 @@ async def delete_base(kb_id: str, user: User = Depends(current_user), db: AsyncS
         row = await service.get_manageable(db, user, kb_id)
     except (LookupError, PermissionError) as exc:
         _fail(exc)
+    used = (row.base_url, row.key_enc)
     await db.delete(row)
     await db.commit()
     service._CACHE.clear()
+    await sign_in.release(db, *used)
     return {"ok": True}
 
 
@@ -169,6 +176,7 @@ async def get_providers(user: User = Depends(current_user), db: AsyncSession = D
         **await agent_memory.choices(db, user),
         "agent_list": [{"id": str(a.id), "name": a.name} for a in agents if not getattr(a, "archived", False)],
         "options": options,
+        "memoryx_url": get_settings().memoryx_url,
     }
 
 
@@ -197,3 +205,58 @@ async def connect_provider(body: dict = Body(...), user: User = Depends(current_
         return await agent_memory.connect(db, user, body)
     except service.KnowledgeError as exc:
         _fail(exc)
+
+
+@providers_router.post("/sign-in")
+async def start_sign_in(body: dict = Body(...), user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Connect by signing in to Memoryx: {"base_url", "team_id"?} -> {"url": open it, "attempt": ask about it below}."""
+    try:
+        return await sign_in.start(db, user, body)
+    except service.KnowledgeError as exc:
+        _fail(exc)
+
+
+def _page(title: str, text: str, form: str = "", status: int = 200) -> HTMLResponse:
+    """A small page for a browser that isn't signed in to Lumio. ``text`` and ``form`` are HTML."""
+    return HTMLResponse(f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{escape(title)}</title><style>:root{{color-scheme:light dark}}body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:16px;box-sizing:border-box;font:16px/1.5 system-ui,sans-serif}}
+main{{max-width:420px;overflow-wrap:anywhere}}h1{{font-size:20px}}button{{font:inherit;padding:10px 16px;border-radius:8px;border:1px solid;cursor:pointer;margin:0 8px 8px 0}}</style></head>
+<body><main><h1>{escape(title)}</h1><p>{text}</p>{form}</main></body></html>""", status_code=status, headers={
+        "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"})  # fmt: skip
+
+
+@providers_router.get("/sign-in/callback")
+async def signed_in(code: str = "", state: str = "", error: str = "", user: User | None = Depends(optional_user), db: AsyncSession = Depends(get_db)):
+    """Where Memoryx sends the browser back to."""
+    saved = await sign_in.waiting(state)
+    if saved is None:
+        return _page("Start again", escape(sign_in.EXPIRED), status=400)
+    if (user is not None and str(user.id) == saved["user_id"]) or error:
+        done = await sign_in.finish(db, state, code, error)
+        if user is not None and str(user.id) == saved["user_id"]:
+            return RedirectResponse(f"{get_settings().public_web_url.rstrip('/')}/knowledge?memoryx={done['attempt']}", status_code=303)
+        return _page("Nothing was connected", "You can close this page and go back to Lumio.")
+    owner = await db.get(User, uuid.UUID(saved["user_id"]))
+    if owner is None:
+        return _page("Start again", escape(sign_in.EXPIRED), status=400)
+    hidden = f'<input type="hidden" name="state" value="{escape(state)}"><input type="hidden" name="code" value="{escape(code)}">'
+    return _page("Connect to this Lumio account?", f"Your Memoryx project will be connected to the Lumio account <strong>{escape(owner.email or owner.display_name or '')}</strong>. "
+                 "Continue only if that is your account and you just started this in Lumio.",
+                 f'<form method="post" action="/api/memory-providers/sign-in/confirm">{hidden}<button name="go" value="yes">Connect</button><button name="go" value="no">Cancel</button></form>')  # fmt: skip
+
+
+@providers_router.post("/sign-in/confirm")
+async def confirm_sign_in(state: str = Form(""), code: str = Form(""), go: str = Form(""), db: AsyncSession = Depends(get_db)):
+    try:
+        done = await sign_in.finish(db, state, code, None if go == "yes" else "access_denied")
+    except service.KnowledgeError as exc:
+        return _page("Start again", escape(str(exc)), status=400)
+    if done["result"].get("error"):
+        return _page("Nothing was connected", escape(done["result"]["error"]) + " You can close this page and go back to Lumio.")
+    return _page("Memoryx is connected", "You can close this page and go back to Lumio.")
+
+
+@providers_router.get("/sign-in/{attempt}")
+async def sign_in_outcome(attempt: str, user: User = Depends(current_user)):
+    return await sign_in.outcome(user, attempt)
