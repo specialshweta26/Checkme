@@ -39,3 +39,12 @@ chat (`?c=<session id>`) always opens it. Agents' own windows keep their welcome
 - Attachments are listed by name (`GET /api/chat/mail/files`) and fetched only when one is opened (`POST /api/chat/mail/file`).
 
 Tests: `apps/api/tests/test_chat_window_db.py`, `test_mail_links.py`, `test_mail_answer_files.py`.
+
+## Long chats
+
+A follow-up can be about something said 5 or 50 messages ago, so the assistant is given the whole chat word for word, up to
+`history_chars` (60,000 characters, about 15,000 tokens). Very long old messages are shortened and can be reread in full with
+`read_history`. When a chat outgrows that, its oldest half is folded into a running summary after the reply is out
+(`app/chat/window.py`, `app/agent/thread_summary.py`): names, dates, amounts, decisions, and questions put off for later. The
+summary comes first, then everything after it word for word. For exact words from the folded part the assistant uses
+`search_history`, which ranks this chat's messages by the words they share with the query.

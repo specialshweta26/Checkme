@@ -1442,7 +1442,7 @@ See `.env.example`. Important knobs in `app/config.py`:
 | `FILE_STORAGE` | `s3` local (MinIO) and Render (R2) |
 | `ALLOW_PRIVATE_MCP_URLS` | true only on Compose |
 | `chat_rate_limit_per_minute` | 30 |
-| `history_messages` | 8 prior turns into the agent |
+| `history_messages` / `history_chars` | The newest 8 messages come with their tool records; the chat before them comes word for word up to 60,000 characters, then as a summary (docs/CHAT.md) |
 | `max_agent_steps` | 20 (recursion uses ×8) |
 | `E2B_API_KEY` | E2B Desktop computer (default backend when set) |
 | `COMPUTER_PROVIDER` | `e2b` or `daytona`; picks the backend when both keys are set |

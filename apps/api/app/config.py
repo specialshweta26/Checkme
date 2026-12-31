@@ -402,7 +402,8 @@ class Settings(BaseSettings):
     route_margin: float = 0.08
     max_tool_schemas: int = 12
     chat_rate_limit_per_minute: int = 30
-    history_messages: int = 8
+    history_messages: int = 8  # the newest messages, always given with their tool records
+    history_chars: int = 60_000  # a chat is given word for word up to this; its oldest half is then summarized (docs/CHAT.md)
     max_agent_steps: int = 20
     # What each model can do (tools, images, PDF, context size), from public catalogs (app/model_keys/capabilities.py).
     # Empty turns a source off; models it doesn't list are "unknown" and learned from their errors.
