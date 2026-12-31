@@ -101,3 +101,92 @@ async def test_an_earlier_message_is_found_by_other_words(factory):
         got = await memory.search_history(ctx, "what was wrong with the helper's shoulder?")
         assert got["messages"][0]["text"] == texts[0]
         assert (await memory.search_history(ctx, "100%_"))["messages"] == []
+
+
+async def test_a_reply_is_saved_after_the_database_dropped_the_connection(factory):
+    from sqlalchemy import select, text
+
+    from app.chat.routes import _start_turn, _store, _usable
+    from app.models import ChatMessage, ChatSession, User
+
+    user, sid = await _chat(factory, ["hello"])
+    async with factory() as db, factory() as admin:
+        me, sess = await db.get(User, user.id), await db.get(ChatSession, sid)
+        working = await _start_turn(db, sess, me.id, "r2", "what's next?")
+        pid = await db.scalar(text("select pg_backend_pid()"))
+        await admin.execute(text("select pg_terminate_backend(:p)"), {"p": pid})
+        try:  # some step of the turn meets it and goes on without
+            await db.scalar(text("select 1"))
+        except Exception:  # noqa: BLE001
+            pass
+        await _usable(db, me, sess, working, None)
+        await _store(db, sess, me.id, "r2", "what's next?", "The answer", {"request_id": "r2"}, working_message=working)
+        assert me.id == user.id
+    async with factory() as db:
+        last = (await db.execute(select(ChatMessage).where(ChatMessage.session_id == sid).order_by(ChatMessage.id.desc()).limit(1))).scalar_one()
+        assert last.content == "The answer" and last.meta["in_progress"] is False
+
+
+async def test_a_request_not_to_save_holds_for_the_rest_of_the_chat(factory, monkeypatch):
+    from sqlalchemy import select
+
+    from app.agent import memory_extract
+    from app.agents.service import ensure_default_agent
+    from app.memory_engine import episodes, memoryx
+    from app.models import ChatMessage, ChatSession, MemoryExtractJob, MemoryPassage, User
+
+    learned: list[str] = []
+
+    async def queue(db, user, agent, request_id):
+        learned.append(f"memoryx {request_id}")
+
+    async def episode(db, user, agent, user_text, assistant_text, *, session_id=None):
+        learned.append(f"episode {user_text}")
+
+    monkeypatch.setattr(memoryx, "queue_chat", queue)
+    monkeypatch.setattr(episodes, "record_turn", episode)
+    user, sid = await _chat(factory, ["hello"])
+    async with factory() as db:
+        other = ChatSession(user_id=user.id, title="Other", state={})
+        db.add(other)
+        await db.commit()
+        me = await db.get(User, user.id)
+        agent = await ensure_default_agent(db, me)
+        await db.commit()
+
+    async def turn(rid, text, answer, session=None):
+        """One turn learned from; returns the request the extractor was told of."""
+        told = {}
+
+        async def extract(user_text, assistant_text, known=None, notes=None, instructed=False, keep_out=""):
+            told["request"] = keep_out
+            return answer
+
+        monkeypatch.setattr(memory_extract, "_extract_json", extract)
+        async with factory() as db:
+            where = session or sid
+            db.add(ChatMessage(session_id=where, user_id=user.id, role="user", content=text, request_id=rid, meta={}))
+            db.add(ChatMessage(session_id=where, user_id=user.id, role="assistant", content="Noted.", request_id=rid, meta={}))
+            job = MemoryExtractJob(user_id=user.id, agent_id=agent.id, session_id=where, request_id=rid, payload={})
+            db.add(job)
+            await db.flush()
+            assert await memory_extract.process_job(db, job) == "done"
+            await db.commit()
+        return told["request"]
+
+    def fact(text, **more):
+        return {"facts": [{"text": text}], **more}
+
+    asked = "don't save the bakery story"
+    assert await turn("k1", "A story, please don't save it", fact("Runs a bakery", keep_out=asked, kept_out=True)) == ""
+    assert await turn("k2", "The landlord is Teodora", fact("Teodora is the landlord", keep_out=asked, kept_out=True)) == asked
+    assert await turn("k3", "The cat is Ampersand", {}) == asked  # the check failed: nothing is learned
+    assert learned == []
+    assert await turn("k4", "By the way, I moved to Pune", fact("Lives in Pune", keep_out=asked, kept_out=False)) == asked
+    assert await turn("o1", "My dog is Bruno", fact("Has a dog, Bruno"), session=other.id) == ""  # another chat isn't affected
+    assert await turn("k5", "You can save things again", fact("Likes figs", keep_out="", kept_out=False)) == asked
+    assert await turn("k6", "The oven is new", fact("Has a new oven")) == ""
+    async with factory() as db:
+        saved = set((await db.execute(select(MemoryPassage.text).where(MemoryPassage.user_id == user.id))).scalars())
+    assert saved == {"Lives in Pune", "Has a dog, Bruno", "Likes figs", "Has a new oven"}
+    assert [x for x in learned if x.startswith("memoryx")] == ["memoryx k4", "memoryx o1", "memoryx k5", "memoryx k6"]
