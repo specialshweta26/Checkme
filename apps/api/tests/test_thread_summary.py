@@ -43,7 +43,7 @@ def test_with_summary_puts_the_summary_first_and_drops_old_copies():
         {"role": "user", "content": "hotels?"}, {"role": "assistant", "content": "Three options."},
     ]
     out = ts.with_summary(sess, old)
-    assert out[0]["content"] == f"{ts.HEAD}\n- Wants a Goa trip in March" and out[1]["content"] == ts.ACK
+    assert out[0]["content"] == f"{ts.HEAD}\n- Wants a Goa trip in March\n{ts.LOOK_UP}" and out[1]["content"] == ts.ACK
     assert [m["content"] for m in out[2:]] == ["hotels?", "Three options."]
     assert ts.with_summary(SimpleNamespace(state={}), old)[0]["content"] == "hotels?"
 

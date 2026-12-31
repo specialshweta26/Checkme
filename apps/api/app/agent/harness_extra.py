@@ -886,7 +886,7 @@ def extra_harness_tools(ctx) -> list[StructuredTool]:
         return _dumps({"ok": True, "name": row.name, "is_me": is_me})
 
     async def search_hist(query: str, limit: int = 12) -> str:
-        """Search this chat's messages for a phrase."""
+        """Search all of this chat's messages, however old, by words they may contain. Try other words if nothing fits."""
         ctx.used_tools.append("search_history")
         return _dumps(await search_history(ctx, query, limit))
 

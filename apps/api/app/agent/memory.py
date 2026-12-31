@@ -5,7 +5,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import and_, delete, desc, func, or_, select, text
+from sqlalchemy import and_, case, delete, desc, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1106,27 +1106,27 @@ async def forget_memory(ctx, memory_id: str = "", label: str = "", text: str = "
 
 
 async def search_history(ctx, query: str, limit: int = 12) -> dict:
+    """This chat's messages that share words with the query, the best matches first: people rarely repeat a phrase exactly."""
     missing = _need_db(ctx)
     if missing:
         return missing
-    q = (query or "").strip()
+    q = " ".join((query or "").split())
     if not q:
         return {"error": "query is required"}
-    stmt = (
-        select(ChatMessage)
-        .where(ChatMessage.user_id == ctx.user.id, ChatMessage.content.ilike(f"%{q[:80]}%"))
-        .order_by(ChatMessage.id.desc())
-        .limit(max(1, min(int(limit or 12), 30)))
-    )
+    words = list(dict.fromkeys(w for w in re.findall(r"\w{2,}", q.lower())))[:12]
+    hits = [case((ChatMessage.content.icontains(w, autoescape=True), len(w)), else_=0) for w in words]  # a longer word says more
+    score = sum(hits, case((ChatMessage.content.icontains(q[:80], autoescape=True), 100), else_=0))
+    stmt = select(ChatMessage).where(ChatMessage.user_id == ctx.user.id, ChatMessage.role.in_(("user", "assistant")), score > 0)
     if ctx.session_id:
         stmt = stmt.where(ChatMessage.session_id == ctx.session_id)
-    rows = (await ctx.db.execute(stmt)).scalars().all()
+    rows = (await ctx.db.execute(stmt.order_by(score.desc(), ChatMessage.id.desc()).limit(max(1, min(int(limit or 12), 30))))).scalars().all()
     return {
         "query": q,
         "messages": [
-            {"id": r.id, "role": r.role, "text": (r.content or "")[:400], "session_id": str(r.session_id)} for r in rows
+            {"id": r.id, "role": r.role, "at": r.created_at.isoformat() if r.created_at else None, "text": (r.content or "")[:400],
+             "session_id": str(r.session_id)} for r in rows
         ],
-    }
+    }  # fmt: skip
 
 
 async def read_history(ctx, limit: int = 8, message_id: int = 0) -> dict:

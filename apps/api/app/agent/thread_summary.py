@@ -8,7 +8,8 @@ by the small model. The newest ``KEEP`` messages are never summarized: they go t
 The summary goes in front of the history a new job starts with, and into triage's context. A summary that can't be
 made (no model, timeout) leaves the thread as it was; it is tried again with the next message.
 
-Channels call :func:`refresh` and :func:`with_summary`; nothing here is specific to one platform.
+Channels call :func:`refresh` and :func:`with_summary`; nothing here is specific to one platform. Chats in the app use the
+same summary, folded by size (app/chat/window.py).
 """
 
 from __future__ import annotations
@@ -26,16 +27,18 @@ KEY = "thread_summary"
 KEEP = 8  # newest messages always passed word for word
 EVERY = 12  # fold once this many messages have piled up beyond KEEP
 MAX_FOLD = 60  # messages folded in one go (a thread that is far behind catches up over several messages)
-MAX_SUMMARY = 2400
+MAX_SUMMARY = 6000
 TIMEOUT_S = 20.0
 ROLES = ("user", "assistant")
 HEAD = "[Summary of earlier messages in this conversation]"
+LOOK_UP = "(It leaves out detail. search_history finds the exact words of any earlier message in this chat.)"
 ACK = "Understood, I have the earlier context."
 
 PROMPT = """You keep a running summary of one long chat between a person and their AI assistant, so the assistant can
 continue it later without the old messages. Rewrite the summary to include the new messages.
 Keep: who the person is and what they want, decisions made, facts and numbers they gave, open tasks and promises,
-preferences and corrections. Drop small talk and anything later superseded. Write plain short bullet points, at most
+names, dates and amounts exactly as given, preferences and corrections, and questions either side put off for later, in
+their own words. Drop small talk and anything later superseded. Write plain short bullet points, at most
 {limit} characters, newest state of each topic only. Never invent anything. Return only the summary."""
 
 
@@ -50,7 +53,7 @@ def with_summary(sess: Any, history: list[dict]) -> list[dict]:
     text = str(current(sess).get("text") or "").strip()
     if not text:
         return rest
-    return [{"role": "user", "content": f"{HEAD}\n{text}"}, {"role": "assistant", "content": ACK}, *rest]
+    return [{"role": "user", "content": f"{HEAD}\n{text}\n{LOOK_UP}"}, {"role": "assistant", "content": ACK}, *rest]
 
 
 def _without_summary(history: list[dict] | None) -> list[dict]:
@@ -112,10 +115,19 @@ async def _summarize(previous: str, transcript: str, db: Any, user: Any, agent: 
     ]
     tokens = await llm_gateway.enter(db, user, agent) if user is not None else []
     try:
-        resp = await chat_complete(messages, max_tokens=900, model=small_model())
+        resp = await chat_complete(messages, max_tokens=2200, model=small_model())
     finally:
         llm_gateway.leave(tokens)
     return (resp.choices[0].message.content or "").strip()
+
+
+async def fold_rows(have: dict, rows: list, db: Any, user: Any, agent: Any) -> dict | None:
+    """The thread's summary entry with ``rows`` folded in, or None when the model gave nothing."""
+    text = await _summarize(str(have.get("text") or ""), _transcript(rows), db, user, agent)
+    if not text:
+        return None
+    return {"text": text[:MAX_SUMMARY], "upto": rows[-1].id, "messages": int(have.get("messages") or 0) + len(rows),
+            "at": datetime.now(timezone.utc).isoformat()}  # fmt: skip
 
 
 async def refresh(db: Any, sess: Any, *, user: Any = None, agent: Any = None, timeout_s: float = TIMEOUT_S) -> bool:
@@ -134,16 +146,11 @@ async def refresh(db: Any, sess: Any, *, user: Any = None, agent: Any = None, ti
         rows = await _messages_after(db, sess.id, upto, min(pending - KEEP, MAX_FOLD))
         if not rows:
             return False
-        text = await asyncio.wait_for(_summarize(str(have.get("text") or ""), _transcript(rows), db, user, agent), timeout_s)
-        if not text:
+        entry = await asyncio.wait_for(fold_rows(have, rows, db, user, agent), timeout_s)
+        if entry is None:
             return False
         state = dict(sess.state or {})
-        state[KEY] = {
-            "text": text[:MAX_SUMMARY],
-            "upto": rows[-1].id,
-            "messages": int(have.get("messages") or 0) + len(rows),
-            "at": datetime.now(timezone.utc).isoformat(),
-        }
+        state[KEY] = entry
         sess.state = state  # a new dict, so the JSONB column is saved
         return True
     except Exception as exc:  # noqa: BLE001 - the thread works without a summary

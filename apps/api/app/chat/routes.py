@@ -421,14 +421,9 @@ async def chat(
         for item in uploads
     ]
     user_meta = {**({"uploads": public_uploads} if public_uploads else {}), **({"pick": pick.meta()} if pick else {})} or None
-    history_rows = (
-        await db.execute(
-            select(ChatMessage)
-            .where(ChatMessage.session_id == sess.id, ChatMessage.role.in_(("user", "assistant")))
-            .order_by(ChatMessage.id.desc())
-            .limit(get_settings().history_messages)
-        )
-    ).scalars().all()
+    from app.chat import window
+
+    history_rows = await window.recent(db, sess)
     from app.agent import tool_digest
 
     history = []
@@ -452,6 +447,9 @@ async def chat(
         elif m.role == "assistant" and src:
             content = f"{content}\n\nTool evidence (cite source_tool if asked): {json.dumps(src, default=str)[:2000]}"
         history.append({"role": m.role, "content": content, "id": getattr(m, "id", None)})
+    from app.agent import thread_summary
+
+    history = thread_summary.with_summary(sess, history)
 
     from app.agent.approval import claim_token, reply_intent
 
@@ -722,6 +720,11 @@ async def chat(
                     await mem_db.commit()
             except Exception as mem_exc:  # noqa: BLE001
                 log.warning("memory extract enqueue skipped: %s", mem_exc)
+            from app.db import SessionLocal as chat_sessions
+
+            tidy = asyncio.create_task(window.fold(chat_sessions, user.id, sess.id))  # a long chat's oldest part, for later turns
+            RUNNING_TURNS.add(tidy)
+            tidy.add_done_callback(RUNNING_TURNS.discard)
             return {"session_id": str(sess.id), **result, "request_id": request_id, "uploads": public_uploads}
         except Exception as exc:  # noqa: BLE001
             log.exception("chat store failed")
