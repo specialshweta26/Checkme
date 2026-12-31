@@ -25,7 +25,7 @@ from app.agent.memory import (
 from app.llm import chat_complete, small_model
 from app.memory_engine import standing
 from app.memory_engine.standing import AGENT_ONLY_MARK
-from app.models import ChatMessage, Goal, MemoryExtractJob, User, WorkspaceAgent
+from app.models import ChatMessage, ChatSession, Goal, MemoryExtractJob, User, WorkspaceAgent
 
 log = logging.getLogger(__name__)
 
@@ -451,6 +451,10 @@ async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
     if user is None or agent is None:
         job.status = "failed"
         job.last_error = "missing user or agent"
+        return job.status
+    if job.session_id and await db.get(ChatSession, job.session_id) is None:
+        job.status = "done"  # the chat was deleted before it was learned from
+        job.last_error = ""
         return job.status
     user_text, assistant_text, pending, quiet = await _turn_parts(db, job)
     if not quiet:

@@ -40,6 +40,7 @@ def _episode_line(row) -> str:
 async def _episodes(db, user_id, agent_id, query: str) -> list[str]:
     from sqlalchemy import or_, select
 
+    from app.memory_engine.episodes import chat_still_there
     from app.models import MemoryEpisode
 
     # Episodes are what happened in this user's conversations: every one of the user's agents can recall them.
@@ -47,6 +48,7 @@ async def _episodes(db, user_id, agent_id, query: str) -> list[str]:
     visible = select(MemoryEpisode).where(
         MemoryEpisode.user_id == user_id,
         MemoryEpisode.status == "active",
+        chat_still_there(),
     )
     tokens = [tok for tok in (query or "").lower().split() if len(tok) > 2][:8]
     if not tokens:
