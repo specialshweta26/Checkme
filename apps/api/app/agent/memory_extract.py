@@ -7,7 +7,7 @@ import logging
 import re
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.memory import (
@@ -272,7 +272,6 @@ async def _extract_json(
     known: list[tuple[int, str]] | None = None,
     saved_notes: list[str] | None = None,
     instructed: bool = False,
-    keep_out: str = "",
 ) -> dict:
     listed = "\n".join(f"{fid}: {body}" for fid, body in (known or [])) or "(none)"
     notes = "\n".join(f"- {line}" for line in (saved_notes or [])) or "(none)"
@@ -281,10 +280,7 @@ async def _extract_json(
         "discard (bool), voice (string, how the user themselves writes, for drafts in their name; empty if none), "
         "prefs (string, how the user wants every answer to be, whatever the subject; empty if none), "
         "facts (array of {text, about, predicate, said_by, scope, supersede}), retire (array of ids), "
-        "keep_out (string), kept_out (bool). "
-        "keep_out is the user's request, in force after this turn, that something in this chat is not remembered or saved to "
-        "memory, in their own words with what it covers; empty if they made none or took it back. Only the user can make one. "
-        "kept_out is true when this turn, in part or whole, is about what that request covers (the turn that makes it included). "
+        "keep_out (bool: in this turn the user asks that something in this chat is not remembered or saved to memory). "
         "text is one short fact. about is who the fact is about: omit it for the user themselves, otherwise "
         "{name, email, kind} with kind person, org, project or place (include the email only if it appears in the turn). "
         "predicate is a short snake_case key for the kind of fact (lives_in, works_at, role, prefers, phone, birthday, "
@@ -302,7 +298,6 @@ async def _extract_json(
         "(for example a new city, role, employer or email, for the user or for someone else); leave it out otherwise. "
         "retire lists the ids of known facts this turn shows are no longer true when no new fact here replaces "
         "them (for example because the saved notes already hold the new value).\n"
-        f"The user's request so far about what to keep out of memory in this chat: {keep_out or '(none)'}\n\n"
         f"Known facts (id: text):\n{listed}\n\n"
         f"Agent's saved notes (already kept; do not repeat):\n{notes}\n\n"
         + (f"Instruction of a stored task that ran by itself (the user said nothing now): {user_text}\n" if instructed else f"User: {user_text}\n")
@@ -419,30 +414,75 @@ async def apply_extract(
     return {"applied": bool(applied["voice"] or applied["prefs"] or applied["facts"] or retired), **applied}
 
 
-KEEP_OUT = "keep_out"  # on the user's message that asked for it (or took it back: empty)
+KEEP_OUT = "keep_out"  # on a user's message: true when it asks to keep something out of memory, false when it takes that back
 
 
-async def _keep_out(db: AsyncSession, job: MemoryExtractJob) -> str:
-    """What the user asked, earlier in this chat, to keep out of memory. Each turn is learned from on its own, so without
-    this "don't save any of it" held for one message only."""
+async def _keep_out(db: AsyncSession, job: MemoryExtractJob) -> list[str]:
+    """What the user asked, earlier in this chat, to keep out of memory: their messages. Each turn is learned from on its
+    own, so without this "don't save any of it" held for one message only."""
     if not job.session_id:
-        return ""
-    meta = await db.scalar(
-        select(ChatMessage.meta).where(ChatMessage.user_id == job.user_id, ChatMessage.session_id == job.session_id,
-                                       ChatMessage.role == "user", ChatMessage.meta.has_key(KEEP_OUT))
-        .order_by(ChatMessage.id.desc()).limit(1)
-    )  # fmt: skip
-    return str((meta or {}).get(KEEP_OUT) or "")
+        return []
+    rows = (
+        await db.execute(
+            select(ChatMessage.content, ChatMessage.meta)
+            .where(ChatMessage.user_id == job.user_id, ChatMessage.session_id == job.session_id, ChatMessage.role == "user",
+                   ChatMessage.request_id != job.request_id, ChatMessage.meta.has_key(KEEP_OUT))
+            .order_by(ChatMessage.id.desc()).limit(10))
+    ).all()  # fmt: skip
+    asked = []
+    for content, meta in rows:
+        if not meta.get(KEEP_OUT):
+            break  # taken back here: what came before no longer counts
+        asked.append(" ".join((content or "").split())[:600])
+    return asked[::-1]
 
 
-async def _set_keep_out(db: AsyncSession, job: MemoryExtractJob, words: str) -> None:
+async def _set_keep_out(db: AsyncSession, job: MemoryExtractJob, on: bool) -> None:
     row = (
         await db.execute(select(ChatMessage).where(ChatMessage.user_id == job.user_id, ChatMessage.session_id == job.session_id,
                                                    ChatMessage.request_id == job.request_id, ChatMessage.role == "user")
                          .order_by(ChatMessage.id.desc()).limit(1))
     ).scalar_one_or_none()  # fmt: skip
     if row is not None:
-        row.meta = {**(row.meta or {}), KEEP_OUT: words}
+        row.meta = {**(row.meta or {}), KEEP_OUT: on}
+
+
+async def _judge_keep_out(asked: list[str], before: list[str], user_text: str, assistant_text: str) -> dict:
+    """Whether this turn may be learned from, given what the user asked to keep out. Only asked while such a request stands."""
+    prompt = (
+        "A user asked their assistant not to save something from this chat to memory. Decide whether the newest turn may be saved. "
+        'Return JSON only: {"separate": bool, "taken_back": bool}. '
+        "separate is true only when the newest turn is clearly about another matter than what they asked to keep out, such as a fact "
+        "about their real life in a chat about a story. A turn that goes on with that matter, adds to it, asks about it, or could belong "
+        "to it is not separate, even when it doesn't name it: names, dates and details in such a chat belong to it unless shown otherwise. "
+        "taken_back is true only when the user says in the newest turn that saving is fine again.\n\n"
+        "What the user asked:\n" + "\n".join(f"- {t}" for t in asked) + "\n\n"
+        "The chat just before the newest turn:\n" + ("\n".join(before) or "(none)") + "\n\n"
+        f"Newest turn\nUser: {user_text[:2000]}\nAssistant: {assistant_text[:2000]}"
+    )
+    try:
+        resp = await chat_complete([{"role": "user", "content": prompt}], response_format={"type": "json_object"}, max_tokens=100, temperature=0,
+                                   model=small_model())  # fmt: skip
+        data = json.loads((resp.choices[0].message.content or "").strip())
+        return data if isinstance(data, dict) else {}
+    except Exception as exc:  # noqa: BLE001 - not judged: not saved
+        log.warning("memory keep-out check failed: %s", type(exc).__name__)
+        return {}
+
+
+async def _held_back(db: AsyncSession, job: MemoryExtractJob, asked: list[str], user_text: str, assistant_text: str) -> bool:
+    rows = (
+        await db.execute(select(ChatMessage.role, ChatMessage.content).where(
+            ChatMessage.user_id == job.user_id, ChatMessage.session_id == job.session_id, ChatMessage.role.in_(("user", "assistant")),
+            ChatMessage.id < select(func.min(ChatMessage.id)).where(ChatMessage.session_id == job.session_id, ChatMessage.request_id == job.request_id)
+            .scalar_subquery()).order_by(ChatMessage.id.desc()).limit(8))
+    ).all()  # fmt: skip
+    before = [f"{role}: {' '.join((content or '').split())[:300]}" for role, content in reversed(rows)]
+    said = await _judge_keep_out(asked, before, user_text, assistant_text)
+    if said.get("taken_back") is True:
+        await _set_keep_out(db, job, False)
+        return False
+    return said.get("separate") is not True
 
 
 async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
@@ -483,6 +523,10 @@ async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
         job.status = "done"
         job.last_error = ""
         return job.status
+    if held and await _held_back(db, job, held, user_text, assistant_text):
+        job.status = "done"
+        job.last_error = ""
+        return job.status
     if health:
         assistant_text = ""
     known = await known_facts(db, user, agent, f"{user_text}\n{assistant_text}"[:2000])
@@ -492,12 +536,9 @@ async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
     except Exception:  # noqa: BLE001
         saved_notes = []
     instructed = bool((job.payload or {}).get("instructed"))
-    payload = await _extract_json(user_text, assistant_text, known, saved_notes, instructed=instructed, **({"keep_out": held} if held else {}))
-    asked = " ".join(str(payload.get("keep_out") or "").split())[:300] if payload and not instructed else held
-    if asked != held:
-        await _set_keep_out(db, job, asked)
-    # Under such a request nothing is learned from this turn, by any of the memories; nor when it couldn't be judged.
-    if (asked and payload.get("kept_out") is True) or (held and not payload):
+    payload = await _extract_json(user_text, assistant_text, known, saved_notes, instructed=instructed)
+    if payload.get("keep_out") is True and not instructed:
+        await _set_keep_out(db, job, True)
         job.status = "done"
         job.last_error = ""
         return job.status
