@@ -65,7 +65,7 @@ async def test_apply_extract_writes_prefs_and_skips_secrets(monkeypatch):
     async def fake_read(*_a, **_k):
         return ""
 
-    async def fake_upsert(_db, user_id, label, value, agent_id):
+    async def fake_upsert(_db, _user, label, _before, value, agent_id, _reason):
         calls.append(("block", label, value, agent_id))
 
     async def fake_remember(_db, user_id, kind, text, agent_id, scope=SCOPE_SHARED, **kwargs):
@@ -73,7 +73,7 @@ async def test_apply_extract_writes_prefs_and_skips_secrets(monkeypatch):
         return MemoryPassage(user_id=user_id, agent_id=agent_id, kind=kind, text=text)
 
     monkeypatch.setattr(memory_extract, "read_core", fake_read)
-    monkeypatch.setattr(memory_extract, "upsert_core", fake_upsert)
+    monkeypatch.setattr(memory_extract, "save_note", fake_upsert)
     monkeypatch.setattr(memory_extract, "remember", fake_remember)
 
     out = await memory_extract.apply_extract(

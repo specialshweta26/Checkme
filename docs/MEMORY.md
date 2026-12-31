@@ -134,13 +134,15 @@ date" or how many are waiting.
 - **Moving** saves the memory again at the other level and deletes the old copy, so MemoryX follows. Making something
   private also takes it out of people's cards and removes the chats that said it from MemoryX. Those chats stay in Lumio, where
   other agents can still find them when they look back. Meeting notes can't be made private: meetings use them.
-- **How I like answers** edits the `prefs` and `voice` notes. They stay in Postgres. The two mail styles are learned again
+- **How I like answers** edits the `prefs` and `voice` notes. A note learned from a chat may only remove a line it
+  contradicts, and every change is in the history with Undo. They stay in Postgres. The two mail styles are learned again
   from sent mail about once a week, which can replace an edit.
 - **Files** lists the attached files agents can search. Removing one leaves it in its chat.
 - The agent page keeps a short "Only for this agent" list and links to What I know.
 - **Found by Memoryx** lists what Memoryx worked out from chats by itself, without the copies Lumio sent, asked for when
   the tab is opened. It can be removed there, and Memoryx deletes it.
-- **Forget** removes the Postgres copy at once and queues the MemoryX one.
+- **Forget** removes the Postgres copy at once and queues the MemoryX one. Chats that say it leave MemoryX too: word for word, or, among
+  chats that share words with it, the ones the model finds really tell it.
 - **Deleting an agent** removes its agent-only memory in both places. User memory stays.
 - **Deleting the account** erases every MemoryX identity the user ever had, retried until MemoryX confirms.
 - **Download** gives one readable file. **Reset** clears one user's memory in both places after they type RESET, with the

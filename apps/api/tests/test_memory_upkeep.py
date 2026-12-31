@@ -181,11 +181,13 @@ async def test_merge_block_starts_empty_blocks_and_skips_repeats(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_merge_block_rewrites_conflicts_instead_of_appending(monkeypatch):
-    _llm_reply(monkeypatch, "- Detailed answers\n- Markdown tables")
+async def test_a_new_style_note_only_removes_what_it_contradicts(monkeypatch):
+    _llm_reply(monkeypatch, '{"remove": [1]}')
     value, changed = await memory.merge_block("prefs", "Short answers\nMarkdown tables", "Detailed answers")
     assert changed is True
-    assert value == "Detailed answers\nMarkdown tables"
+    assert value == "Markdown tables\nDetailed answers"
+    _llm_reply(monkeypatch, "Something else entirely")  # an unclear answer: every line stays
+    assert await memory.merge_block("prefs", "Amounts in INR", "Use tables") == ("Amounts in INR\nUse tables", True)
 
 
 @pytest.mark.asyncio
@@ -203,7 +205,7 @@ async def test_merge_block_falls_back_to_newest_lines_within_the_cap(monkeypatch
 @pytest.mark.asyncio
 async def test_merge_block_rejects_a_rewrite_that_mentions_secrets(monkeypatch):
     _llm_reply(monkeypatch, "Short answers\nTheir password is hunter2")
-    value, _ = await memory.merge_block("prefs", "Short answers", "Use tables")
+    value, _ = await memory.merge_block("work", "Short answers", "Use tables")
     assert "password" not in value
     assert value == "Short answers\nUse tables"
 
@@ -227,7 +229,7 @@ async def test_remember_fact_rewrites_core_blocks(monkeypatch):
 
     monkeypatch.setattr(memory, "read_core", read)
     monkeypatch.setattr(memory, "upsert_core", upsert)
-    _llm_reply(monkeypatch, "Detailed answers")
+    _llm_reply(monkeypatch, '{"remove": [1]}')
     ctx = SimpleNamespace(db=object(), user=user, agent=agent)
     out = await memory.remember_fact(ctx, "Detailed answers", label="prefs")
     assert out["ok"] is True
@@ -357,10 +359,10 @@ async def test_a_newer_note_clears_what_it_contradicts_in_related_blocks(monkeyp
 
     monkeypatch.setattr(memory, "read_core", read)
     monkeypatch.setattr(memory, "upsert_core", upsert)
-    _llm_reply(monkeypatch, "Use Markdown tables for comparisons\nInvented line the model added")
+    _llm_reply(monkeypatch, '{"remove": [1, 7]}')
     updated = await memory.reconcile_related(object(), user, agent, "voice", "Give detailed answers with examples")
     assert updated == ["prefs"]
-    assert blocks["prefs"] == "Use Markdown tables for comparisons"  # the invented line was not let in
+    assert blocks["prefs"] == "Use Markdown tables for comparisons"
 
 
 @pytest.mark.asyncio
@@ -381,7 +383,7 @@ async def test_reconcile_leaves_blocks_alone_when_the_model_is_unclear_or_down(m
     assert await memory.reconcile_related(object(), user, agent, "voice", "Detailed answers") == []
     _llm_reply(monkeypatch, error=RuntimeError("down"))
     assert await memory.reconcile_related(object(), user, agent, "voice", "Detailed answers") == []
-    _llm_reply(monkeypatch, "NONE")
+    _llm_reply(monkeypatch, '{"remove": [1]}')
     blocks["prefs"] = "Short answers"
     written = {}
 
@@ -452,7 +454,7 @@ async def test_rewrite_prompts_keep_the_parts_of_a_note_that_still_hold(monkeypa
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Lives in Pune\nWorks at Acme"))])
 
     monkeypatch.setattr("app.llm.chat_complete", fake)
-    await memory.merge_block("prefs", "Lives in Bangalore and works at Acme", "Lives in Pune now")
+    await memory.merge_block("work", "Lives in Bangalore and works at Acme", "Lives in Pune now")
     await memory._drop_contradicted("prefs", "Lives in Bangalore and works at Acme", "Lives in Pune now")
     assert "partly out of date" in prompts[0] and "not the job" in prompts[0]
     assert "only partly out of date" in prompts[1]
