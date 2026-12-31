@@ -127,7 +127,9 @@ function SyncPanel({ sync, busy, onRefresh }: { sync: Sync; busy: boolean; onRef
           </div>
         </dl>
       ) : (
-        <p className="muted">None of your agents keeps a copy in Memoryx. Choose which ones do in Memory settings.</p>
+        <p className="muted">
+          None of your agents keeps a copy in Memoryx. <a href="/knowledge">Connect it with your own service key</a> to add long-term memory.
+        </p>
       )}
       {sync.problems.map((p) => (
         <p key={p.why} className="err">

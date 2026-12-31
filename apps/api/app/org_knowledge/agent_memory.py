@@ -121,6 +121,9 @@ async def connect(db: AsyncSession, user: User, body: dict, *, transport=None) -
     """Set Memoryx up as the user's memory in one step: check the address and key, link the project and make it the
     default for all of their agents. Nothing is stored unless every check passes.
 
+    With ``team_id``, a team owner or admin links it for the team instead: every member's agents read its team notes and
+    company facts. Nobody's own memory moves there; each member chooses that for themselves.
+
     Memoryx says what a key is, what it may do and which projects it opens, so the project is only asked for when there
     is more than one: then the answer is {"projects": [...]} and the caller sends ``project_id`` with the same key."""
     base_url = service.clean_base_url(body.get("base_url", ""))
@@ -129,12 +132,17 @@ async def connect(db: AsyncSession, user: User, body: dict, *, transport=None) -
         raise service.KnowledgeError("Paste a Memoryx service key.")
     if len(key) > 500 or any(c.isspace() for c in key):
         raise service.KnowledgeError("That doesn't look like a Memoryx key (they start with lwk_).")
+    team_id = _uuid(body.get("team_id"))
+    if body.get("team_id") and (team_id is None or (await service._roles(db, user)).get(team_id) not in service.MANAGERS):
+        raise service.KnowledgeError("Only a team owner or admin can connect Memoryx for the team.")
     trial = KnowledgeBase(user_id=user.id, base_url=base_url, project_id="", key_enc=encrypt(key))  # never added to the session
     me = await service.call(trial, "GET", service.ME_PATH, transport=transport, prefix="")
     grant = me.get("key") if isinstance(me.get("key"), dict) else {}
     kind = grant.get("kind")
     if kind not in (service.SERVICE, service.PERSONAL):
         raise service.KnowledgeError("Memoryx didn't say what kind of key this is. Update Memoryx, or make a service key.")
+    if team_id is not None and kind == service.PERSONAL:
+        raise service.KnowledgeError(service.PERSONAL_TEAM_KEY)
     scopes = grant.get("scopes")  # None: the key may do everything
     missing = [label for scope, label in NEEDED.items() if isinstance(scopes, list) and scope not in scopes]
     if missing:
@@ -153,12 +161,13 @@ async def connect(db: AsyncSession, user: User, body: dict, *, transport=None) -
 
     # Connecting the same project again (a new key, say) updates the link instead of adding a second one.
     rows = [r for r, _ in await service.visible(db, user)]
-    row = next((r for r in rows if r.team_id is None and r.base_url == base_url and r.project_id == project["id"]), None)
+    row = next((r for r in rows if r.team_id == team_id and r.base_url == base_url and r.project_id == project["id"]), None)
     link = {"base_url": base_url, "project_id": project["id"], "api_key": key, "enabled": True}
-    row = await service.save(db, user, link if row is not None else {**link, "name": project["name"]}, row)
+    row = await service.save(db, user, link if row is not None else {**link, "name": project["name"], **({"team_id": str(team_id)} if team_id else {})}, row)
     await service.test(db, row, transport=transport)  # records on the link that it worked, and clears an old problem
-    await set_choice(db, user, None, str(row.id))
-    return {"connected": str(row.id), "personal_key": kind == service.PERSONAL,
+    if team_id is None:
+        await set_choice(db, user, None, str(row.id))
+    return {"connected": str(row.id), "personal_key": kind == service.PERSONAL, "team": team_id is not None,
             "documents": not isinstance(scopes, list) or "knowledge:read" in scopes, **await choices(db, user)}  # fmt: skip
 
 

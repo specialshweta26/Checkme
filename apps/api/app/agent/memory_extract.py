@@ -52,6 +52,7 @@ async def enqueue_extract(
     used_tools: list | None = None,
     instructed: bool = False,
     files: list | None = None,
+    shared: list | None = None,
 ) -> MemoryExtractJob | None:
     if not agent_id or not (request_id or "").strip():
         return None
@@ -78,6 +79,7 @@ async def enqueue_extract(
             "used_tools": sorted({str(t) for t in used_tools or []}),
             "instructed": bool(instructed),
             **({"files": files} if files else {}),
+            **({"shared": [str(t)[:500] for t in shared[:20]]} if shared else {}),
         },
     )
     db.add(row)
@@ -97,9 +99,11 @@ async def enqueue_turn(
     used_tools: list | None = None,
     instructed: bool = False,
     files: list | None = None,
+    shared: list | None = None,
 ) -> None:
     """``instructed``: nobody spoke; user_text is a stored task's instruction (a routine, a workflow step). ``files``:
-    what the user attached, as {key, filename}; its text is kept for later chats (memory_engine/semantic.py)."""
+    what the user attached, as {key, filename}; its text is kept for later chats (memory_engine/semantic.py). ``shared``:
+    team notes and company facts the reply was given, which stay the organisation's and are not learned as the user's."""
     agent_id = getattr(agent, "id", None)
     await enqueue_extract(
         db,
@@ -112,6 +116,7 @@ async def enqueue_turn(
         used_tools=used_tools,
         instructed=instructed,
         files=files,
+        shared=shared,
     )
     seen = {str(agent_id)} if agent_id else set()
     for item in thread or []:
@@ -136,6 +141,7 @@ async def enqueue_turn(
             peer=True,
             used_tools=used_tools,
             instructed=instructed,
+            shared=shared,
         )
     wake()
 
@@ -272,6 +278,7 @@ async def _extract_json(
     known: list[tuple[int, str]] | None = None,
     saved_notes: list[str] | None = None,
     instructed: bool = False,
+    shared: list[str] | None = None,
 ) -> dict:
     listed = "\n".join(f"{fid}: {body}" for fid, body in (known or [])) or "(none)"
     notes = "\n".join(f"- {line}" for line in (saved_notes or [])) or "(none)"
@@ -302,6 +309,8 @@ async def _extract_json(
         "them (for example because the saved notes already hold the new value).\n"
         f"Known facts (id: text):\n{listed}\n\n"
         f"Agent's saved notes (already kept; do not repeat):\n{notes}\n\n"
+        + ("The organisation's own notes (kept by the organisation, which can change or withdraw them; never return what they say as a "
+           "fact, whoever it is about):\n" + "\n".join(f"- {t}" for t in shared) + "\n\n" if shared else "")
         + (f"Instruction of a stored task that ran by itself (the user said nothing now): {user_text}\n" if instructed else f"User: {user_text}\n")
         + f"Assistant: {assistant_text}"
     )
@@ -521,7 +530,8 @@ async def process_job(db: AsyncSession, job: MemoryExtractJob) -> str:
     except Exception:  # noqa: BLE001
         saved_notes = []
     instructed = bool((job.payload or {}).get("instructed"))
-    payload = await _extract_json(user_text, assistant_text, known, saved_notes, instructed=instructed)
+    told = [str(t) for t in (job.payload or {}).get("shared") or []]
+    payload = await _extract_json(user_text, assistant_text, known, saved_notes, instructed=instructed, **({"shared": told} if told else {}))
     if payload.get("keep_out") is True and not instructed:
         await _set_keep_out(db, job, True)
         job.status = "done"

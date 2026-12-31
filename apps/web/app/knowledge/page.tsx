@@ -80,7 +80,7 @@ export default function KnowledgePage() {
               </button>
           </PageHead>
           {error ? <p className="err">{error}</p> : null}
-          {rows !== null ? <MemorySetup knowledge={rows} onChange={refresh} /> : null}
+          {rows !== null ? <MemorySetup knowledge={rows} teams={teams} onChange={refresh} /> : null}
           <h2 className="kb-h2">Company documents</h2>
           <p className="faint kb-lead">Memoryx projects your agents can search. The one you connect for memory is listed here too.</p>
           {editing === "new" ? (

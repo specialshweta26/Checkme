@@ -160,6 +160,7 @@ class RunContext:
     toolkit_assignments: dict = field(default_factory=dict)
     api_connections: dict = field(default_factory=dict)  # saved HTTP APIs this agent may call (app/api_connections)
     org_knowledge: dict = field(default_factory=dict)  # linked Memoryx knowledge bases (app/org_knowledge)
+    shared_lines: list = field(default_factory=list)  # team notes and company facts this turn was given (org_knowledge/shared.py)
     scratchpad: list = field(default_factory=list)  # this-chat checklist (scratchpad_*)
     active_skills: list = field(default_factory=list)  # skills routed to / loaded by this task
     task_key: str = ""  # isolates this task's skill state (app/skills/task_state.py)
@@ -6213,6 +6214,13 @@ async def _run_deep_agent(
         except Exception:  # noqa: BLE001 - a turn without organisation knowledge still works
             log.info("knowledge bases not loaded", exc_info=True)
             await db.rollback()
+    shared_task = None
+    if ctx.org_knowledge and not simple_turn and not auto_confirm and job is None:
+        # Read before each reply in a chat. A run nobody watches looks it up with org_knowledge, which marks the turn as holding
+        # other people's words, so it can't approve its own actions after reading them.
+        from app.org_knowledge import shared as _shared
+
+        shared_task = _shared.start_for_turn(ctx.org_knowledge, query)
     from app.agent import cancel as _turn_run
 
     _run = _turn_run.current.get()
@@ -6266,6 +6274,12 @@ async def _run_deep_agent(
         await progress.emit("Recalling what I know about this" if not teammate_depth else "Picking up the task", kind="memory")
     _t = _time.monotonic()
     memory = await memory_task
+    if shared_task is not None:
+        try:
+            ctx.shared_lines = await shared_task
+            memory = _shared.with_memory(memory or "", ctx.shared_lines)
+        except Exception:  # noqa: BLE001 - the reply is written without it
+            log.info("shared memory not used", exc_info=True)
     timer.mark("memory", _t)
     pad_bit = pad.as_prompt(ctx.scratchpad)
     if pad_bit:
@@ -6736,6 +6750,7 @@ Discover datasets inside a connector via its dataset catalog when summary tools 
         "pending_confirms": ctx.pending,
         "attachments": ctx.attachments,
         "used_tools": ctx.used_tools,
+        "shared": [line["text"] for line in ctx.shared_lines],
         "skills_used": ctx.active_skills,
         "task_state": _task_state_out(ctx),
         "route": "deep",

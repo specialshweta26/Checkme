@@ -162,7 +162,9 @@ async def get_providers(user: User = Depends(current_user), db: AsyncSession = D
     from app.org_knowledge import agent_memory
 
     agents = (await db.execute(select(WorkspaceAgent).where(WorkspaceAgent.user_id == user.id).order_by(WorkspaceAgent.created_at))).scalars().all()
-    options = [{"id": str(r.id), "name": r.name, "team_name": "", "enabled": r.enabled} for r, _ in await service.visible(db, user)]
+    teams = await _team_names(db, user)
+    options = [{"id": str(r.id), "name": r.name, "team_name": teams.get(r.team_id, ("", ""))[0], "enabled": r.enabled}
+               for r, _ in await service.visible(db, user)]  # fmt: skip
     return {
         **await agent_memory.choices(db, user),
         "agent_list": [{"id": str(a.id), "name": a.name} for a in agents if not getattr(a, "archived", False)],
@@ -187,7 +189,7 @@ async def set_providers(body: dict = Body(...), user: User = Depends(current_use
 
 @providers_router.post("/connect")
 async def connect_provider(body: dict = Body(...), user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
-    """One-step setup: {"base_url", "api_key", "project_id"?}. Checks the key, links the project for this user and makes
+    """One-step setup: {"base_url", "api_key", "project_id"?, "team_id"?}. Checks the key, links the project for this user and makes
     it their default memory. Answers {"projects": [...]}, with nothing stored, when the user has to pick one."""
     from app.org_knowledge import agent_memory
 

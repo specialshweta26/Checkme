@@ -8,9 +8,10 @@ import { SelectBox } from "../components/SelectBox";
 
 type Link = { id: string; name: string; base_url: string; enabled: boolean; last_error: string };
 type Choices = { default: string; agents: Record<string, string> };
-type Providers = Choices & { agent_list: { id: string; name: string }[]; options: { id: string; name: string; enabled: boolean }[] };
+type Providers = Choices & { agent_list: { id: string; name: string }[]; options: { id: string; name: string; team_name: string; enabled: boolean }[] };
+type Team = { id: string; name: string };
 type Project = { id: string; name: string };
-type Connected = Choices & { projects?: undefined; connected: string; personal_key: boolean; documents: boolean };
+type Connected = Choices & { projects?: undefined; connected: string; team: boolean; personal_key: boolean; documents: boolean };
 
 async function api<T>(path = "", method = "GET", body?: unknown): Promise<T> {
   const res = await fetch(`/api/memory-providers${path}`, {
@@ -25,7 +26,7 @@ async function api<T>(path = "", method = "GET", body?: unknown): Promise<T> {
   return data as T;
 }
 
-export function MemorySetup({ knowledge, onChange }: { knowledge: Link[]; onChange: () => Promise<void> }) {
+export function MemorySetup({ knowledge, teams, onChange }: { knowledge: Link[]; teams: Team[]; onChange: () => Promise<void> }) {
   const [p, setP] = useState<Providers | null>(null);
   const [open, setOpen] = useState(false);
   const [fresh, setFresh] = useState(false);
@@ -66,6 +67,8 @@ export function MemorySetup({ knowledge, onChange }: { knowledge: Link[]; onChan
   const others = usable.filter((o) => o.id !== p.default);
   const defaultName = on ? `Lumio + Memoryx: ${current?.name || "Memoryx"}` : "Lumio only";
   const showForm = fresh || !others.length;
+  const fromTeam = others.find((o) => o.team_name);
+  const label = (o: { name: string; team_name: string }) => (o.team_name ? `${o.name} (team ${o.team_name})` : o.name);
 
   function openSetup() {
     setFresh(false);
@@ -98,7 +101,7 @@ export function MemorySetup({ knowledge, onChange }: { knowledge: Link[]; onChan
         </button>
         <button type="button" className={`kb-provider ${on || open ? "on" : ""}`} aria-pressed={on} aria-expanded={open} disabled={busy} onClick={() => (on || open ? undefined : openSetup())}>
           <strong>Lumio + Memoryx</strong>
-          <span className="faint">Also keeps a long-term copy in your Memoryx project and recalls it before replies. Needs an address and a key.</span>
+          <span className="faint">Also keeps a long-term copy in Memoryx and recalls it before replies. You add your own service key here, or use your team&apos;s.</span>
         </button>
       </div>
 
@@ -115,19 +118,33 @@ export function MemorySetup({ knowledge, onChange }: { knowledge: Link[]; onChan
           </a>
         </div>
       ) : null}
+      {!on && !open && fromTeam ? (
+        <div className="wf-run-row">
+          <span>
+            Team <strong>{fromTeam.team_name}</strong> has Memoryx connected. Your agents already read its team notes and company facts. Your own memory
+            stays in Lumio unless you turn this on.
+          </span>
+          <button className="btn small secondary" type="button" onClick={openSetup}>
+            Keep my memory there too
+          </button>
+        </div>
+      ) : null}
       {on && !open && current && !current.enabled ? <p className="err">This project is turned off below, so your agents use Lumio only for now.</p> : null}
       {on && !open && current?.last_error ? <p className="err">Last problem: {current.last_error}</p> : null}
 
-      {open && !showForm ? <UseLinked options={others} busy={busy} onUse={(id, name) => save({ default: id }, `Memory is on, in ${name}.`)} onNew={() => setFresh(true)} onCancel={() => setOpen(false)} /> : null}
+      {open && !showForm ? <UseLinked options={others.map((o) => ({ id: o.id, name: label(o) }))} busy={busy} onUse={(id, name) => save({ default: id }, `Memory is on, in ${name}.`)} onNew={() => setFresh(true)} onCancel={() => setOpen(false)} /> : null}
       {open && showForm ? (
         <ConnectForm
+          teams={teams}
           address={current?.base_url || knowledge[0]?.base_url || ""}
           onCancel={() => setOpen(false)}
           onDone={async (out) => {
             setP((x) => (x ? { ...x, default: out.default, agents: out.agents } : x));
             setOpen(false);
             setSaved(
-              [
+              out.team
+                ? "Connected for the team. Members' agents now read its team notes and company facts. Nobody's own memory was moved; each member can turn that on here."
+                : [
                 "Memory is on. Lumio is copying what it already knows; this can take a few minutes.",
                 out.personal_key ? "This is a personal key, so notes meant for one agent stay in Lumio." : "",
                 out.documents ? "" : "The key can't read documents (Read knowledge), so agents can't search this project's documents.",
@@ -155,7 +172,7 @@ export function MemorySetup({ knowledge, onChange }: { knowledge: Link[]; onChan
                   <option value="lumio">Lumio only</option>
                   {usable.map((o) => (
                     <option key={o.id} value={o.id}>
-                      Lumio + Memoryx: {o.name}
+                      Lumio + Memoryx: {label(o)}
                     </option>
                   ))}
                 </SelectBox>
@@ -208,11 +225,12 @@ function UseLinked({ options, busy, onUse, onNew, onCancel }: { options: Project
   );
 }
 
-function ConnectForm({ address, onDone, onCancel }: { address: string; onDone: (out: Connected) => Promise<void>; onCancel: () => void }) {
+function ConnectForm({ address, teams, onDone, onCancel }: { address: string; teams: Team[]; onDone: (out: Connected) => Promise<void>; onCancel: () => void }) {
   const [url, setUrl] = useState(address);
   const [key, setKey] = useState("");
   const [projects, setProjects] = useState<Project[]>([]);
   const [project, setProject] = useState("");
+  const [team, setTeam] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // Another address or key may open other projects: ask again.
@@ -227,7 +245,7 @@ function ConnectForm({ address, onDone, onCancel }: { address: string; onDone: (
     try {
       const typed = url.trim();
       const base_url = typed && !typed.includes("://") ? `https://${typed}` : typed;
-      const out = await api<Connected | { projects: Project[] }>("/connect", "POST", { base_url, api_key: key.trim(), ...(project ? { project_id: project } : {}) });
+      const out = await api<Connected | { projects: Project[] }>("/connect", "POST", { base_url, api_key: key.trim(), ...(project ? { project_id: project } : {}), ...(team ? { team_id: team } : {}) });
       if (out.projects) {
         setProjects(out.projects);
         setProject(out.projects[0].id);
@@ -240,6 +258,19 @@ function ConnectForm({ address, onDone, onCancel }: { address: string; onDone: (
   }
   return (
     <form className="kb-connect" onSubmit={submit} aria-label="Connect Memoryx">
+      {teams.length ? (
+        <label className="wf-field">
+          <span>Who is this key for</span>
+          <SelectBox aria-label="Who is this key for" value={team} onChange={(e) => setTeam(e.target.value)}>
+            <option value="">Only me: my own long-term memory</option>
+            {teams.map((t) => (
+              <option key={t.id} value={t.id}>
+                Team {t.name}: shared notes and company facts
+              </option>
+            ))}
+          </SelectBox>
+        </label>
+      ) : null}
       <div className="wf-form-grid">
         <label className="wf-field">
           <span>Memoryx address</span>
@@ -285,11 +316,19 @@ function ConnectForm({ address, onDone, onCancel }: { address: string; onDone: (
           </SelectBox>
         </label>
       ) : null}
-      <WhatIsSent />
+      {team ? (
+        <p className="faint">
+          Every member&apos;s agents will read what the team shares here. Nothing personal is sent: something is shared only when a member approves the exact
+          text, and a Memoryx administrator approves company facts. Members can also choose to keep their own memory here; admins of that Memoryx
+          organisation could then read it.
+        </p>
+      ) : (
+        <WhatIsSent />
+      )}
       {error ? <p className="err" role="alert">{error}</p> : null}
       <div className="wf-run-row">
         <button className="btn" type="submit" disabled={busy || !url.trim() || !key.trim()}>
-          {busy ? "Checking…" : "Connect and turn on"}
+          {busy ? "Checking…" : team ? "Connect for the team" : "Connect and turn on"}
         </button>
         <button className="btn secondary" type="button" onClick={onCancel}>
           Cancel
